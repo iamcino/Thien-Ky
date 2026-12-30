@@ -547,6 +547,7 @@ fn odd_clocks_are_read_with_care() {
     assert!(spent(&mut engine, "go wtime 3000 btime 3000 movestogo 0") < 500);
     // An increment without a clock is all there is.
     assert!(spent(&mut engine, "go winc 100 binc 100") < 400);
+    assert!(spent(&mut engine, "go binc 100") < 400);
     // The own increment counts, not the other one.
     let rich = spent(&mut engine, "go wtime 1000 btime 1000 winc 2000 binc 0");
     let poor = spent(&mut engine, "go wtime 1000 btime 1000 winc 0 binc 2000");
@@ -576,4 +577,39 @@ fn options_change_what_they_say() {
     assert!(spent(&mut engine, "go movetime 400") > 200);
     // The shorter of the two holds.
     assert!(spent(&mut engine, "go movetime 100 wtime 90000 btime 90000") < 200);
+}
+
+/// What was found on the other side's time is not lost when little is left.
+#[test]
+fn ponderhit_keeps_what_was_found() {
+    let mut engine = Engine::start();
+    for (fen, clock) in [
+        (
+            "r1b3kr/ppp1Bp1p/1b6/n2P4/2p3q1/2Q2N2/P4PPP/RN2R1K1 w - - 1 1",
+            15,
+        ),
+        ("r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", 40),
+        (
+            "r1b3kr/ppp1Bp1p/1b6/n2P4/2p3q1/2Q2N2/P4PPP/RN2R1K1 w - - 1 1",
+            9_000,
+        ),
+    ] {
+        engine.say(&format!("ucinewgame\nposition fen {fen}"));
+        engine.say(&format!("go ponder wtime {clock} btime {clock}"));
+        loop {
+            // In both positions mate in three can be forced.
+            let line = engine.until("info ").pop().unwrap();
+            if line.contains("score mate 3") {
+                break;
+            }
+        }
+        engine.say(if clock > 1_000 {
+            "ponderhit\nstop"
+        } else {
+            "ponderhit"
+        });
+        let lines = engine.until("bestmove ");
+        let info = lines.iter().rfind(|line| line.contains(" score ")).unwrap();
+        assert!(info.contains("score mate "), "{fen}: {lines:?}");
+    }
 }

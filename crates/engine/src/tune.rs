@@ -1,5 +1,6 @@
 //! The numbers of the search in one place, so that a tool can change several at
-//! once and play two sets against each other in one build. 0 switches a part off.
+//! once and play two sets against each other in one build. Whole parts are switched
+//! off with [`crate::Options`]; a 0 here does that only where it says so.
 
 macro_rules! tune {
     ($($(#[$about:meta])* $name:ident = $now:expr;)*) => {
@@ -66,7 +67,7 @@ tune! {
     quiet_depth = 8;
     /// and those after this many, in 16ths of depth squared.
     quiet_count = 24;
-    /// Drop to captures at once when this far below the window, per depth.
+    /// Drop to captures at once when this far below the window, per depth. 0 is off.
     razor = 292;
     /// Passing: fixed reduction, divisor of depth, divisor of the lead.
     pass_base = 3;
@@ -85,7 +86,7 @@ tune! {
     praise_late = 1_039;
     /// Half the first window of each round.
     window = 20;
-    /// Try quiet checks at the first leaf ply.
+    /// Try quiet checks at the first leaf ply. 0 is off.
     checks = 1;
 }
 
