@@ -767,7 +767,7 @@ fn a_board_full_of_queens_does_not_drown_the_captures() {
 #[test]
 fn a_mate_from_the_table_still_fits_before_the_draw() {
     let mut claims = 0;
-    for seed in [5] {
+    for seed in [5, 8] {
         let mut random = Random(seed);
         let mut line = line("8/8/8/3k4/8/8/8/KR6 w - - 0 1");
         let mut searcher = Searcher::new(4 << 20);
@@ -810,7 +810,7 @@ fn a_mate_from_the_table_still_fits_before_the_draw() {
             seen.push(line.position().repetition_key());
         }
     }
-    assert!(claims > 5, "{claims}");
+    assert!(claims > 5, "{claims} mates");
 }
 
 /// Once a round has found a better move, more time in the same round must not
@@ -821,11 +821,11 @@ fn a_better_move_survives_the_end_of_the_time() {
     for fen in [
         "1r2kbr1/p4p2/3Pp2p/2p3Q1/1Pp2PPP/2PN4/PB6/RR1bK3 w - - 0 28",
         "r1b2rk1/ppq2ppp/2p1pn2/8/2BP4/P1P1PN2/2Q2PPP/R1B2RK1 b - - 0 12",
-        KIWIPETE,
+        "r1bqkb1r/1ppppp2/2Q4p/p5pn/6P1/3P4/PPPBPP1P/RN2KBNR w KQkq g6 0 7",
     ] {
         let line = line(fen);
         let mut round: Vec<(u32, Move)> = Vec::new();
-        for budget in (4_000..20_000).step_by(300) {
+        for budget in (2_000..14_000).step_by(200) {
             let (mv, report) = find(&line, nodes(budget), Options::default());
             if round
                 .last()

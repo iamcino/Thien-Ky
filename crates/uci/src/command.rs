@@ -122,7 +122,9 @@ pub fn go(words: &[&str], side: Side, overhead: Duration, threads: usize) -> Go 
     // With only the other clock given, assume both have the same. With only an
     // increment, that is all there is.
     let left = time[own].or(time[1 - own]);
-    let left = left.or(increment[own].map(|_| Duration::ZERO));
+    let left = left.or(increment[own]
+        .or(increment[1 - own])
+        .map(|_| Duration::ZERO));
     if let Some(left) = left.filter(|_| !out.wait) {
         let share = Clock {
             left,

@@ -21,9 +21,16 @@ Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy
 - **Điểm chiếu hết không phải chứng minh.** Tìm kiếm có cắt nhánh, nên có thể thấy chiếu hết muộn. Host và luật vẫn quyết định kết quả ván.
 
 ## Cách tìm
-Negamax tìm sâu dần, cửa sổ rỗng cho các nước sau, cửa sổ hẹp ở gốc. Bảng chuyển vị dùng chung giữa các luồng. Giảm độ sâu nước xếp cuối, bỏ nhánh quá xa cửa sổ, nhường thử một lượt (không dùng khi bị chiếu hay chỉ còn Vua và tốt), kéo dài khi bị chiếu. Hết độ sâu thì đi tiếp các nước bắt quân, còn khi bị chiếu thì thử mọi nước đỡ. Điểm tĩnh được bù theo phần thường sai ở thế có cùng tốt, cùng quân, cùng nước vừa đi.
+Negamax tìm sâu dần, cửa sổ rỗng cho các nước sau, cửa sổ hẹp ở gốc. Bảng chuyển vị dùng chung giữa các luồng. Giảm độ sâu nước xếp cuối, bỏ nhánh quá xa cửa sổ, nhường thử một lượt (không dùng khi bị chiếu hay chỉ còn Vua và tốt), kéo dài khi bị chiếu. Hết độ sâu thì đi tiếp các nước bắt quân, thêm nước chiếu không mất quân ở ply đầu, còn khi bị chiếu thì thử mọi nước đỡ. Điểm tĩnh được bù theo phần thường sai ở thế có cùng tốt, cùng quân, cùng nước vừa đi.
 
 Đánh giá: quân và chỗ đứng, tốt (thông, cô lập, chồng, chậm, liên kết), độ thoáng, tiền đồn, cột mở, quân bị dọa, an toàn Vua, tàn cuộc không thắng nổi thì hạ điểm. Mọi con số do dự án tự đặt.
+
+## Điểm yếu đã biết
+- Tàn cuộc Vua, Tượng và Mã đấu Vua: thường không kịp chiếu hết trong 50 nước (thắng 3 trong 8 thế thử, 40.000 nút mỗi nước).
+- Bàn quá nhiều Hậu: tìm rất nông vì chuỗi bắt quân dài. Nước đi vẫn hợp lệ và đúng giờ.
+- Đồng hồ chết ngắn, không cộng giờ: mỗi nước tốn ít nhất chừng 1 ms nên ván 0,1 giây vẫn thua giờ khi kéo dài.
+- Mỗi luồng tìm thêm cần khoảng 3 MB ngoài bảng chuyển vị, và nhiều luồng thì kết quả không lặp lại được.
+- Khi còn một quân nhẹ, nhường thử một lượt có thể đoán sai những thế ai phải đi thì thua.
 
 ## Nguồn
 Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit `d11c2b2aa79c67a926a836e5b34fc5430f3283d9` và sửa cho cờ vua. Không mang mạng, kho khai cuộc, nhãn của thầy hay dữ liệu luyện. Không có mã, trọng số hay dữ liệu từ engine khác. Lịch sử và ghi chú của các tệp được mang sang không nhắc nguồn mã ngoài, và README ở đó ghi không chép mã GPL.

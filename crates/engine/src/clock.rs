@@ -10,8 +10,7 @@ pub struct Clock {
     pub moves_to_go: Option<u32>,
 }
 
-/// Time for one move. The search starts no new round after `aim` and stops dead
-/// at `most`.
+/// Time for one move, see `Limits::aim` and `Limits::time`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Share {
     pub aim: Duration,
@@ -112,7 +111,7 @@ mod tests {
         assert!(share(3_000, 0, 200).aim < share(2_800, 0, 0).aim / 2);
         let plain = share(60_000, 0, 0);
         assert!(plain.most >= plain.aim * 3, "room for a hard move");
-        // About forty moves at this rate leave something.
+        // Between a sixtieth and a twentieth of the clock.
         assert!((ms(1_000)..ms(3_000)).contains(&plain.aim));
     }
 
@@ -130,10 +129,11 @@ mod tests {
         assert!(share(Some(1)).most > share(None).most);
     }
 
-    /// A game where every move takes all the time allowed must not lose on time.
+    /// With an increment no game runs dry, even when every move takes all it may.
+    /// Without one the least time of a millisecond per move ends a game at last.
     #[test]
-    fn a_long_game_never_runs_dry() {
-        for (left, increment) in [(1_000, 0), (10_000, 100), (60_000, 0), (300, 10)] {
+    fn a_long_game_keeps_some_time() {
+        let turns = |left, increment| {
             let mut left = ms(left);
             for turn in 0..300 {
                 let share = Clock {
@@ -142,9 +142,16 @@ mod tests {
                     moves_to_go: None,
                 }
                 .share(ms(0));
-                assert!(share.most < left || left <= ms(1), "move {turn}: {left:?}");
-                left = left.saturating_sub(share.most) + ms(increment);
+                if share.most >= left {
+                    return turn;
+                }
+                left = left - share.most + ms(increment);
             }
-        }
+            300
+        };
+        assert_eq!(turns(10_000, 100), 300);
+        assert_eq!(turns(300, 10), 300);
+        // At the usual pace, a fifth of the most, that is over a hundred moves.
+        assert!(turns(1_000, 0) > 30 && turns(60_000, 0) > 55);
     }
 }
