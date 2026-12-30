@@ -14,5 +14,12 @@ name = "tk-protocol"
 version = "0.1.0"
 
 [[package]]
+name = "tk-rules"
+version = "0.1.0"
+dependencies = [
+ "tk-protocol",
+]
+
+[[package]]
 name = "tk-search-api"
 version = "0.1.0"

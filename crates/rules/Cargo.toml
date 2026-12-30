@@ -1,0 +1,13 @@
+[package]
+name = "tk-rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+
+[dependencies]
+tk-protocol = { path = "../protocol" }
+
+[lints]
+workspace = true
