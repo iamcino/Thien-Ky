@@ -1,11 +1,15 @@
 # tk-engine: engine cờ vua của Thiên Kỳ
 
-Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy hoàn toàn từ `tk-rules`. Đây là bản nền: đánh giá viết tay và tìm kiếm alpha-beta. Chưa có NNUE, chưa có kho khai cuộc, chưa nối vào Host.
+Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy hoàn toàn từ `tk-rules`. Đánh giá viết tay, tìm kiếm alpha-beta, năm mức chơi và phong cách riêng khi đánh với người. Chưa có NNUE, chưa có kho khai cuộc, chưa nối vào Host.
 
 | Phần | Việc |
 |---|---|
 | `Searcher` | Tìm nước từ một `Line` (thế gốc và các nước đã đi), trong một `Limits` |
 | `Player` | Cùng việc đó qua `tk-search-api`, dành cho Host |
+| `Machine` | Chơi với người qua `tk-search-api`: đúng mức, có phong cách, Auto chỉnh theo người chơi |
+| `Level`, `Rating`, `Strength` | Năm mức, điểm luyện tập của người chơi, sức của máy |
+| `Style` | Chọn nước khó đáp trong các nước gần ngang nhau |
+| `Judge` | Đọc mỗi nước của người chơi mất bao nhiêu điểm |
 | `Clock::share` | Chia đồng hồ cho một nước |
 | `evaluate_position` | Điểm tĩnh, nhìn từ bên đến lượt |
 | `Options`, `Tune` | Bật tắt từng phần và các con số, để đo |
@@ -24,6 +28,38 @@ Negamax tìm sâu dần, cửa sổ rỗng cho các nước sau, cửa sổ hẹ
 
 Đánh giá: quân và chỗ đứng, tốt (thông, cô lập, chồng, chậm, liên kết), độ thoáng, tiền đồn, cột mở, quân bị dọa, an toàn Vua, tàn cuộc không thắng nổi thì hạ điểm. Mọi con số do dự án tự đặt.
 
+## Phong cách
+Theo tài liệu "Phong cách engine Dịch Trận, bản truyền cho Thiên Kỳ" của Cino. Bật bằng `Tune::cunning`, tắt bằng `style = 0`; tắt thì kết quả đúng bằng cách tìm chính. `Machine` luôn bật. `Player` luôn tắt, và gợi ý, chấm điểm, phân tích, giải thế phải dùng `Player`.
+
+1. Cách tìm chính dùng phần lớn thời gian. Thế đã chín thì dành thêm một phần để tìm chiếu hết theo lối dám thí.
+2. Đọc nước đối thủ vừa đi: mất bao nhiêu điểm, có mắc bẫy không, giống người nhìn mấy lượt.
+3. Lập ngân sách: nước được chọn chỉ được kém nước tốt nhất chừng ấy. Gặp người chắc tay thì gần bằng 0. Chưa thua thì không nước nào được rơi xuống dưới −120.
+4. Các kỹ năng chấm riêng từng nước: Gài, Nhịp độ, Điểm yếu, Người xem lại, Luật, Đòn kết liễu, Nhẫn. Đổi nước khi có ít nhất hai phiếu thuận, không ai phủ quyết, và lợi còn hơn 3 điểm sau khi trừ giá.
+5. Nước được chọn phải qua một lần tìm sâu bằng cách tìm chính. Không đổi nước thì cách tìm chính dùng nốt phần còn lại.
+
+Khác Dịch Trận: ô yếu của cờ vua là tốt cô lập và tốt chậm, tiền đồn, quân bị ghim, lá chắn Vua, hàng ngang cuối; nước dồn dập có thêm phá tốt và đẩy tốt thông; kỹ năng Luật lo lặp thế và 50 nước; người xem lại nhìn sâu bằng cách tìm chính chứ không sâu hơn một lượt, vì trong cờ vua lần xem lại đó tốn quá phần thời gian dành cho kỹ năng.
+
+## Mức chơi
+Máy giữ cho người chơi một phần điểm, thắng tính 100%, hòa 50%.
+
+| Mức | Người chơi được chừng | Sức máy |
+|---|---|---|
+| `Easy` | 72% | Chốt lúc tạo ván |
+| `Medium` | 60% | Chốt lúc tạo ván |
+| `Hard` | 48% | Chốt lúc tạo ván |
+| `Auto` | 68% khi mới chơi, xuống 54% khi đã giỏi | Đổi từng nước theo ván đang đánh |
+| `Sovereign` (Thiên Vương) | Không giữ tỉ lệ | Hết sức, không nhìn điểm của ai |
+
+Nhường bằng cách nghĩ ít hơn và thỉnh thoảng nhìn vội. Nước nhìn vội được kiểm lại, không mất quá 250 điểm (chưa tới một quân nhẹ), và ván đang thắng rõ thì phải còn hơn. Tỉ lệ trên là đích tính từ thang sức đo bằng máy tự đấu, **chưa đo với người thật**.
+
+**Auto trong ván:** `Judge` tìm hai lần cho mỗi nước của người chơi, bằng số nút cố định, để biết nước đó mất bao nhiêu điểm. Mất ít hơn thường lệ thì máy lên tối đa 40 điểm sức mỗi nước, nhiều hơn thì xuống tối đa 20, và chỉ xuống khi người chơi đang kém. Cả ván không lên quá 600 hay xuống quá 200 so với lúc đầu, nên Auto có thể mạnh hơn Khó với người chơi giỏi, còn cố tình đi dở thì không lợi. `Judge` không phân biệt được những người mạnh hơn chính nó, nên với người rất mạnh Auto gần như giữ nguyên sức ban đầu.
+
+### Host cần gì
+- Giữ một `Machine` cho mỗi ván, tạo với mức, điểm người chơi lúc tạo ván và một `seed` cố định của ván. Bốn thứ này cần lưu cùng ván.
+- Sau mỗi nước máy, lưu `used()` cùng nước đó. Sức của Auto tính lại được từ các nước trong ván, nên khởi động lại hay undo vẫn ra đúng số cũ; con số lưu là để hiển thị và tính điểm.
+- Hết ván với máy, gọi `Rating::after` với sức trung bình đã dùng. Ván của Thiên Vương cũng tính.
+- Hint dùng `Player`, không dùng `Machine`.
+
 ## Nguồn
 Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit `d11c2b2aa79c67a926a836e5b34fc5430f3283d9` và sửa cho cờ vua. Không mang mạng, kho khai cuộc, nhãn của thầy hay dữ liệu luyện. Không có mã, trọng số hay dữ liệu từ engine khác. Lịch sử và ghi chú của các tệp được mang sang không nhắc nguồn mã ngoài, và README ở đó ghi không chép mã GPL.
 
@@ -36,8 +72,9 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 | `bin/bench.rs` | `examples/bench.rs`, `crates/uci/examples/arena.rs` | Viết lại; đấu qua UCI để so hai bản dựng |
 | `eval.rs` | `eval.rs` | Viết mới cho cờ vua |
 | `attack.rs` | `exchange.rs` | Viết mới cho cờ vua |
-| `trap.rs`, `weave.rs`, `path.rs` | chưa có | PR sau: phong cách chơi |
-| `gentle.rs`, `level.rs` | chưa có | PR sau: mức chơi |
+| `trap.rs`, `weave.rs` | `style.rs`, `sight.rs` | Mang cách làm và các con số ban đầu; phần nhìn bàn cờ viết mới. Hai kỹ năng ngồi sang ghế đối phương bên đó đang tắt nên chưa mang |
+| `path.rs` | chưa có | Bên đó đang tắt; để sau |
+| `gentle.rs`, `level.rs` | `strength.rs`, `level.rs`, `judge.rs` | Mang cách làm; thang sức đo lại, nước nhìn vội bị giới hạn chặt hơn, Auto trong ván viết mới |
 | `review.rs`, `scoring.rs` | chưa có | Sau |
 | `puzzle/`, `known.rs`, `tactics.rs`, `bin/puzzle.rs` | chưa có | Sau; cờ thế chờ giao ước riêng. Kho thế cờ tướng không dùng được |
 | `plan.rs` | chưa có | Sau, kho khai cuộc tự dựng |
