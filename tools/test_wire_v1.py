@@ -86,6 +86,25 @@ class WireV1(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertNotEqual(request.is_valid(payload), response.is_valid(payload))
 
+    def test_machine_levels_are_additive_and_case_sensitive(self):
+        levels = ["easy", "medium", "hard", "auto", "sovereign"]
+        self.assertEqual(self.schema["$defs"]["level"]["enum"], levels)
+        fixtures = read("positive.json")
+        for level in levels:
+            for side in ("white", "black"):
+                with self.subTest(level=level, side=side):
+                    request = json.loads(json.dumps(fixtures["create_machine_black"]))
+                    request["settings"]["mode"].update(level=level, human_side=side)
+                    self.validate_wire(json.dumps(request))
+            snapshot = json.loads(json.dumps(fixtures["snapshot_black_after_white"]))
+            snapshot["snapshot"]["settings"]["mode"]["level"] = level
+            self.validate_wire(json.dumps(snapshot))
+        for level in ("Sovereign", "Celestial Sovereign", "Thiên Vương", "expert", "sovereign "):
+            with self.subTest(invalid=level):
+                request = json.loads(json.dumps(fixtures["create_machine_black"]))
+                request["settings"]["mode"]["level"] = level
+                self.assertFalse(self.validator.is_valid(request))
+
     def test_strict_input_parser(self):
         for payload in [
             '{"version": 1, "version": 0}', '{"rev": NaN}', '{"rev": -0}',

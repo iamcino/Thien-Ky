@@ -1726,5 +1726,105 @@
       ],
       "claimable_intended_draws": []
     }
+  },
+  "create_machine_sovereign_white": {
+    "version": 1,
+    "type": "create_match",
+    "request_id": "create-sovereign-white",
+    "settings": {
+      "mode": {
+        "type": "machine",
+        "human_side": "white",
+        "level": "sovereign"
+      },
+      "policy": {
+        "ruleset": "casual_v1",
+        "allow_undo": true,
+        "allow_pause": true,
+        "allow_hint": true
+      },
+      "time_control": {
+        "initial_ms": 300000,
+        "increment_ms": 3000
+      }
+    }
+  },
+  "create_machine_sovereign_black": {
+    "version": 1,
+    "type": "create_match",
+    "request_id": "create-sovereign-black",
+    "settings": {
+      "mode": {
+        "type": "machine",
+        "human_side": "black",
+        "level": "sovereign"
+      },
+      "policy": {
+        "ruleset": "casual_v1",
+        "allow_undo": true,
+        "allow_pause": true,
+        "allow_hint": true
+      },
+      "time_control": {
+        "initial_ms": 300000,
+        "increment_ms": 3000
+      }
+    }
+  },
+  "snapshot_machine_sovereign": {
+    "version": 1,
+    "type": "snapshot",
+    "request_id": "snapshot-sovereign",
+    "snapshot": {
+      "match_id": "m-001",
+      "rev": 1,
+      "settings": {
+        "mode": {
+          "type": "machine",
+          "human_side": "black",
+          "level": "sovereign"
+        },
+        "policy": {
+          "ruleset": "casual_v1",
+          "allow_undo": true,
+          "allow_pause": true,
+          "allow_hint": true
+        },
+        "time_control": {
+          "initial_ms": 300000,
+          "increment_ms": 3000
+        }
+      },
+      "initial_fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+      "history": [
+        {
+          "ply": 1,
+          "uci": "e2e4",
+          "san": "e4",
+          "fen_after": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+        }
+      ],
+      "side_to_move": "black",
+      "legal_moves": [
+        "e7e5",
+        "c7c5",
+        "g8f6"
+      ],
+      "clock": {
+        "white_ms": 302500,
+        "black_ms": 300000,
+        "running": "black",
+        "sample_seq": 10
+      },
+      "paused": false,
+      "outcome": null,
+      "draw_offer": null,
+      "claimable_draws": [],
+      "controlled_sides": [
+        "black"
+      ],
+      "claimable_intended_draws": []
+    }
   }
 }

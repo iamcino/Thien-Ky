@@ -23,10 +23,17 @@ duy nhất. JSON Schema kiểm cấu trúc, không chứng minh nước hợp l�
   chỉ điều khiển màu mình chọn; engine seat nội bộ Host. Kiểm lại quyền
   mỗi request (kể cả replay), không tiết lộ revision ván khác.
 - `create_match` bắt đầu từ bàn cờ vua chuẩn, nhận mode local hoặc
-  machine (màu người + Easy/Medium/Hard/Auto), policy casual_v1 hoặc
+  machine (màu người + Easy/Medium/Hard/Auto/Sovereign), policy casual_v1 hoặc
   fide_2023, đồng hồ có hoặc không. White đi trước; người chọn Black,
   Host lên lịch nước White của máy. Không có mode online giả. Auto có
   thể vượt Hard; profile/rank thuộc B, không nhét Elo giả vào schema.
+  Cino chốt 31/12/2026 thêm mức cao nhất **Thiên Vương / Celestial Sovereign**
+  (menu EN: Sovereign), wire **`sovereign`**: máy chơi hết sức, không
+  nhường và không điều chỉnh theo sức người chơi. B quyết định engine/budget
+  trong phạm vi tài nguyên ván; không đổi luật hay các giá trị wire cũ
+  `easy`, `medium`, `hard`, `auto`. Không coi fixture là bằng chứng
+  đã có engine Sovereign. B review và cập nhật Host/engine trước khi bật
+  mức này trên giao diện kết nối thật.
 - **Cờ thế không thuộc wire v1 chơi ván này.** Cino đã chốt ngày
   30/12/2026 làm contract riêng cho puzzle (FEN + history + mục tiêu).
   Không thêm FEN vào create_match; Study PGN chỉ đọc không thay puzzle.
