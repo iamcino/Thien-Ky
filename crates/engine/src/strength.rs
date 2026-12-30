@@ -2,8 +2,9 @@
 //!
 //! A weaker machine is still the whole engine. It thinks less, and now and then
 //! it glances like a person does: a few plies, then it moves. A glanced move is
-//! checked again by the engine and may lose only so much, never a piece for
-//! nothing and never a game already won. So a person gets chances, not gifts.
+//! checked again by the engine and may lose only so much: never a piece for
+//! nothing, and never all of a clear lead in one move. So a person gets chances,
+//! not gifts.
 //!
 //! Strength is counted in practice points on this machine, measured by self-play.
 //! 400 points are about ten wins to one loss. They are not Elo.
@@ -27,8 +28,9 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Strength(u16);
 
-/// Practice points at notch 0, 200, 400 and so on, see [`Manner::at`].
-const KNOTS: [u16; 11] = [0, 300, 600, 900, 1200, 1500, 1800, 2050, 2300, 2500, 2700];
+/// Practice points at notch 0, 200, 400 and so on, see [`Manner::at`]. Measured by
+/// matches between neighbours up to 1600, the last two only continued from there.
+const KNOTS: [u16; 11] = [0, 98, 176, 319, 516, 819, 1188, 1565, 1972, 2300, 2570];
 const STEP: u32 = 200;
 
 impl Strength {
@@ -147,7 +149,6 @@ impl Rival {
         if manner.nodes < STYLED {
             // Style needs a deep search first and would only take nodes from it.
             options.tune.style = 0;
-            options.tune.dislike_draw = 0;
         }
         let started = Instant::now();
         let mut spent = 0;
@@ -183,13 +184,14 @@ impl Rival {
             spent += nodes;
             wanted = glanced.unwrap_or(first);
             if wanted == first && manner.nodes >= CHECK {
-                return with_nodes(finish, spent, stop);
+                return together(finish, spent, started, stop);
             }
         }
         // The best move and the one wanted, both weighed with the same care. A few
         // nodes find a poor move often enough, so that one is checked as well.
         let mut plain = options;
         plain.tune.style = 0;
+        plain.tune.dislike_draw = 0;
         let check = manner.nodes.max(CHECK);
         let mut weigh = |only: Option<&[Move]>, spent: &mut u64| {
             self.glancer.new_game();
@@ -208,20 +210,15 @@ impl Rival {
             }
         };
         let Some((best, top)) = weigh(only, &mut spent) else {
-            return with_nodes(finish, spent, stop);
+            return together(finish, spent, started, stop);
         };
         let mut chosen = (best, top.clone());
         if wanted != best {
-            let least = top.value - manner.slack;
-            let least = if top.value >= WON {
-                least.max(KEPT)
-            } else {
-                least
-            };
+            let least = least(top.value, manner.slack);
             match weigh(Some(&[wanted]), &mut spent) {
                 Some((_, after)) if after.value >= least => chosen = (wanted, after),
                 Some(_) => {}
-                None => return with_nodes(finish, spent, stop),
+                None => return together(finish, spent, started, stop),
             }
         }
         let (mv, report) = chosen;
@@ -233,7 +230,19 @@ impl Rival {
             report,
             cancelled: false,
         };
-        with_nodes(finish, spent, stop)
+        together(finish, spent, started, stop)
+    }
+
+    /// A move found with a few nodes, whatever the strength.
+    pub(crate) fn quick(&mut self, line: &Line, only: &[Move], nodes: u64) -> Finish {
+        let limits = Limits {
+            nodes,
+            ..Limits::default()
+        };
+        let (options, stop) = (Options::default(), StopToken::default());
+        self.glancer.new_game();
+        self.glancer
+            .search(line, Some(only), limits, options, &stop, |_| {})
     }
 
     fn think(
@@ -290,12 +299,25 @@ impl Rival {
     }
 }
 
+/// The least score a glanced move may lead to when the best leads to `top`.
+fn least(top: i32, slack: i32) -> i32 {
+    if top >= WON {
+        (top - slack).max(KEPT)
+    } else {
+        top - slack
+    }
+}
+
 /// The result of several searches together.
-fn with_nodes(finish: Finish, nodes: u64, stop: &StopToken) -> Finish {
+fn together(finish: Finish, nodes: u64, started: Instant, stop: &StopToken) -> Finish {
     match finish {
         Finish::Best { mv, report, .. } => Finish::Best {
             mv,
-            report: Report { nodes, ..report },
+            report: Report {
+                nodes,
+                elapsed: started.elapsed(),
+                ..report
+            },
             cancelled: stop.cancelled(),
         },
         Finish::NoMove => Finish::NoMove,
@@ -317,5 +339,26 @@ impl Luck {
             .0
             .wrapping_add(which.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
             % u64::from(most.max(1))) as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clear_lead_is_never_lost_at_once() {
+        let all = [-300, 0, 149, 150, 200, 900].map(|top| least(top, MOST_SLACK));
+        assert_eq!(all, [-520, -220, -71, 60, 60, 680]);
+    }
+
+    #[test]
+    fn the_scale_ascends_and_finds_its_notches() {
+        assert!(KNOTS.windows(2).all(|pair| pair[0] < pair[1]));
+        for (index, &knot) in KNOTS[..KNOTS.len() - 1].iter().enumerate() {
+            let manner = Strength(knot).manner().unwrap();
+            assert_eq!(manner, Manner::at(index as u32 * STEP));
+        }
+        assert_eq!(Strength::FULL.manner(), None);
     }
 }

@@ -5,11 +5,11 @@ use std::{
 };
 
 use tk_engine::{
-    Finish, Judge, Level, Limits, Line, Machine, Options, Rating, Rival, Searcher, Strength,
+    Finish, Judge, Level, Limits, Line, Machine, Options, Player, Rating, Rival, Searcher, Strength,
 };
 use tk_protocol::{DrawClaim, Move, Ruleset, Side};
 use tk_rules::{Game, Position};
-use tk_search_api::{Budget, SearchEngine, SearchError, StopToken};
+use tk_search_api::{Budget, Score, SearchEngine, SearchError, StopToken};
 
 fn line(fen: &str) -> Line {
     Line::new(Position::from_fen(fen).unwrap())
@@ -199,7 +199,7 @@ fn reading_goes_on_where_it_stopped() {
     let halt = StopToken::default();
     halt.cancel();
     assert!(!kept.read(&game, Side::Black, None, &halt));
-    let little = Some(Duration::from_millis(3));
+    let little = Some(Duration::from_millis(4));
     let mut parts = 0;
     while !kept.read(&game, Side::Black, little, &stop) {
         assert!(all.starts_with(&kept.slips()) && parts < 1_000);
@@ -349,6 +349,37 @@ fn a_new_machine_reads_a_long_game_within_its_time() {
     let spent = started.elapsed();
     assert!(report.depth > 0 && report.nodes > 0, "{report:?}");
     assert!(spent < Duration::from_millis(400), "{spent:?}");
+
+    // Without the time to read, the strength stored with the game holds.
+    let used = Strength::new(1_234);
+    let new = || Machine::new(1 << 20, Level::Auto, Rating::from_points(900), 7);
+    let millis = Budget::Millis(NonZeroU64::new(2).unwrap());
+    let mut machine = new().resume(used);
+    machine.search(&game, millis, &stop).unwrap();
+    assert_eq!(machine.used(), Some(used));
+    // Once there is time, what the game shows counts again.
+    machine.search(&game, budget(100), &stop).unwrap();
+    let mut other = new();
+    other.search(&game, budget(100), &stop).unwrap();
+    assert_ne!(machine.used(), Some(used));
+    assert_eq!(machine.used(), other.used());
+}
+
+/// Style shows in the score of a dead draw, and only the machine has it.
+#[test]
+fn the_machine_plays_with_style_and_the_player_without() {
+    let game = Game::from_position(
+        Ruleset::CasualV1,
+        Position::from_fen("8/5k2/8/4p1p1/4P1P1/8/5K2/8 w - - 0 1").unwrap(),
+    );
+    let stop = StopToken::default();
+    let mut machine = Machine::new(1 << 20, Level::Sovereign, Rating::default(), 1);
+    let styled = machine.search(&game, budget(20_000), &stop).unwrap();
+    let plain = Player::new(1 << 20)
+        .search(&game, budget(20_000), &stop)
+        .unwrap();
+    assert_eq!(plain.score, Some(Score::Centipawns(0)));
+    assert_eq!(styled.score, Some(Score::Centipawns(-15)));
 }
 
 #[test]
@@ -373,6 +404,9 @@ fn a_cancel_on_the_way_brings_the_best_move_so_far() {
                     // Below full strength it may have been faster than the cancel.
                     assert!(report.stopped || done && level != Level::Sovereign);
                     assert!(game.legal_moves().contains(&report.best.unwrap()));
+                    // Also when the cancel came while Auto was still reading.
+                    let owed = level == Level::Auto && wait > 0;
+                    assert!(report.depth > 0 || !owed, "{level:?} {wait}: {report:?}");
                 }
                 Err(error) => assert_eq!((error, wait), (SearchError::Cancelled, 0)),
             }

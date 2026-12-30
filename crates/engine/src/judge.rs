@@ -16,6 +16,9 @@ use crate::{
 
 /// Nodes of each of the two searches a move is judged with.
 const NODES: u64 = 6_000;
+/// Reading one move takes somewhat longer than this. With less no new one is begun,
+/// for a move cut short would read differently the next time.
+const ONE: Duration = Duration::from_millis(3);
 /// No move counts as costing more than this, so that one blunder is one blunder.
 pub(crate) const MOST: i32 = 100;
 /// Beyond this lead the rest of the game says little about either side.
@@ -64,6 +67,7 @@ impl Judge {
         stop: &StopToken,
     ) -> bool {
         let started = Instant::now();
+        let over = || time.is_some_and(|time| started.elapsed() + ONE > time);
         let mut at = Line::new(line.start().clone());
         let known = match self.read.take() {
             Some((last, watched)) if watched == side && last.start() == line.start() => {
@@ -77,8 +81,7 @@ impl Judge {
             if at.position().side_to_move() == side {
                 if ply >= known {
                     self.slips.truncate(own);
-                    let late = time.is_some_and(|time| started.elapsed() >= time);
-                    let slip = if late || stop.cancelled() {
+                    let slip = if over() || stop.cancelled() {
                         None
                     } else {
                         Some(self.weigh(&at, mv, stop))

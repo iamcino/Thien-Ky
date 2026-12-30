@@ -271,6 +271,8 @@ impl Style {
     ) -> (Finish, Advice) {
         let mut advice = Advice::default();
         if options.tune.style == 0 {
+            // Minding draws is style too.
+            options.tune.dislike_draw = 0;
             let finish = searcher.search(line, only, limits, options, stop, on_depth);
             return (finish, advice);
         }

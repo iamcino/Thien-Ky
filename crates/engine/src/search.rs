@@ -436,7 +436,12 @@ impl Searcher {
         }
         let last = self.last.take();
         let keep = options.carry_over
-            && last.is_some_and(|(last, same)| same.alike(&options) && line.continues(&last));
+            && last.is_some_and(|(last, same)| {
+                // A disliked draw is bad for the side at the root.
+                let seat = |line: &Line| line.position().side_to_move();
+                let turned = options.tune.dislike_draw != 0 && seat(&last) != seat(line);
+                same.alike(&options) && line.continues(&last) && !turned
+            });
         self.table.start_search(keep);
         self.memory.renew(keep);
         let helpers = limits.threads.saturating_sub(1);

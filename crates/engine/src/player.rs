@@ -76,13 +76,16 @@ impl SearchEngine for Player {
     }
 }
 
+/// Nodes for a move when the cancel came before the search.
+const OWED: u64 = 2_000;
+
 /// Plays against a person: at the strength of its level, with style, and as Auto
 /// following the player through the game.
 ///
-/// Keep one for each game. Its strength follows from the game, the level, the
-/// rating and the seed, so a new one made later goes on with the same strength,
-/// if it gets the time to read the game. Its style then has to get to know the
-/// other side again.
+/// Keep one for each game. Its strength follows from the game, the level and the
+/// rating. A new one made later has to read the whole game again for that, so give
+/// it the strength stored last with [`Self::resume`], or Auto may start over for a
+/// few moves. Its style then has to get to know the other side again.
 pub struct Machine {
     rival: Rival,
     judge: Judge,
@@ -116,7 +119,16 @@ impl Machine {
         self
     }
 
-    /// The strength of the last move, to be stored with it.
+    /// Goes on with a game after a restart. `used` is the strength stored with the
+    /// last move of the machine. It holds until the game has been read again.
+    #[must_use]
+    pub fn resume(mut self, used: Strength) -> Self {
+        self.used = Some(used);
+        self
+    }
+
+    /// The strength of the last move, to be stored with it. With too little time
+    /// the machine may play worse than this.
     pub fn used(&self) -> Option<Strength> {
         self.used
     }
@@ -151,10 +163,11 @@ impl SearchEngine for Machine {
             // the time belongs to the move.
             let time = limits.time.map(|time| time / 3);
             let whole = self.judge.read(&line, player, time, stop);
-            strength = match self.used {
-                Some(used) if !whole => used,
-                _ => self.level.next(self.rating, &self.judge.slips()),
-            };
+            if whole {
+                strength = self.level.next(self.rating, &self.judge.slips());
+            } else if let Some(used) = self.used {
+                strength = used;
+            }
         }
         self.used = Some(strength);
         let mut options = Options::default();
@@ -164,6 +177,14 @@ impl SearchEngine for Machine {
         limits.time = limits
             .time
             .map(|time| time.saturating_sub(started.elapsed()));
+        if stop.cancelled() {
+            // Nothing was searched yet, but a move is owed. This takes a few
+            // milliseconds and nothing that waits for the cancel notices.
+            let finish = self.rival.quick(&line, &roots, limits.nodes.min(OWED));
+            let mut report = report(game, finish);
+            report.stopped = true;
+            return Ok(report);
+        }
         let finish = self.rival.choose(
             &line,
             Some(&roots),

@@ -29,7 +29,7 @@ Negamax tìm sâu dần, cửa sổ rỗng cho các nước sau, cửa sổ hẹ
 Đánh giá: quân và chỗ đứng, tốt (thông, cô lập, chồng, chậm, liên kết), độ thoáng, tiền đồn, cột mở, quân bị dọa, an toàn Vua, tàn cuộc không thắng nổi thì hạ điểm. Mọi con số do dự án tự đặt.
 
 ## Phong cách
-Theo tài liệu "Phong cách engine Dịch Trận, bản truyền cho Thiên Kỳ" của Cino. Bật bằng `Tune::cunning`, tắt bằng `style = 0`; tắt thì kết quả đúng bằng cách tìm chính. `Machine` luôn bật, nhưng chỉ có tác dụng từ 16.000 nút mỗi nước trở lên; dưới mức đó tìm quá nông nên để hết nút cho cách tìm chính. `Player` luôn tắt, và gợi ý, chấm điểm, phân tích, giải thế phải dùng `Player`.
+Theo tài liệu "Phong cách engine Dịch Trận, bản truyền cho Thiên Kỳ" của Cino. Bật bằng `Tune::cunning`, tắt bằng `style = 0`; tắt thì kết quả đúng bằng cách tìm chính. `Machine` luôn bật, trừ các sức dưới 16.000 nút mỗi nước: ở đó tìm quá nông nên để hết nút cho cách tìm chính. `Player` luôn tắt, và gợi ý, chấm điểm, phân tích, giải thế phải dùng `Player`.
 
 1. Cách tìm chính dùng phần lớn thời gian. Thế đã chín thì dành thêm một phần để tìm chiếu hết theo lối dám thí.
 2. Đọc nước đối thủ vừa đi: mất bao nhiêu điểm, có mắc bẫy không, giống người nhìn mấy lượt.
@@ -50,13 +50,16 @@ Máy giữ cho người chơi một phần điểm, thắng tính 100%, hòa 50%
 | `Auto` | 68% khi mới chơi, xuống 54% khi đã giỏi | Đổi từng nước theo ván đang đánh |
 | `Sovereign` (Thiên Vương) | Không giữ tỉ lệ | Hết sức, không nhìn điểm của ai |
 
-Nhường bằng cách nghĩ ít hơn và thỉnh thoảng nhìn vội. Nước nhìn vội được kiểm lại, không mất quá 220 điểm theo cách kiểm đó (chưa tới một quân nhẹ), và ván đang thắng rõ thì phải còn hơn. Tỉ lệ trên là đích tính từ thang sức đo bằng máy tự đấu, **chưa đo với người thật**.
+Nhường bằng cách nghĩ ít hơn và thỉnh thoảng nhìn vội. Nước nhìn vội được kiểm lại, không mất quá 220 điểm theo cách kiểm đó (chưa tới một quân nhẹ), và đang thắng rõ thì sau nước đó phải còn hơn. Giới hạn tính cho từng nước: nhiều nước vội liền nhau vẫn có thể làm mất dần một ván thắng. Tỉ lệ trên là đích tính từ thang sức đo bằng máy tự đấu, **chưa đo với người thật**. Sức yếu nhất vẫn không cho không quân nào, nên người mới học có thể được ít hơn 72% ở mức Dễ.
+
+Thang sức: 400 điểm là chừng mười ván thắng một ván thua khi máy tự đấu, không phải Elo. Đo bằng 200 đến 400 ván giữa mỗi hai nấc kề nhau cho tới 1.565 điểm, 120 ván cho nấc 1.972; hai nấc trên cùng chỉ kéo dài theo đà, chưa đo.
 
 **Auto trong ván:** `Judge` tìm hai lần cho mỗi nước của người chơi, bằng số nút cố định, để biết nước đó mất bao nhiêu điểm. Mất ít hơn thường lệ thì máy lên dần, nhiều hơn thì xuống dần, mỗi nước nhiều nhất 30 điểm sức. Cả ván không lên quá 600 so với lúc đầu, nên Auto có thể mạnh hơn Khó với người chơi giỏi. Máy chỉ xuống dưới sức ban đầu khi người chơi đang kém, và không quá 200, nên cố tình đi dở lúc chưa thua thì không lợi gì. `Judge` không phân biệt được những người mạnh hơn chính nó, nên với người rất mạnh Auto gần như giữ nguyên sức ban đầu.
 
 ### Host cần gì
-- Giữ một `Machine` cho mỗi ván, tạo với mức, điểm người chơi lúc tạo ván và một `seed` cố định của ván. Bốn thứ này cần lưu cùng ván.
-- Sau mỗi nước máy, lưu `used()` cùng nước đó. Sức của Auto tính lại được từ các nước trong ván, nên khởi động lại hay undo vẫn ra đúng số cũ; con số lưu là để hiển thị và tính điểm.
+- Giữ một `Machine` cho mỗi ván, tạo với mức, điểm người chơi lúc tạo ván và một `seed` cố định của ván. Ba thứ này cần lưu cùng ván.
+- Sau mỗi nước máy, lưu `used()` cùng nước đó. Khởi động lại thì dựng `Machine` mới rồi gọi `resume` với số đã lưu. Sức của Auto tính lại được từ các nước trong ván, nhưng đọc lại một ván dài mất vài trăm mili giây; trong lúc chưa đọc xong máy giữ số đã lưu. Undo không cần làm gì thêm.
+- Đọc nước của người chơi không tính vào hạn nút, chỉ tính vào hạn giờ. Còn quá ít giờ thì máy có thể chơi kém hơn sức ghi trong `used()`.
 - Hết ván với máy, gọi `Rating::after` với sức trung bình đã dùng. Ván của Thiên Vương cũng tính. Lưu đủ ba số của điểm người chơi, `exact`, `games` và `streak`, rồi dựng lại bằng `Rating::restore`; thiếu một số là ván sau tính sai.
 - `search` có thể trả lời sớm hơn hạn, nhất là ở mức yếu. Muốn máy trông như đang nghĩ thì Host tự chờ thêm.
 - Hint dùng `Player`, không dùng `Machine`.

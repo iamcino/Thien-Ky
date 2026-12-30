@@ -121,7 +121,10 @@ fn game(
 fn off_it_is_the_search_and_nothing_else() {
     let mut random = Random(5);
     let mut line = Line::new(Position::start());
-    let mut styled = Seat::new(Options::default());
+    // All of style but its switch.
+    let mut off = cunning();
+    off.tune.style = 0;
+    let mut styled = Seat::new(off);
     let mut plain = Searcher::new(4 << 20);
     for _ in 0..12 {
         let (report, advice) = styled.think(&line, None, nodes(5_000));

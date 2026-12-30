@@ -21,9 +21,9 @@ pub enum Level {
 }
 
 /// Practice points of somebody who has not played yet.
-const START: i32 = 700;
+const START: i32 = 400;
 /// Auto grants the most up to [`START`] and the least from here on.
-const SEASONED: i32 = 2_100;
+const SEASONED: i32 = 1_400;
 
 impl Level {
     pub const ALL: [Self; 5] = [
@@ -102,9 +102,9 @@ impl Level {
 
 /// The usual loss counts like this many moves before the first one is seen, or
 /// a single blunder would say too much.
-const PRIOR: f64 = 12.0;
+const PRIOR: f64 = 8.0;
 /// Each move counts this much less with every later one.
-const FADE: f64 = 0.98;
+const FADE: f64 = 0.96;
 /// One game says only so much: losses vary far more from move to move than they
 /// do from player to player.
 const TRUST: f64 = 0.6;
@@ -115,13 +115,15 @@ const HIGHER: f64 = 600.0;
 const LOWER: f64 = 200.0;
 
 /// What a machine of so many points loses per move by the count of
-/// [`crate::Judge`], in centipawns. From `examples/losses.rs`.
-const LOSSES: [(f64, f64); 5] = [
-    (0.0, 57.0),
-    (600.0, 32.0),
-    (900.0, 20.0),
-    (1200.0, 10.0),
-    (1500.0, 6.0),
+/// [`crate::Judge`], in centipawns. From `examples/losses.rs`, two that did not
+/// differ taken together.
+const LOSSES: [(f64, f64); 6] = [
+    (0.0, 29.0),
+    (98.0, 21.0),
+    (250.0, 16.6),
+    (516.0, 12.8),
+    (819.0, 7.2),
+    (1_188.0, 5.7),
 ];
 
 /// The loss per move to expect from somebody with so many points.
@@ -139,7 +141,8 @@ fn worth(points: f64) -> f64 {
         .enumerate()
         .find(|(index, pair)| points < pair[1].0 || *index == last);
     found.map_or(0.0, |(_, pair)| {
-        ((pair[1].0 - pair[0].0) / (pair[0].1 - pair[1].1)).min(40.0)
+        // Never backwards, whatever was measured.
+        ((pair[1].0 - pair[0].0) / (pair[0].1 - pair[1].1)).clamp(0.0, 40.0)
     })
 }
 
@@ -289,6 +292,16 @@ mod tests {
     }
 
     #[test]
+    fn stronger_players_lose_less_by_the_table() {
+        assert!(LOSSES
+            .windows(2)
+            .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 > pair[1].1));
+        for points in (-300..3_000).step_by(50) {
+            assert!((0.0..=40.0).contains(&worth(f64::from(points))));
+        }
+    }
+
+    #[test]
     fn only_auto_changes_during_a_game() {
         let rating = Rating::from_points(1_000);
         let well = slips(20, 0, 0);
@@ -303,7 +316,8 @@ mod tests {
         let rating = Rating::from_points(900);
         let hard = Level::Hard.strength(rating).points();
         assert!(auto(900, &[]) < hard);
-        assert!(auto(900, &slips(15, 0, 4)) > hard);
+        assert!(auto(900, &slips(30, 0, 1)) > hard);
+        assert!(auto(START, &slips(15, 0, 2)) > Level::Hard.strength(Rating::default()).points());
     }
 
     #[test]
@@ -417,13 +431,12 @@ mod tests {
 
     #[test]
     fn a_line_through_knots() {
-        assert_eq!(usual_loss(-500.0), 57.0);
-        assert_eq!(usual_loss(750.0), 26.0);
-        assert_eq!(usual_loss(5_000.0), 6.0);
-        assert_eq!(
-            (worth(-9.0), worth(100.0), worth(700.0)),
-            (24.0, 24.0, 25.0)
-        );
-        assert_eq!((worth(1_300.0), worth(9_000.0)), (40.0, 40.0));
+        let knots = [(0.0, 50.0), (100.0, 30.0), (300.0, 20.0)];
+        let at = |x| along(knots.into_iter(), x);
+        assert_eq!([-500.0, 0.0, 25.0, 100.0].map(at), [50.0, 50.0, 45.0, 30.0]);
+        assert_eq!([200.0, 300.0, 5_000.0].map(at), [25.0, 20.0, 20.0]);
+        // As far apart as the table says, but no more than 40 points.
+        assert_eq!((worth(-9.0), worth(50.0)), (12.25, 12.25));
+        assert_eq!((worth(1_000.0), worth(9_000.0)), (40.0, 40.0));
     }
 }
