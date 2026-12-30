@@ -530,6 +530,7 @@ fn ponderhit_after_stop_starts_nothing() {
 }
 
 /// The time shown by the last `info` line, in milliseconds.
+/// Milliseconds up to the last line about a finished round.
 fn spent(engine: &mut Engine, go: &str) -> u64 {
     engine.say(go);
     let lines = engine.until("bestmove ");
@@ -574,7 +575,10 @@ fn options_change_what_they_say() {
     engine.say("setoption name Move Overhead value 300");
     assert!(spent(&mut engine, "go movetime 400") < 200);
     engine.say("setoption name Move Overhead value 0");
-    assert!(spent(&mut engine, "go movetime 400") > 200);
+    // The last line may be much older than the answer, so this goes by the clock.
+    let started = Instant::now();
+    spent(&mut engine, "go movetime 400");
+    assert!(started.elapsed() > Duration::from_millis(350));
     // The shorter of the two holds.
     assert!(spent(&mut engine, "go movetime 100 wtime 90000 btime 90000") < 200);
 }
