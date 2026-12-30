@@ -184,6 +184,7 @@ fn the_machine_moves_once_per_turn() {
         ("medium", Level::Medium),
         ("hard", Level::Hard),
         ("auto", Level::Auto),
+        ("sovereign", Level::Sovereign),
     ];
     for (name, level) in levels {
         let body = create(machine("black", name), relaxed(), minutes(5, 3));

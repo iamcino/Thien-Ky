@@ -23,7 +23,10 @@ pub enum Level {
     Easy,
     Medium,
     Hard,
+    /// Adapts to the player.
     Auto,
+    /// Thiên Vương: full strength, whoever plays.
+    Sovereign,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,6 +419,7 @@ pub(crate) fn settings_from(value: Value) -> Option<Settings> {
                     "medium" => Level::Medium,
                     "hard" => Level::Hard,
                     "auto" => Level::Auto,
+                    "sovereign" => Level::Sovereign,
                     _ => return None,
                 },
             },
@@ -462,6 +466,7 @@ pub(crate) fn settings(s: &Settings) -> Value {
                     Level::Medium => "medium",
                     Level::Hard => "hard",
                     Level::Auto => "auto",
+                    Level::Sovereign => "sovereign",
                 },
             }),
         },

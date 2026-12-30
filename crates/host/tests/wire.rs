@@ -21,7 +21,7 @@ fn negative() -> serde_json::Map<String, Value> {
 fn the_test_validator_agrees_with_every_contract_fixture() {
     let schema = Schema::wire();
     let (positive, negative) = (positive(), negative());
-    assert_eq!((positive.len(), negative.len()), (64, 66));
+    assert_eq!((positive.len(), negative.len()), (67, 68));
     for (name, message) in &positive {
         assert!(schema.message(message), "{name}");
         assert_ne!(schema.request(message), schema.response(message), "{name}");
@@ -40,7 +40,7 @@ fn decodes_exactly_the_valid_requests() {
         assert_eq!(ok, schema.request(&message), "{name}");
         decoded += usize::from(ok);
     }
-    assert_eq!(decoded, 19);
+    assert_eq!(decoded, 21);
     for (name, message) in negative() {
         assert!(decode(message.to_string().as_bytes()).is_err(), "{name}");
     }
