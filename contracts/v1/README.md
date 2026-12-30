@@ -1,104 +1,162 @@
 # Thiên Kỳ · Đề xuất wire v1 của đội A
 
-**Trạng thái:** đề xuất A1, chưa khóa. B review giao ước này trước khi nối
-Host; Cino quyết định merge. Không thay hoặc gọi giả Rust seam v0, không tạo
-engine/Host thứ hai. `wire.schema.json` (JSON Schema 2020-12) là định dạng
-truyền đề xuất duy nhất. Không dùng JSON Schema để chứng minh nước hợp lệ.
+**Trạng thái:** đề xuất A1, đã sửa theo review đội B ngày 30/12/2026,
+chưa khóa. B review lại exact head trước khi nối Host; Cino quyết định
+merge. Không thay Rust seam v0, không dựng engine/Host thứ hai.
+`wire.schema.json` (JSON Schema 2020-12) là định dạng truyền đề xuất
+duy nhất. JSON Schema kiểm cấu trúc, không chứng minh nước hợp lệ.
 
 ## 1. Phiên bản, thông điệp và danh tính
 
 - Mỗi request/response có `version: 1`, `type`, `request_id` (1–128
   ký tự ASCII). Reject version lạ, thuộc tính lạ, JSON key trùng, số không
-  hữu hạn; revision/số đếm không vượt 2^53−1 để Rust và JS không làm tròn.
-  Host trả lỗi transport cho payload không giải mã được/không có request_id
-  hợp lệ; chỉ trả `type: error` khi có ID hợp lệ.
-- Match ID do Host cấp. Identity do transport bind và không có trường
-  actor_id trong payload. `as_side` là **ghế được chọn**, không phải quyền.
-  Với local hai người cùng máy, một phiên được cấp hai ghế; với machine,
-  người chỉ điều khiển màu mình chọn, engine seat là nội bộ Host. Host kiểm
-  lại quyền mỗi request (kể cả replay) và không tiết lộ revision ván khác.
-- `create_match` nhận mode local hoặc machine (màu người + Easy/Medium/
-  Hard/Auto), policy casual_v1 hoặc fide_2023, đồng hồ có hoặc không.
-  White đi trước; khi người chọn Black, Host lên lịch nước White của máy.
-  Không có mode online giả. Auto có thể vượt Hard; điểm thực hành/rank
-  thuộc hồ sơ B, không nhét Elo giả vào schema.
-- Tất cả thời gian quy đổi mili giây nguyên. Đề xuất giới hạn initial 1 ms
-  đến 24 h, increment 0 đến 60 phút (B/Cino review). Không có đồng hồ thì
-  snapshot.clock = null. Bảo vệ giới hạn kích thước request ở transport
-  trước parse; tối đa PGN 262144 ký tự, history giới hạn bằng chính sách
-  Host (không cắt history làm sai claim). Tách pagination khi cần theo
-  phiên bản mới, không âm thầm bỏ trường.
+  hữu hạn. Mọi số trên wire là **token số nguyên không âm**, không nhận
+  biểu diễn phân số/số mũ như `1.0` hay `1e0`, kể cả `version`;
+  không nhận `-0`. Revision/số đếm không vượt 2^53−1 để Rust và JS
+  không làm tròn. JSON Schema không phân biệt token 1/1.0, parser kiểm
+  trước khi chuyển đổi giá trị (fixture parser minh họa). Host trả lỗi
+  transport nếu không giải mã được/không có request_id hợp lệ; chỉ trả
+  `type: error` khi có ID hợp lệ.
+- Match ID do Host cấp. Identity do transport bind; không có actor_id
+  trong payload. `as_side` là **ghế được chọn**, không phải quyền.
+  Local hai người cùng máy: một phiên được cấp hai ghế. Machine: người
+  chỉ điều khiển màu mình chọn; engine seat nội bộ Host. Kiểm lại quyền
+  mỗi request (kể cả replay), không tiết lộ revision ván khác.
+- `create_match` bắt đầu từ bàn cờ vua chuẩn, nhận mode local hoặc
+  machine (màu người + Easy/Medium/Hard/Auto), policy casual_v1 hoặc
+  fide_2023, đồng hồ có hoặc không. White đi trước; người chọn Black,
+  Host lên lịch nước White của máy. Không có mode online giả. Auto có
+  thể vượt Hard; profile/rank thuộc B, không nhét Elo giả vào schema.
+- **Cờ thế không thuộc wire v1 chơi ván này.** Cino đã chốt ngày
+  30/12/2026 làm contract riêng cho puzzle (FEN + history + mục tiêu).
+  Không thêm FEN vào create_match; Study PGN chỉ đọc không thay puzzle.
+  Hai đội không chờ puzzle để triển khai Host v1.
+- Thời gian quy đổi mili giây nguyên. Initial 1 ms đến 24 h, increment
+  0 đến 60 phút (đã thống nhất A/B). Không đồng hồ thì snapshot.clock =
+  null. Giới hạn kích thước request ở transport trước parse. PGN tối đa
+  **262144 byte UTF-8 sau decode JSON**, không theo số ký tự; maxLength
+  chỉ lọc cấu trúc, parser kiểm byte. Không cắt history làm sai claim.
+  Tách pagination khi cần theo phiên bản mới.
 
 ## 2. Mutation, revision và đọc
 
 | Request | Response | Trách nhiệm |
 |---|---|---|
-| create_match | receipt | Tạo đúng một ván; scope idempotency theo phiên actor + request_id |
-| command | receipt | OK trả snapshot mới, reject không đổi ván |
-| get_snapshot | snapshot | Đọc/resume UI sau mở lại, không unpause hoặc thay rev |
+| create_match | receipt | Tạo đúng một ván; scope idempotency actor + operation + request_id |
+| command | receipt | Mutation hợp lệ trả snapshot + claim_result; reject không commit, trừ việc claim FIDE đã được xét và bị bác là receipt |
+| get_snapshot | snapshot | Đọc sau mở lại, không unpause hoặc thay rev |
 | review | review | Đọc FEN theo ply ở rev hiện tại; ply 0 là gốc |
-| hint | hint | Kết quả ở đúng match/rev; không tự đi, không sửa trận |
+| hint | hint | Chỉ ghế đang có lượt, đúng match/rev; đồng hồ vẫn chạy, không đi nước |
+| cancel_hint | hint_cancelled | Hủy hint của chính actor/match theo target_request_id; không sửa ván |
 | export_pgn | pgn | Xuất từ đúng rev, không thay ván |
-| import_pgn | imported_study | Study riêng, read-only; không tạo live clock hay hồ sơ rank |
+| import_pgn | imported_study | Mainline read-only, idempotent, ghi variations_ignored |
+| get_study | study | Đọc lại study đã lưu qua study_id, không tạo mới |
 | request hợp lệ nhưng thất bại | error | code + current_rev khi được phép đọc; rev null nếu không có/không được xem |
 
 - `command`: play (UCI, bốn chọn promotion), resign, offer_draw,
   answer_draw, claim_draw (intended null hoặc UCI), undo, pause, resume.
   Mọi mutation có expected_rev, request_id, as_side. Host atomically
   commit event/state/clock/receipt; chốt thời điểm nhận lệnh theo monotonic
-  clock của Host trước đánh giá flag và move; UI không tự xác định hết giờ.
+  clock trước đánh giá flag và move. UI không tự xác định hết giờ.
 - Scope idempotency command = match + actor + request_id; payload so
   theo typed fields (gồm as_side + expected_rev). Sau xác thực, lookup
-  replay trước stale: cùng payload trả đúng receipt đã commit (kể cả
-  snapshot cũ), khác payload -> request_conflict, không commit thêm.
-  Khi mất kết nối, retry đúng payload/ID; UI không bao giờ thay ID để
-  tự động retry lệnh chưa rõ kết quả. Sau replay, nếu rev thấp hơn cache
-  thì không lùi UI; hỏi get_snapshot. Cùng ID tạo ván không tạo ván thứ hai.
-  Các lỗi không commit không ghi event hay tăng rev; B chốt retention
-  receipt và semantics retry lỗi tạm thời, không hết hạn khi vẫn có khả năng
-  lặp mutation.
-- rev của một ván tăng đơn điệu qua thay đổi authoritative; không dùng
-  ply làm rev; undo không quay lại rev, sau undo move list là lịch sử
-  nhánh hiện tại. Khi review chỉ đọc, UI không gửi play từ lịch sử.
-  Hints có giới hạn ngân sách/hủy riêng, stale rev hủy, Host kiểm lại UCI
-  trên snapshot trước trả, UI bỏ response khác match/rev. Không dùng
-  search score cho outcome.
-- `controlled_sides` Host tính theo session viewer; không tin dữ liệu
-  client. Actor bị thu hồi quyền không được replay receipt. Receipt
-  phải không chứa bí mật/metadata cá nhân. Đọc chỉ observer được cấp
-  quyền; public Web auth/request limits và input schema cùng nguyên tắc.
+  replay trước stale: cùng payload trả **cùng nội dung** receipt đã commit,
+  kể cả snapshot và clock sample cũ; khác payload -> request_conflict,
+  không commit thêm. B có thể lưu receipt compact và tái dựng từ event
+  (cùng nội dung logic, không yêu cầu byte hoặc thứ tự JSON key giống).
+  Không sinh clock sample mới cho replay. Giữ mapping/event tối thiểu
+  đến khi ván bị xóa. Create và import idempotent theo actor + operation
+  + request_id: tạo đúng một match/study, giữ mapping đến khi xóa.
+  Lỗi trước commit không tạo event hay tăng rev; lỗi tạm thời không
+  được tự sinh ID mới khi không biết kết quả. Khi mất kết nối retry đúng
+  payload/ID; sau replay, nếu rev thấp hơn cache thì không lùi UI.
+- rev tăng đơn điệu qua thay đổi authoritative; không dùng ply làm rev,
+  undo không quay lại rev, move list theo nhánh hiện tại. Riêng
+  `clock.sample_seq` là marker nguyên, tăng đơn điệu theo match qua
+  mọi sample mới **kể cả restart** ở cùng rev. Host có thể cấp range bền
+  trước crash thay vì ghi mỗi poll; không dùng wall clock hoặc raw
+  monotonic ticks của process cũ. UI sắp thứ tự trước theo rev, rồi
+  sample_seq cùng rev; bỏ clock cũ. Clock interpolation chỉ hiển thị,
+  Host vẫn authoritative. Không clock thì marker không có (clock null).
+- `receipt.claim_result`: null cho command khác/create; accepted hoặc
+  rejected khi Host xét claim. Accepted phải là draw claim tương ứng;
+  rejected chỉ với FIDE (xem §3). Invalid request/illegal intended không
+  phải claim đã được xét, vẫn error không commit.
+- Review chỉ đọc, UI không gửi play từ lịch sử. Hints chỉ cho ghế đang
+  có lượt và policy cho phép; search giới hạn ngân sách/hủy riêng, clock
+  **vẫn chạy**. Stale rev/match tự hủy. Host kiểm lại UCI trên snapshot
+  trước trả; UI bỏ response khác match/rev. Không dùng score cho outcome.
+  `cancel_hint` có match_id và target_request_id của hint đang chạy,
+  request_id riêng cho lệnh hủy. Scope cùng actor/match, không cho hủy
+  hint ghế khác. ACK status cancelled (hint đang chạy bị hủy, original
+  kết thúc error cancelled) hoặc already_finished (đã hoàn thành, không
+  hồi lại); unknown/không có quyền -> not_found/forbidden không lộ
+  nội dung. Hủy lặp không tái chạy, không mutate rev. Nếu result đến
+  trước ACK nhưng UI đã hủy local thì bỏ result. Không cần giữ hint
+  qua restart; không tự tạo mutation khi hủy.
+- `controlled_sides` do Host tính theo session viewer, không tin client.
+  Actor bị thu hồi quyền không replay receipt. Receipt không chứa bí
+  mật/metadata cá nhân. Đọc/review/get_study chỉ viewer được cấp quyền;
+  public Web auth/request limits và schema cùng nguyên tắc.
 
 ## 3. Rules và trạng thái
 
 - Bàn 8×8, a1 gốc. UCI lowercase, SAN/PGN chỉ hiển thị/trao đổi
-  (không nhận SAN như command). FEN sáu trường; regex chỉ kiểm cấu trúc,
+  (không nhận SAN như command). FEN sáu trường; regex kiểm cấu trúc,
   không xác nhận số ô, vua, en passant, castling hoặc nước hợp pháp.
-  `initial_fen` và history UCI + SAN + fen_after liên tục do Host sinh,
-  B kiểm replay đầy đủ; không đoán repetition từ FEN đơn. Import PGN
-  kiểm replay mainline hợp lệ; kết quả ghi trong PGN là metadata,
-  không phải adjudication cho ván đang chơi. Biến thể/ghi chú/định dạng
-  PGN đầy đủ sẽ do B xác nhận, không dùng thông tin không kiểm làm rank.
-- Casual cho phép undo/pause/hint **chỉ nếu opt-in lúc tạo**; v1 fide_2023
-  bắt buộc tắt cả ba (không giả luật thi đấu). B/Cino chốt hành vi undo
-  machine theo lượt cặp và đồng hồ phục hồi; đề xuất undo về lượt người
-  trước nước vừa chơi (không xóa nước mở màn White của máy khi người
-  Black). Undo không sửa terminal; review study riêng. Pause/resume do
-  Host và clock authoritative, không tự pause bằng đóng cửa sổ. Cần
-  Cino/B chốt local hai ghế khi từ chối pause/undo; mặc định quyền local
-  cùng owner, không áp cho remote.
-- Claim ba lần/50 nước riêng từ auto năm lần/75 nước. Claim có
-  intended UCI (chưa commit) hoặc null hiện tại, không biến thành play
-  khi claim sai; reject invalid_claim. Cần B review quy trình claim sai
-  theo FIDE (bao gồm phạt thời gian và nước bắt buộc nếu áp dụng)
-  trước khi đóng dấu Tournament: không giả đủ FIDE từ schema.
+  **Quy ước FEN wire:** sau tốt đi hai ô, ghi ô bị vượt qua kể cả khi
+  đối phương không bắt được (e2e4 -> e3; e7e5 -> e6); nước khác ghi "-".
+  Repetition key của Host chỉ tính quyền en passant thực sự có thể
+  bắt hợp lệ; UI không so FEN để suy ra repetition. `initial_fen` và
+  history UCI + SAN + fen_after liên tục do Host sinh, B kiểm replay.
+- PGN import chỉ mainline; replay hợp pháp, kết quả PGN metadata không
+  phải adjudication ván live. Không dùng variant không kiểm cho rank.
+  Nếu bỏ qua biến RAV, trả variations_ignored=true trong cả import và
+  đọc lại study để UI báo người dùng. Study immutable, scope đọc
+  actor, idempotency & retention như trên; không tạo live clock.
+- Casual undo/pause/hint chỉ nếu opt-in lúc tạo; fide_2023 bắt buộc tắt
+  cả ba. Undo machine về lượt người trước nước vừa chơi; người Black
+  giữ nước mở màn máy White. Clock khôi phục giá trị trước nước bị undo
+  (cặp nước nếu machine); không sửa terminal. Review study riêng.
+  Pause/resume do Host và clock authoritative; không tự pause khi đóng
+  cửa sổ. Local cùng owner hai ghế khi đã opt-in; không áp cho remote.
+  Paused giữ legal list để xem, nhưng Host từ chối play/claim, không
+  cho claimable list hoặc intended claims. Không pause nếu policy tắt.
+- Claim ba lần/50 nước riêng từ auto năm lần/75 nước. Host cung cấp
+  `claimable_draws` hiện tại và `claimable_intended_draws` (mỗi phần tử
+  {uci, reason}), tính cho side_to_move. UI chỉ dùng để gợi ý; Host
+  luôn revalidate claim kể cả lúc danh sách đã thay đổi.
+- **Claim theo FIDE 2023 §9.1.2.3, §9.5:** sau kiểm quyền/lượt/rev/flag,
+  kiểm nước intended nếu có; intended không hợp lệ -> illegal_move,
+  không commit. Correct claim -> receipt accepted, hòa ngay, không đi
+  intended. Nếu sai: casual_v1 -> invalid_claim, không commit; fide_2023
+  -> receipt rejected. FIDE claim cũng là đề nghị hòa: sai thì đặt lời
+  đề nghị từ bên claim, cộng 120000 ms cho đối thủ nếu có đồng hồ, đồng
+  thời bắt buộc đi intended hợp lệ nếu có, theo clock/move luật Host.
+  Không intended: cùng lượt tiếp tục; nếu untimed vẫn commit một event
+  claim/offer và tăng rev. Host xử lý clock/claim atomically (tạm dừng
+  nội bộ khi xét rồi tiếp tục, không public paused). Nếu nước bắt buộc
+  kết thúc ván, outcome terminal ưu tiên, xóa offer, clock dừng.
+  Không gửi lại claim với request_id mới để nhận phạt hai lần.
+  Nguồn: [FIDE Laws of Chess 2023](https://handbook.fide.com/chapter/e012023).
+- Draw offer không rút lại; hết hiệu lực khi đối thủ accept/reject
+  hoặc commit nước hợp lệ tiếp theo của đối thủ, hoặc ván kết thúc.
+  Không hết chỉ vì chính người đề nghị đi nước; claim sai có intended
+  của claimant vẫn giữ offer đến khi đối thủ đáp. UI không giả việc
+  chạm quân là commit. V1 không có điều lệ sự kiện cấm đề nghị hòa;
+  đề nghị đối ứng phải chọn accept/reject, không tự suy ra hòa.
+  Máy trả lời bằng event Host riêng, theo policy B đã kiểm:
+  mặc định từ chối nếu chưa có policy được duyệt, không tự vẽ win/draw;
+  acceptance rõ ràng mới thành agreement, không ép dàn xếp. B review
+  cả trường hợp lời đề nghị cũ khi claim ngược chiều.
 - Finish reason tách win (checkmate, resignation, timeout) và draw
   (stalemate, dead_position, timeout_no_possible_mate, agreement,
   threefold_claim, fifty_move_claim, fivefold_repetition,
   seventy_five_move_rule). Host xét khả năng mate và ưu tiên mate ở
-  nước thứ 75. Không dùng timeout đồng nghĩa auto win. Terminal snapshot
-  không legal_moves/claim/offer, clock dừng. Pause giữ legal list để UI
-  xem, Host từ chối play khi paused. B kiểm history/rev, side, clock,
-  draw window/hợp lệ claim, outcome; JSON Schema không thay logic.
+  nước thứ 75. Không timeout khi không có clock, kể cả draw; terminal
+  không legal_moves/claim/offer, clock dừng, paused=false.
+  Schema chặn các trường hợp policy/terminal có thể kiểm cấu trúc; Host
+  kiểm history/rev, side, clocks, offer window, claim và outcome.
 
 ## 4. Kiểm nhận A1
 
@@ -108,16 +166,17 @@ python tools/test_wire_v1.py -v
 cargo test --locked --workspace
 ```
 
-- Fixtures `positive.json` và `negative.json` là ví dụ wire tổng hợp
-  (một số snapshot cố ý rút gọn danh sách nước, **không phải** output
-  Host hoặc bài kiểm luật). Không bỏ fixture cũ khi thay schema; thay phi
- ên bản nếu làm mất tương thích sau chốt. `test_fixture_directions`
-  kiểm request/response không nhập nhằng. CI Linux chạy schema trước
-  build matrix Linux/Windows; chưa tuyên bố CI đã chạy trên remote.
-- `host-acceptance.md` là cửa nghiệm thu semantic cùng đội B. Chưa có
-  Host chạy được nên không chuyển checklist thành các test giả.
-- Câu hỏi sign-off: giới hạn thời gian/size; scope + retention receipts;
-  thao tác claim sai FIDE; quy tắc undo/đồng hồ trong Casual; PGN import
-  read-only + policy variations; hint/review authorization và clock.
-  A/B chốt bằng review trước implementation/seal. Rust v0 giữ nguyên
-  tới lúc thống nhất; v1 adapters triển khai trên seam đã duyệt.
+- Fixtures `positive.json` và `negative.json` là ví dụ wire tổng hợp:
+  snapshot rút gọn danh sách nước, **không phải** output Host hoặc
+  bài kiểm luật. Không bỏ fixture cũ khi thay schema; thay phiên bản
+  nếu làm mất tương thích sau chốt. Test kiểm request/response không
+  nhập nhằng, đủ mọi error_code/finish reason, token số nguyên và
+  byte UTF-8 của PGN. Wire CI workflow độc lập chỉ trigger khi
+  contracts/v1/**, tools/test_wire_v1.py hoặc workflow đó đổi; có
+  manual dispatch. Rust CI giữ gate riêng, không phụ thuộc wire job.
+- `host-acceptance.md` là cửa nghiệm thu semantic cùng đội B. Chưa
+  có Host chạy được, không chuyển checklist thành test giả.
+- Review B vòng 1 đã phản hồi giới hạn/retention/undo/PGN/hint.
+  B cần xác nhận schema, clock sample, cancel race và claim/draw offer
+  policy ở exact head mới; không seal trước sign-off.
+  Rust v0 giữ nguyên; v1 adapters triển khai trên seam đã duyệt.

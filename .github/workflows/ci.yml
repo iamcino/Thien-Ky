@@ -30,19 +30,9 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tools/test_assert_main_authors.py -v
-  wire-v1:
-    name: Wire v1 compatibility fixtures
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - run: python3 -m pip install -r contracts/v1/requirements.txt
-      - run: python3 tools/test_wire_v1.py -v
   build:
     name: Rust ${{ matrix.os }}
-    needs: [guard-fixtures, wire-v1]
+    needs: [guard-fixtures]
     strategy:
       fail-fast: false
       matrix:

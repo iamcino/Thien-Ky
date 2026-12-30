@@ -21,7 +21,8 @@
     "revision": {
       "type": "integer",
       "minimum": 0,
-      "maximum": 9007199254740991
+      "maximum": 9007199254740991,
+      "description": "Nonnegative JSON integer token, no fractional/exponent form (strict wire parser); JS-safe range."
     },
     "side": {
       "enum": [
@@ -180,19 +181,24 @@
                   "type": "null"
                 }
               ]
+            },
+            "sample_seq": {
+              "$ref": "#/$defs/revision"
             }
           },
           "required": [
             "white_ms",
             "black_ms",
-            "running"
+            "running",
+            "sample_seq"
           ],
           "additionalProperties": false
         },
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Sample sequence increases for a match even when rev does not change; receipt replay preserves original sample_seq."
     },
     "casual": {
       "type": "object",
@@ -402,6 +408,13 @@
           },
           "uniqueItems": true,
           "maxItems": 2
+        },
+        "claimable_intended_draws": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/intended_draw_claim"
+          },
+          "uniqueItems": true
         }
       },
       "required": [
@@ -418,7 +431,8 @@
         "outcome",
         "draw_offer",
         "claimable_draws",
-        "controlled_sides"
+        "controlled_sides",
+        "claimable_intended_draws"
       ],
       "additionalProperties": false,
       "allOf": [
@@ -457,6 +471,9 @@
                     }
                   }
                 ]
+              },
+              "claimable_intended_draws": {
+                "maxItems": 0
               }
             }
           }
@@ -484,6 +501,12 @@
                     }
                   }
                 ]
+              },
+              "claimable_draws": {
+                "maxItems": 0
+              },
+              "claimable_intended_draws": {
+                "maxItems": 0
               }
             }
           }
@@ -504,6 +527,26 @@
             "properties": {
               "clock": {
                 "type": "null"
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "reason": {
+                        "not": {
+                          "enum": [
+                            "timeout",
+                            "timeout_no_possible_mate"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
               }
             }
           },
@@ -511,6 +554,30 @@
             "properties": {
               "clock": {
                 "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "policy": {
+                    "properties": {
+                      "allow_pause": {
+                        "const": false
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "paused": {
+                "const": false
               }
             }
           }
@@ -835,7 +902,8 @@
             "pgn": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 262144
+              "maxLength": 262144,
+              "description": "At most 262144 UTF-8 bytes; maxLength is a structural character prefilter, strict parser enforces bytes."
             }
           },
           "required": [
@@ -843,6 +911,58 @@
             "type",
             "request_id",
             "pgn"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "cancel_hint"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "match_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_request_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "match_id",
+            "target_request_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "get_study"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "study_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "study_id"
           ],
           "additionalProperties": false
         }
@@ -881,15 +1001,90 @@
             },
             "snapshot": {
               "$ref": "#/$defs/snapshot"
+            },
+            "claim_result": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "accepted",
+                    "rejected"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
             "version",
             "type",
             "request_id",
-            "snapshot"
+            "snapshot",
+            "claim_result"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "claim_result": {
+                    "const": "accepted"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "outcome": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "const": "draw"
+                          },
+                          "reason": {
+                            "enum": [
+                              "threefold_claim",
+                              "fifty_move_claim"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "claim_result": {
+                    "const": "rejected"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "settings": {
+                        "properties": {
+                          "policy": {
+                            "properties": {
+                              "ruleset": {
+                                "const": "fide_2023"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
         },
         {
           "type": "object",
@@ -1006,7 +1201,8 @@
             "pgn": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 262144
+              "maxLength": 262144,
+              "description": "At most 262144 UTF-8 bytes; maxLength is a structural character prefilter, strict parser enforces bytes."
             }
           },
           "required": [
@@ -1053,6 +1249,9 @@
                 "1/2-1/2",
                 "*"
               ]
+            },
+            "variations_ignored": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -1063,7 +1262,8 @@
             "initial_fen",
             "history",
             "final_fen",
-            "pgn_result"
+            "pgn_result",
+            "variations_ignored"
           ],
           "additionalProperties": false
         },
@@ -1101,8 +1301,111 @@
             "current_rev"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "hint_cancelled"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "match_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "status": {
+              "enum": [
+                "cancelled",
+                "already_finished"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "match_id",
+            "target_request_id",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "study"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "study_id": {
+              "$ref": "#/$defs/id"
+            },
+            "initial_fen": {
+              "$ref": "#/$defs/fen"
+            },
+            "history": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/move_record"
+              }
+            },
+            "final_fen": {
+              "$ref": "#/$defs/fen"
+            },
+            "pgn_result": {
+              "enum": [
+                "1-0",
+                "0-1",
+                "1/2-1/2",
+                "*"
+              ]
+            },
+            "variations_ignored": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "study_id",
+            "initial_fen",
+            "history",
+            "final_fen",
+            "pgn_result",
+            "variations_ignored"
+          ],
+          "additionalProperties": false
         }
       ]
+    },
+    "intended_draw_claim": {
+      "type": "object",
+      "properties": {
+        "uci": {
+          "$ref": "#/$defs/uci"
+        },
+        "reason": {
+          "$ref": "#/$defs/draw_claim"
+        }
+      },
+      "required": [
+        "uci",
+        "reason"
+      ],
+      "additionalProperties": false
     }
   }
 }
