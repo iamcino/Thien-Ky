@@ -515,10 +515,11 @@ fn hints_are_limited() {
     searches[0].answer.send(Answer::Nothing).unwrap();
     wait(|| {
         let (message, answer) = t.hint(&matches[4], 0, "white");
-        let started = t.started.recv_timeout(Duration::from_millis(100)).is_ok();
-        if started {
+        // Kept until after the cancel: dropping it would end the search.
+        let search = t.started.recv_timeout(Duration::from_millis(100));
+        if search.is_ok() {
             t.cancel(ME, &matches[4], &message);
         }
-        started && t.rig.receive(&answer)["code"] == "cancelled"
+        search.is_ok() && t.rig.receive(&answer)["code"] == "cancelled"
     });
 }
