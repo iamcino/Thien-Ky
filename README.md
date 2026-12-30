@@ -1,7 +1,7 @@
 # Thiên Kỳ
 ## Hắc Bạch · Tranh Vương
 
-Dự án cờ vua của Cino. Rust, Windows trước, Web sau; lõi và dữ liệu huấn luyện riêng biệt với Dịch Trận. Mục tiêu: thắng ván thực tế, tạo lựa chọn khó, không đánh đổi tính đúng luật và không dàn xếp kết quả cho người chơi.
+Dự án cờ vua của Cino. Lõi Rust; Web trước, Windows sau (Cino chốt 30/12/2026); Android/iOS là hướng mở rộng, chưa trong phạm vi hiện tại; lõi và dữ liệu huấn luyện riêng biệt với Dịch Trận. Mục tiêu: thắng ván thực tế, tạo lựa chọn khó, không đánh đổi tính đúng luật và không dàn xếp kết quả cho người chơi.
 
 ### Trạng thái nền 0.1.0
 Có workspace, giao ước Rust v0, bộ phân tích nước tọa độ, [bộ luật cờ vua `tk-rules`](crates/rules/README.md) (chưa nối vào CLI hay Host), API ngân sách/hủy tìm kiếm, CLI kiểm tra giao ước, Author Guard, CI Linux/Windows và hai gói đội. **Chưa có Host, engine chơi được, GUI, mô hình huấn luyện hoặc bản phát hành.** Không dùng giá trị mẫu làm kết quả ván thật.
@@ -20,3 +20,7 @@ cargo run --locked -p tk-cli -- parse-move e7e8q
 - [Nguồn và dữ liệu](docs/provenance.md)
 
 Public để dùng CI/CD; quyền sở hữu không chuyển thành giấy phép mã nguồn mở. Không mang dữ liệu/mô hình ngoài vào khi chưa chốt quyền sử dụng.
+
+## Duyệt thiết kế A2
+
+[Cino-UI Staunton 2.5D](prototype/a2/README.md) là art direction đã được Cino duyệt; chưa phải renderer sản phẩm hoặc ván có Host. Web QA trước, Windows sau.

@@ -12,7 +12,7 @@ tk-rules <--------- tk-engine  ---> tk-uci (lab/benchmark)
            | versioned transport
 tk-desktop / tk-render / web-full
 ```
-Mũi tên hướng tới thành phần được sử dụng. Rules thuần, không phụ thuộc UI/Host/engine. Host duy nhất commit ván, không phụ thuộc render. Search chạy ngoài luồng UI. Hai lõi API nền hiện không có third-party dependency; Cargo.lock có kiểm soát. Chưa có lựa chọn công nghệ giao diện cuối cho Thiên Kỳ; ưu tiên Rust/renderer Cino UI và Windows thật, không quay về WinUI3 chỉ vì nhanh.
+Mũi tên hướng tới thành phần được sử dụng. Rules thuần, không phụ thuộc UI/Host/engine. Host duy nhất commit ván, không phụ thuộc render. Search chạy ngoài luồng UI. Hai lõi API nền hiện không có third-party dependency; Cargo.lock có kiểm soát. Chưa có lựa chọn game engine/renderer mới cho Thiên Kỳ; giữ Rust rules/Host và Cino-UI đã duyệt. Theo quyết định Cino 30/12/2026, Web QA trước, Windows thật sau; Android/iOS để mở rộng. Cino ưu tiên native từng nền tảng, đã yêu cầu pilot Bevy (WASM WebGL2 trước, Windows native sau) tách khỏi sản phẩm. Babylon.js/Tauri và Godot là phương án tham khảo; chưa thêm engine dependency hoặc đổi Rust toolchain lõi trước kết quả pilot.
 
 ## Kế thừa và tách riêng
 - Không fork toàn bộ Dịch Trận vào repo. Tận dụng triết lý, seam, benchmark, thuật toán đã tự phát triển và kinh nghiệm CI. Pin SHA Dịch Trận mỗi lần đánh giá tái sử dụng, review quyền từng tệp, ghi provenance. Không mang network/bin, teacher labels, assets nhạc hoặc dữ liệu người dùng tới Thiên Kỳ.

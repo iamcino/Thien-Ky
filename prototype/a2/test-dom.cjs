@@ -1,0 +1,24 @@
+"use strict";
+// Linkedom is test-only. The shipped prototype uses no npm packages.
+// DOM emulation proves event wiring; no native browser layout/paint/accessibility claim.
+const {parseHTML}=require("linkedom"),fs=require("node:fs"),vm=require("node:vm"),assert=require("node:assert/strict"),path=require("node:path");
+const base=__dirname,html=fs.readFileSync(path.join(base,"index.html"),"utf8");
+const {window,document}=parseHTML(html);let count=0,focus=null;
+const location={hash:""};
+for(const el of document.querySelectorAll("dialog")){el.showModal=function(){this.setAttribute("open","");this.open=true};el.close=function(){this.removeAttribute("open");this.open=false}}
+window.HTMLElement.prototype.focus=function(){focus=this};
+const context=vm.createContext({window,document,location,console,Map,Set,FormData:class{constructor(form){this.form=form}get(name){return [...this.form.querySelectorAll("input")].find(x=>x.getAttribute("name")===name&&x.hasAttribute("checked"))?.getAttribute("value")??null}}});
+for(const src of [...document.querySelectorAll("script[src]")].map(x=>x.getAttribute("src")))vm.runInContext(fs.readFileSync(path.join(base,src),"utf8"),context,{filename:src});
+const $=id=>document.getElementById(id),sq=pos=>document.querySelector('[data-square="'+pos+'"]'),click=el=>el.onclick({preventDefault(){}});
+function check(name,fn){fn();count++;console.log("PASS",name)}
+check("entry view opens 64 squares and white orientation",()=>{assert.equal(document.querySelectorAll(".square").length,64);assert.equal(document.querySelector(".square").dataset.square,"a8");assert.equal($("bottomName").textContent,"Trắng")});
+check("select e2 and emit e2e4 preview only",()=>{click(sq("e2"));assert.equal(document.querySelectorAll(".target").length,2);click(sq("e4"));assert.match($("selection").textContent,/e2e4/);assert.match($("selection").textContent,/Chưa gửi Host/);assert.equal(document.querySelectorAll(".square").length,64);assert(sq("e2").querySelector("img.piece"));assert(!sq("e4").querySelector("img.piece"))});
+check("flip and identical UCI after reselect",()=>{click($("flip"));assert.equal(document.querySelector(".square").dataset.square,"h1");assert.equal($("bottomName").textContent,"Đen");click(sq("e2"));click(sq("e3"));assert.match($("selection").textContent,/e2e3/)});
+check("keyboard roving focus in displayed orientation",()=>{const previous=sq("e3");previous.onkeydown({key:"ArrowRight",preventDefault(){}});assert.equal(focus.dataset.square,"d3");assert.equal(document.querySelectorAll(".square[tabindex='0']").length,1)});
+check("independent selectors across all 12 combos",()=>{for(const b of ["wood","marble","slate"])for(const p of ["boxwood","porcelain","metal","stone"]){click($("boards").querySelector('[data-value="'+b+'"]'));click($("pieces").querySelector('[data-value="'+p+'"]'));assert.equal($("boardWrap").dataset.board,b);assert.equal($("boardWrap").dataset.piece,p);assert.equal(document.querySelectorAll(".square").length,64)}});
+check("language switches display name and visible translations",()=>{click($("language"));assert.equal(document.documentElement.lang,"en");assert.equal(document.querySelector(".brand b").textContent,"Celestial Chess");assert.equal($("bottomName").textContent,"Black");click($("language"));assert.equal(document.querySelector(".brand b").textContent,"Thiên Kỳ")});
+check("light/dark switch only shell, not board selection",()=>{const board=$("boardWrap").dataset.board;click($("theme"));assert.equal(document.documentElement.dataset.theme,"light");assert.equal($("boardWrap").dataset.board,board)});
+check("choose four promotion choices, underpromotion and cancel",()=>{Object.defineProperty($("scene"),"value",{value:"promotion",configurable:true,writable:true});$("scene").onchange();click(sq("a7"));click(sq("a8"));assert($("promotion").open);assert.equal($("promotionChoices").querySelectorAll("button").length,4);click($("promotionChoices").querySelectorAll("button")[3]);assert.match($("selection").textContent,/a7a8n/);assert(!$("promotion").open);click(sq("a7"));click(sq("a8"));click($("cancelPromotion"));assert(!$("promotion").open)});
+check("result seal explicitly sample; close and reopen dialogs",()=>{click($("resultDemo"));assert($("resultDialog").open);click($("closeResult"));assert(!$("resultDialog").open);click($("info"));assert($("ruleDialog").open);click($("closeRules"));assert(!$("ruleDialog").open)});
+check("menu has exactly six items and no game quick-play action",()=>{assert.equal($("menuGrid").querySelectorAll("button").length,6);assert(!document.querySelector("#match .menu-card"));location.hash="#menu";vm.runInContext("route()",context);assert($("match").hidden);click($("menuGrid").querySelectorAll("button")[1]);assert($("setupDialog").open);click($("cancelSetup"));assert(!$("setupDialog").open)});
+console.log(count+" DOM emulation checks passed.");
