@@ -1,0 +1,380 @@
+//! What each move of a finished game was worth. Only reads: nothing here moves a
+//! piece, and nothing here uses style.
+//!
+//! The way of judging comes from `review.rs` of Dịch Trận (d11c2b2).
+use tk_protocol::{Move, Side};
+use tk_search_api::StopToken;
+
+use crate::{
+    mate_distance,
+    scoring::{contested, grade, loss, mean_quality, move_quality, Grade},
+    Limits, Line, Options, Report, Searcher,
+};
+
+/// Deeper changes few verdicts and takes much longer.
+const DEPTH: u32 = 14;
+/// Shallower than this is no ground for a grade.
+const LEAST_DEPTH: u32 = 6;
+/// A turning point goes from no worse than `EVEN` to at least `BEHIND` behind.
+const EVEN: i32 = 120;
+const BEHIND: i32 = 250;
+/// Clearly winning, about a rook ahead.
+const WINNING: i32 = 500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Note {
+    /// The move led to a mate that could be forced.
+    FoundMate,
+    /// There was a forced mate, and it is gone.
+    MissedMate,
+    /// From an even game or better to a bad one.
+    TurningPoint,
+}
+
+/// One line the search found, seen from the player.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub value: i32,
+    pub pv: Vec<Move>,
+    pub depth: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    /// 1 for the first move of the game.
+    pub ply: usize,
+    pub played: Move,
+    pub grade: Grade,
+    pub notes: Vec<Note>,
+    /// Both to the same depth, unless a mate decides. `None` without a search.
+    pub best: Option<Finding>,
+    pub chosen: Option<Finding>,
+    /// Centipawns lost. Only for moves that count towards the quality.
+    pub loss: Option<u32>,
+}
+
+impl Verdict {
+    pub fn quality(&self) -> Option<u8> {
+        self.loss.map(move_quality)
+    }
+}
+
+/// Moves that count, and what they lost together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub moves: u32,
+    pub loss: u32,
+}
+
+impl Tally {
+    pub fn quality(self) -> Option<u8> {
+        mean_quality(self.moves, self.loss)
+    }
+
+    fn add(&mut self, loss: u32) {
+        self.moves += 1;
+        self.loss += loss;
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Review {
+    pub moves: Vec<Verdict>,
+    pub opening: Tally,
+    pub middlegame: Tally,
+    pub endgame: Tally,
+}
+
+impl Review {
+    pub fn total(&self) -> Tally {
+        let stages = [self.opening, self.middlegame, self.endgame];
+        Tally {
+            moves: stages.iter().map(|stage| stage.moves).sum(),
+            loss: stages.iter().map(|stage| stage.loss).sum(),
+        }
+    }
+}
+
+/// Judges every move of `side`. `limits` holds for each search, and a move takes
+/// two at most. With a limit in nodes the same game gives the same review.
+/// `on_move` gets the moves done and their number. `None` when `stop` came first:
+/// half a review would mislead.
+pub fn review(
+    game: &Line,
+    side: Side,
+    limits: Limits,
+    stop: &StopToken,
+    mut on_move: impl FnMut(usize, usize),
+) -> Option<Review> {
+    let mut searcher = Searcher::new(16 << 20);
+    let mut at = Line::new(game.start().clone());
+    let mut own = Vec::new();
+    for (ply, &mv) in game.moves().iter().enumerate() {
+        if at.position().side_to_move() == side {
+            own.push((ply, at.clone(), mv));
+        }
+        at.play(mv).ok()?;
+    }
+    let limits = Limits {
+        depth: limits.depth.min(DEPTH),
+        ..limits
+    };
+    let mut out = Review::default();
+    let all = own.len();
+    for (done, (ply, line, played)) in own.into_iter().enumerate() {
+        on_move(done, all);
+        let mut verdict = Verdict {
+            ply: ply + 1,
+            played,
+            grade: Grade::Forced,
+            notes: Vec::new(),
+            best: None,
+            chosen: None,
+            loss: None,
+        };
+        if line.position().legal_moves().len() > 1 {
+            let found = compare(&mut searcher, &line, played, limits, stop);
+            if stop.cancelled() {
+                return None;
+            }
+            verdict.grade = Grade::Unclear;
+            if let Some((best, chosen)) = found {
+                let (grade, notes, loss) = judge(best.value, chosen.value, best.depth);
+                verdict = Verdict {
+                    grade,
+                    notes,
+                    loss,
+                    best: Some(finding(best)),
+                    chosen: Some(finding(chosen)),
+                    ..verdict
+                };
+            }
+        }
+        if let Some(loss) = verdict.loss {
+            stage(&mut out, &line, ply).add(loss);
+        }
+        out.moves.push(verdict);
+    }
+    on_move(all, all);
+    Some(out)
+}
+
+fn finding(report: Report) -> Finding {
+    Finding {
+        value: report.value,
+        pv: report.pv,
+        depth: report.depth,
+    }
+}
+
+/// The ending begins with four pieces besides kings and pawns, or two queens; the
+/// opening is the first twenty plies before that.
+fn stage<'a>(review: &'a mut Review, line: &Line, ply: usize) -> &'a mut Tally {
+    use tk_rules::Kind;
+    let position = line.position();
+    let mut force = 0;
+    for (kind, worth) in [
+        (Kind::Knight, 1),
+        (Kind::Bishop, 1),
+        (Kind::Rook, 2),
+        (Kind::Queen, 4),
+    ] {
+        for side in [Side::White, Side::Black] {
+            force += worth * position.pieces(side, kind).count_ones();
+        }
+    }
+    if force <= 8 {
+        &mut review.endgame
+    } else if ply < 20 {
+        &mut review.opening
+    } else {
+        &mut review.middlegame
+    }
+}
+
+/// The best move and the one played, searched to the same depth.
+fn compare(
+    searcher: &mut Searcher,
+    line: &Line,
+    played: Move,
+    limits: Limits,
+    stop: &StopToken,
+) -> Option<(Report, Report)> {
+    let options = Options::default();
+    let mut rounds = Vec::new();
+    searcher.new_game();
+    searcher.search(line, None, limits, options, stop, |report| {
+        rounds.push(report.clone());
+    });
+    let top = rounds.last()?.clone();
+    if top.pv.first() == Some(&played) {
+        return Some((top.clone(), top));
+    }
+    // A mate holds at any depth. Then the move played may win by a longer way.
+    let ended = mate_distance(top.value).is_some();
+    let limits = Limits {
+        depth: if ended { limits.depth } else { top.depth },
+        ..limits
+    };
+    let mut chosen = None;
+    searcher.new_game();
+    searcher.search(line, Some(&[played]), limits, options, stop, |report| {
+        chosen = Some(report.clone());
+    });
+    let chosen = chosen?;
+    if ended {
+        return Some((top, chosen));
+    }
+    let best = rounds
+        .into_iter()
+        .find(|report| report.depth == chosen.depth)?;
+    Some((best, chosen))
+}
+
+/// `best` and `played` seen from the player, at the same depth. A mate is never
+/// subtracted from an ordinary score: then there is a grade but no loss. The same
+/// goes for a game that is settled.
+fn judge(best: i32, played: i32, depth: u32) -> (Grade, Vec<Note>, Option<u32>) {
+    let end = |value: i32| mate_distance(value).map(|_| value > 0);
+    let only = |grade, notes: &[Note]| (grade, notes.to_vec(), None);
+    match (end(best), end(played)) {
+        (None, None) if depth < LEAST_DEPTH => only(Grade::Unclear, &[]),
+        (None, None) => {
+            let lost = loss(best, played);
+            let turned = best > -EVEN && played <= -BEHIND;
+            let notes = if turned {
+                vec![Note::TurningPoint]
+            } else {
+                Vec::new()
+            };
+            let counted = contested(best).then_some(lost.unsigned_abs());
+            (grade(lost), notes, counted)
+        }
+        (_, Some(true)) if played >= best => only(Grade::Best, &[Note::FoundMate]),
+        (_, Some(true)) => only(Grade::Good, &[Note::FoundMate]),
+        // Missing a mate and still winning easily is no great fault.
+        (Some(true), None) => {
+            let grade = match played {
+                WINNING.. => Grade::Inaccuracy,
+                0.. => Grade::Mistake,
+                _ => Grade::Blunder,
+            };
+            only(grade, &[Note::MissedMate])
+        }
+        (Some(true), Some(false)) => only(Grade::Blunder, &[Note::MissedMate, Note::TurningPoint]),
+        // Losing faster what is lost turns nothing.
+        (None, Some(false)) if best <= -WINNING => only(Grade::Mistake, &[]),
+        (None, Some(false)) => only(Grade::Blunder, &[Note::TurningPoint]),
+        // Lost either way: holding out longest is best.
+        (Some(false), _) if played >= best => only(Grade::Best, &[]),
+        (Some(false), _) => only(Grade::Inaccuracy, &[]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MATE;
+
+    #[test]
+    fn mates_are_named_and_never_subtracted() {
+        use Grade::*;
+        let class = |best, played| {
+            let (grade, notes, loss) = judge(best, played, 10);
+            let mate = mate_distance(best).or(mate_distance(played)).is_some();
+            assert_eq!(loss.is_none(), mate || !contested(best));
+            (grade, notes)
+        };
+        let (win, slow, lost, sooner) = (MATE - 3, MATE - 7, 4 - MATE, 2 - MATE);
+        assert_eq!(class(win, win), (Best, vec![Note::FoundMate]));
+        assert_eq!(class(win, slow), (Good, vec![Note::FoundMate]));
+        assert_eq!(class(win, 900), (Inaccuracy, vec![Note::MissedMate]));
+        assert_eq!(class(win, 100), (Mistake, vec![Note::MissedMate]));
+        assert_eq!(class(win, -5), (Blunder, vec![Note::MissedMate]));
+        assert_eq!(class(win, lost).0, Blunder);
+        assert_eq!(class(20, lost), (Blunder, vec![Note::TurningPoint]));
+        assert_eq!(class(-900, lost), (Mistake, vec![]));
+        assert_eq!(class(lost, lost), (Best, vec![]));
+        assert_eq!(class(lost, sooner), (Inaccuracy, vec![]));
+        assert_eq!(class(20, -400), (Blunder, vec![Note::TurningPoint]));
+        assert_eq!(class(20, 15), (Best, vec![]));
+        assert_eq!(judge(50, 0, LEAST_DEPTH - 1), (Unclear, vec![], None));
+    }
+
+    fn read(fen: Option<&str>, moves: &str) -> Line {
+        let start = fen.map_or_else(tk_rules::Position::start, |fen| {
+            tk_rules::Position::from_fen(fen).unwrap()
+        });
+        let mut line = Line::new(start);
+        for mv in moves.split_whitespace() {
+            line.play(mv.parse().unwrap()).unwrap();
+        }
+        line
+    }
+
+    fn ask(line: &Line, side: Side) -> Review {
+        let limits = Limits {
+            nodes: 60_000,
+            ..Limits::default()
+        };
+        review(line, side, limits, &StopToken::default(), |_, _| {}).unwrap()
+    }
+
+    #[test]
+    fn a_hung_queen_is_a_blunder_and_its_capture_is_best() {
+        let game = read(None, "e2e4 e7e5 d1h5 b8c6 h5f7 e8f7 g1f3 g8f6");
+        let white = ask(&game, Side::White);
+        let plies: Vec<_> = white.moves.iter().map(|verdict| verdict.ply).collect();
+        assert_eq!(plies, [1, 3, 5, 7]);
+        let queen = &white.moves[2];
+        assert_eq!(queen.grade, Grade::Blunder);
+        assert_eq!(queen.notes, [Note::TurningPoint]);
+        assert!(queen.loss.unwrap() > 500, "{queen:?}");
+        assert_eq!(queen.chosen.as_ref().unwrap().pv[0], queen.played);
+        let depths = [&queen.best, &queen.chosen].map(|f| f.as_ref().unwrap().depth);
+        assert_eq!(depths[0], depths[1]);
+        // After it the game is settled, and further moves do not count.
+        assert_eq!(white.moves[3].loss, None);
+        assert_eq!(white.opening, white.total());
+        assert_eq!(white.total().moves, 3);
+        assert!(white.total().quality().unwrap() < 20);
+
+        let black = ask(&game, Side::Black);
+        assert_eq!(black.moves[2].grade, Grade::Forced);
+        assert_eq!(black.moves[2].quality(), None);
+        assert!(black.total().quality().unwrap() > 80, "{black:?}");
+        assert_eq!(ask(&game, Side::Black), black);
+    }
+
+    #[test]
+    fn mates_found_and_missed() {
+        let start = "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1";
+        let found = ask(&read(Some(start), "a1a8"), Side::White);
+        assert_eq!(found.moves[0].grade, Grade::Best);
+        assert_eq!(found.moves[0].notes, [Note::FoundMate]);
+        let missed = ask(&read(Some(start), "g2g3"), Side::White);
+        assert_eq!(missed.moves[0].notes, [Note::MissedMate]);
+        assert_eq!(missed.endgame, Tally::default());
+    }
+
+    #[test]
+    fn a_stopped_review_gives_nothing() {
+        let stop = StopToken::default();
+        let game = read(None, "e2e4 e7e5 g1f3 b8c6");
+        let mut seen = Vec::new();
+        let out = review(&game, Side::White, Limits::default(), &stop, |done, all| {
+            seen.push((done, all));
+            stop.cancel();
+        });
+        assert_eq!((out, seen), (None, vec![(0, 2)]));
+        let empty = read(None, "");
+        let out = review(
+            &empty,
+            Side::White,
+            Limits::default(),
+            &StopToken::default(),
+            |_, _| {},
+        );
+        assert_eq!(out, Some(Review::default()));
+    }
+}

@@ -6,6 +6,7 @@ Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy
 |---|---|
 | `Searcher` | Tìm nước từ một `Line` (thế gốc và các nước đã đi), trong một `Limits` |
 | `Player` | Cùng việc đó qua `tk-search-api`, dành cho Host |
+| `review` | Chấm từng nước của một ván đã xong: mất bao nhiêu, xếp loại, chỗ lỡ chiếu hết, bước ngoặt, chất lượng theo giai đoạn |
 | `Clock::share` | Chia đồng hồ cho một nước |
 | `evaluate_position` | Điểm tĩnh, nhìn từ bên đến lượt |
 | `Options`, `Tune` | Bật tắt từng phần và các con số, để đo |
@@ -38,7 +39,7 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 | `attack.rs` | `exchange.rs` | Viết mới cho cờ vua |
 | `trap.rs`, `weave.rs`, `path.rs` | chưa có | PR sau: phong cách chơi |
 | `gentle.rs`, `level.rs` | chưa có | PR sau: mức chơi |
-| `review.rs`, `scoring.rs` | chưa có | Sau |
+| `review.rs`, `scoring.rs` | `review.rs`, `scoring.rs` | Mang cách chấm; mốc điểm đặt lại cho cờ vua. Chưa có giao ước để UI gọi, và phần điểm Giải thế chờ cờ thế |
 | `puzzle/`, `known.rs`, `tactics.rs`, `bin/puzzle.rs` | chưa có | Sau; cờ thế chờ giao ước riêng. Kho thế cờ tướng không dùng được |
 | `plan.rs` | chưa có | Sau, kho khai cuộc tự dựng |
 | `shapes.rs` | chưa có | Sau, cần ván tự đấu để học |
