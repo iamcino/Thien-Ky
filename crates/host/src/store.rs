@@ -176,11 +176,10 @@ impl Store {
 
     pub fn create_match(
         &mut self,
-        id: &str,
-        creator: &str,
-        request_id: &str,
+        (id, creator, request_id): (&str, &str, &str),
         settings: &Settings,
         first: &Event,
+        left: Option<Clock>,
         seq_reserved: u64,
     ) -> Result<()> {
         let tx = self.0.transaction()?;
@@ -192,8 +191,8 @@ impl Store {
                 request_id,
                 wire::settings(settings).to_string(),
                 int(first.rev),
-                first.clock.map(|c| int(c.clock.white_ms)),
-                first.clock.map(|c| int(c.clock.black_ms)),
+                left.map(|c| int(c.white_ms)),
+                left.map(|c| int(c.black_ms)),
                 int(seq_reserved),
             ],
         )?;
@@ -204,7 +203,16 @@ impl Store {
 
     /// Event, state, clock and receipt in one transaction. Fails without a
     /// trace unless the match stands exactly one revision earlier.
-    pub fn commit(&mut self, id: &str, event: &Event, seq_reserved: u64) -> Result<()> {
+    ///
+    /// `event.clock` is what the receipt shows; `left` is where the clock goes
+    /// on if the match is loaded again.
+    pub fn commit(
+        &mut self,
+        id: &str,
+        event: &Event,
+        left: Option<Clock>,
+        seq_reserved: u64,
+    ) -> Result<()> {
         let tx = self.0.transaction()?;
         insert_event(&tx, id, event)?;
         let updated = tx.execute(
@@ -213,8 +221,8 @@ impl Store {
             params![
                 id,
                 int(event.rev),
-                event.clock.map(|c| int(c.clock.white_ms)),
-                event.clock.map(|c| int(c.clock.black_ms)),
+                left.map(|c| int(c.white_ms)),
+                left.map(|c| int(c.black_ms)),
                 int(seq_reserved),
             ],
         )?;
@@ -677,6 +685,10 @@ pub(crate) mod tests {
         }
     }
 
+    fn left(event: &Event) -> Option<Clock> {
+        event.clock.map(|c| c.clock)
+    }
+
     fn cause(request_id: Option<&str>) -> Cause<'_> {
         Cause {
             actor: Some("me"),
@@ -712,11 +724,19 @@ pub(crate) mod tests {
         let mut m = Match::new("m-1".to_owned(), settings, Duration::ZERO);
         let first = m.event(cause(None), Change::default());
         store
-            .create_match("m-1", "me", "r", &settings, &first, m.seq_reserved())
+            .create_match(
+                ("m-1", "me", "r"),
+                &settings,
+                &first,
+                left(&first),
+                m.seq_reserved(),
+            )
             .unwrap();
         for uci in ["e2e4", "e7e5"] {
             let event = play(&mut m, uci);
-            store.commit("m-1", &event, m.seq_reserved()).unwrap();
+            store
+                .commit("m-1", &event, left(&event), m.seq_reserved())
+                .unwrap();
         }
         (store, m)
     }
@@ -743,18 +763,22 @@ pub(crate) mod tests {
             .unwrap();
         let mut next = m.clone();
         let event = play(&mut next, "g1f3");
-        assert!(store.commit("m-1", &event, next.seq_reserved()).is_err());
+        assert!(store
+            .commit("m-1", &event, left(&event), next.seq_reserved())
+            .is_err());
         assert_eq!(store.load("m-1").unwrap().unwrap().rev, 2);
         assert_eq!(store.events("m-1", 9).unwrap().len(), 3);
         assert_eq!(store.receipt("m-1", "me", "g1f3").unwrap(), None);
         store.0.execute_batch("DROP TRIGGER stop").unwrap();
-        store.commit("m-1", &event, next.seq_reserved()).unwrap();
+        store
+            .commit("m-1", &event, left(&event), next.seq_reserved())
+            .unwrap();
         assert_eq!(read(&store).rev, 3);
         // A second event for one revision, or a gap, is refused as well.
-        assert!(store.commit("m-1", &event, 0).is_err());
+        assert!(store.commit("m-1", &event, left(&event), 0).is_err());
         let _ = play(&mut next, "b8c6");
         let gap = play(&mut next, "f1c4");
-        assert!(store.commit("m-1", &gap, 0).is_err());
+        assert!(store.commit("m-1", &gap, left(&gap), 0).is_err());
         assert_eq!(store.events("m-1", 9).unwrap().len(), 4);
     }
 

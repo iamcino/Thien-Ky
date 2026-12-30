@@ -19,9 +19,11 @@ Wire v1 không có lệnh xóa ván hay chia quyền xem, nên hai việc đó l
 
 ## Quy ước
 - **Thời điểm nhận lệnh:** request được đóng dấu giờ và xếp hàng dưới cùng một khóa. Lệnh đến trước lúc hết giờ luôn được xét trước cờ rơi, dù Host xử lý muộn hơn. Nếu kết quả hết giờ chưa ghi được xuống đĩa, ván đứng yên: mọi lệnh, hint và lần đọc trạng thái trả `unavailable`, máy cũng không đi, cho tới khi ghi xong.
-- **Đồng hồ khi Host tắt:** không chạy. Tắt bình thường giữ đúng giờ đã dùng; bị tắt đột ngột thì trả lại tối đa khoảng 5 giây, kể cả khi Host đang bận liên tục. Ván chỉ chạy đồng hồ khi đã được mở lại sau restart.
+- **Hai cách đọc đồng hồ:** receipt và snapshot đọc theo lúc request đến, và phát lại y nguyên. Giờ còn lại lưu xuống đĩa thì theo giờ thật lúc ghi, vì đó là chỗ ván chạy tiếp sau khi Host bị tắt đột ngột.
+- **Lệnh đang chờ xử lý:** nếu lệnh của chính ván đó (hoặc nước của máy) đã đến mà Host chưa xét, giờ lưu xuống đĩa chỉ trừ tới lúc lệnh đến. Người đã đi kịp giờ không bị mất giờ vì Host chậm.
+- **Đồng hồ khi Host tắt:** dừng. Đội A đã đồng ý cho ván local và ván với máy ở v1; chơi online sau này cần quy ước riêng. Tắt bình thường giữ đúng giờ đã dùng. Tắt đột ngột thì chạy tiếp từ lần ghi cuối, trả lại tối đa khoảng 5 giây kể cả khi Host bận, cộng thời gian một lệnh của ván đó đã nằm chờ. Ván chỉ chạy đồng hồ khi đã được mở lại sau restart.
 - **Undo** đưa đồng hồ về lúc lượt đó bắt đầu. Undo và pause ván local cần giữ cả hai ghế.
-- **Receipt** không lưu nguyên văn mà dựng lại từ event, gồm cả clock sample cũ và ghế lúc đó. Người đã mất một ghế có trong receipt thì không được phát lại receipt đó (`forbidden`), vì nội dung phải giữ nguyên mà ghế ghi trong đó không còn đúng.
+- **Receipt** không lưu nguyên văn mà dựng lại từ event, gồm cả clock sample cũ và ghế lúc đó. Receipt không bao giờ bị sửa lại. Người đã mất một ghế có trong receipt thì nhận `forbidden` khi phát lại; UI bỏ receipt cũ và gọi `get_snapshot` theo quyền hiện tại (Đội A đã chốt).
 - **`sample_seq`** cấp theo khối 1024 đã ghi trước xuống đĩa, nên vẫn tăng sau khi bị tắt đột ngột.
 - **Máy:** kết quả search chỉ được dùng khi đúng lượt đã hỏi còn trên bàn, và được kiểm luật lại. Đề nghị hòa không làm máy nghĩ lại từ đầu. Máy từ chối mọi đề nghị hòa bằng một event riêng. Search hỏng ba lần trong một lượt thì Host thôi thử tới lượt khác hoặc khi mở lại ván.
 - **Hint:** mỗi người một hint mỗi ván, tối đa 4 search cùng lúc, quá thì `busy`.

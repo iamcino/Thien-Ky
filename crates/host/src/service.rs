@@ -3,6 +3,10 @@
 //! Requests are stamped with Host time and queued under one lock, so the queue
 //! is in time order. The thread therefore judges each command by when it
 //! arrived, and a flag never overtakes a move that came in first.
+//!
+//! So there are two readings of a clock. Receipts and snapshots show it as of
+//! the request's arrival. The database gets it as of now ([`Worker::durable`]),
+//! because that is where a crash resumes the game.
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
@@ -15,7 +19,7 @@ use std::{
 };
 
 use serde_json::json;
-use tk_protocol::Move;
+use tk_protocol::{Clock, Move};
 use tk_rules::{pgn, Position};
 use tk_search_api::{Report, StopToken};
 
@@ -63,6 +67,8 @@ enum Job {
     },
     Searched {
         ticket: u64,
+        /// The match, if the search was for the machine's move there.
+        turn: Option<String>,
         report: Option<Report<Move>>,
     },
     Admin(Admin, Sender<Result<bool, StoreError>>),
@@ -73,6 +79,20 @@ enum Admin {
     Seats(String, String, Option<Seats>),
     DeleteMatch(String),
     DeleteStudy(String),
+}
+
+impl Job {
+    /// The match in which this job may end somebody's turn.
+    fn may_move_in(&self) -> Option<&str> {
+        match self {
+            Self::Call { call, .. } => match &call.request {
+                Request::Command { match_id, .. } => Some(match_id),
+                _ => None,
+            },
+            Self::Searched { turn, .. } => turn.as_deref(),
+            Self::Admin(..) | Self::Stop => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -119,10 +139,10 @@ impl Host {
             queue: Arc::new(Mutex::new(sender)),
             time,
         };
-        let worker = Worker::new(store, engines, inbox.clone());
+        let worker = Worker::new(store, engines, inbox.clone(), jobs);
         let worker = thread::Builder::new()
             .name("tk-host".to_owned())
-            .spawn(move || worker.run(&jobs))
+            .spawn(move || worker.run())
             .map_err(|e| StoreError::Damaged(format!("no thread: {e}")))?;
         Ok(Self {
             inbox,
@@ -278,6 +298,11 @@ struct Worker {
     store: Store,
     engines: Option<Arc<dyn Engines>>,
     inbox: Inbox,
+    jobs: Receiver<(Duration, Job)>,
+    /// Jobs taken from the channel but not handled yet, oldest first.
+    queue: VecDeque<(Duration, Job)>,
+    /// For each match, when the queued jobs came in that may end a turn.
+    waiting: HashMap<String, VecDeque<Duration>>,
     matches: HashMap<String, Match>,
     turns: HashMap<String, Turn>,
     hints: Vec<Hint>,
@@ -289,11 +314,19 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(store: Store, engines: Option<Arc<dyn Engines>>, inbox: Inbox) -> Self {
+    fn new(
+        store: Store,
+        engines: Option<Arc<dyn Engines>>,
+        inbox: Inbox,
+        jobs: Receiver<(Duration, Job)>,
+    ) -> Self {
         Self {
             store,
             engines,
             inbox,
+            jobs,
+            queue: VecDeque::new(),
+            waiting: HashMap::new(),
             matches: HashMap::new(),
             turns: HashMap::new(),
             hints: Vec::new(),
@@ -304,47 +337,85 @@ impl Worker {
         }
     }
 
-    fn run(mut self, jobs: &Receiver<(Duration, Job)>) {
+    fn run(mut self) {
         loop {
-            // Under the lock nobody is between taking a stamp and queueing, so
-            // an empty queue proves that nothing earlier than `now` is coming.
-            let next = {
-                let _queue = self.inbox.lock();
-                jobs.try_recv().map_err(|_| self.inbox.time.now())
-            };
-            let (now, job) = match next {
-                Ok(job) => job,
-                Err(now) => {
-                    self.flag_all(now);
-                    self.checkpoint_if_due(now);
-                    let wait = self.idle(now);
-                    match jobs.recv_timeout(wait) {
-                        Ok(job) => job,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
+            let now = self.catch_up();
+            let Some((came_in, job)) = self.next() else {
+                self.flag_all(now);
+                self.checkpoint_if_due(now);
+                match self.jobs.recv_timeout(self.idle(now)) {
+                    Ok(job) => self.queue_up(job),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
                 }
+                continue;
             };
             if matches!(job, Job::Stop) {
-                return self.stop(now);
+                return self.stop(came_in);
             }
-            self.step(now, job);
+            self.step(came_in, job);
         }
     }
 
-    fn step(&mut self, now: Duration, job: Job) {
-        self.flag_all(now);
-        // By the time it is, not when this job came in: a long queue must not
-        // hide time that has passed.
-        self.checkpoint_if_due(self.inbox.time.now());
+    /// Takes over everything sent so far and returns the time. Whatever comes
+    /// later is stamped later: under the lock nobody is between taking a stamp
+    /// and sending.
+    fn catch_up(&mut self) -> Duration {
+        let inbox = self.inbox.clone();
+        let _sending = inbox.lock();
+        while let Ok(job) = self.jobs.try_recv() {
+            self.queue_up(job);
+        }
+        inbox.time.now()
+    }
+
+    fn queue_up(&mut self, (came_in, job): (Duration, Job)) {
+        if let Some(id) = job.may_move_in() {
+            let waiting = self.waiting.entry(id.to_owned()).or_default();
+            waiting.push_back(came_in);
+        }
+        self.queue.push_back((came_in, job));
+    }
+
+    fn next(&mut self) -> Option<(Duration, Job)> {
+        let (came_in, job) = self.queue.pop_front()?;
+        if let Some(id) = job.may_move_in() {
+            if let Some(waiting) = self.waiting.get_mut(id) {
+                waiting.pop_front();
+                if waiting.is_empty() {
+                    self.waiting.remove(id);
+                }
+            }
+        }
+        Some((came_in, job))
+    }
+
+    /// Up to when the running side's time is certainly used: until now, or
+    /// until a command came in that may have ended the turn and is still
+    /// waiting to be judged. `now` must be from [`Worker::catch_up`].
+    fn certain(&self, id: &str, now: Duration) -> Duration {
+        let first = self.waiting.get(id).and_then(|w| w.front());
+        first.map_or(now, |&came_in| came_in.min(now))
+    }
+
+    /// The clock of `m` for the database.
+    fn durable(&mut self, m: &Match) -> Option<Clock> {
+        let now = self.catch_up();
+        m.reading(self.certain(&m.id, now))
+    }
+
+    fn step(&mut self, came_in: Duration, job: Job) {
+        self.flag_all(came_in);
         match job {
-            Job::Call { actor, call, reply } => self.call(&actor, call, reply, now),
-            Job::Searched { ticket, report } => self.searched(ticket, report, now),
+            Job::Call { actor, call, reply } => self.call(&actor, call, reply, came_in),
+            Job::Searched { ticket, report, .. } => self.searched(ticket, report, came_in),
             Job::Admin(admin, done) => {
                 let _ = done.send(self.admin(admin));
             }
             Job::Stop => {}
         }
+        let now = self.catch_up();
+        self.checkpoint_if_due(now);
     }
 
     /// How long until a flag or a checkpoint is due.
@@ -368,7 +439,7 @@ impl Worker {
 
     fn checkpoint(&mut self, now: Duration) {
         for m in self.matches.values().filter(|m| m.flag_at().is_some()) {
-            if let Some(clock) = m.reading(now) {
+            if let Some(clock) = m.reading(self.certain(&m.id, now)) {
                 if let Err(e) = self.store.checkpoint(&m.id, clock, m.seq_reserved()) {
                     report(&e);
                 }
@@ -376,8 +447,9 @@ impl Worker {
         }
     }
 
-    fn stop(mut self, now: Duration) {
-        self.flag_all(now);
+    fn stop(mut self, came_in: Duration) {
+        self.flag_all(came_in);
+        let now = self.catch_up();
         self.checkpoint(now);
         for turn in self.turns.values() {
             if let Some((_, stop)) = &turn.running {
@@ -440,7 +512,9 @@ impl Worker {
     ) -> Result<Response, StoreError> {
         let seats = cause.seats;
         let event = next.next_event(cause, change);
-        self.store.commit(&next.id, &event, next.seq_reserved())?;
+        let left = self.durable(&next);
+        self.store
+            .commit(&next.id, &event, left, next.seq_reserved())?;
         let response = Response::Receipt {
             snapshot: Box::new(next.snapshot(event.clock, seats)),
             claim: change.claim,
@@ -477,11 +551,11 @@ impl Worker {
                 }
             }
         }
-        self.think(id, now);
+        self.think(id);
     }
 
     /// Starts the machine's search unless this turn already has had one.
-    fn think(&mut self, id: &str, now: Duration) {
+    fn think(&mut self, id: &str) {
         let Some(m) = self.matches.get(id).filter(|m| m.machine_to_move()) else {
             return self.drop_turn(id);
         };
@@ -494,7 +568,7 @@ impl Worker {
             Some(t) => t.attempts,
             None => 0,
         };
-        let running = self.search(id, Purpose::Machine(level), now);
+        let running = self.search(id, Purpose::Machine(level));
         self.turns.insert(
             id.to_owned(),
             Turn {
@@ -505,23 +579,29 @@ impl Worker {
         );
     }
 
-    fn search(&mut self, id: &str, purpose: Purpose, now: Duration) -> Option<(u64, StopToken)> {
+    fn search(&mut self, id: &str, purpose: Purpose) -> Option<(u64, StopToken)> {
         let m = self.matches.get(id)?;
         let increment = m.settings.time.map_or(0, |t| t.increment_ms);
         let need = Need {
             purpose,
-            clock: m.reading(now).map(|c| (c, increment)),
+            // As the engine starts, not as of the request that led here.
+            clock: m.reading(self.inbox.time.now()).map(|c| (c, increment)),
         };
         let (engine, budget) = self.engines.as_ref()?.open(need)?;
         self.tickets += 1;
         let ticket = self.tickets;
         let stop = StopToken::default();
         let (game, token, inbox) = (m.game().clone(), stop.clone(), self.inbox.clone());
+        let turn = matches!(purpose, Purpose::Machine(_)).then(|| id.to_owned());
         thread::Builder::new()
             .name("tk-search".to_owned())
             .spawn(move || {
                 let report = search::run(engine, &game, budget, &token);
-                inbox.send(Job::Searched { ticket, report });
+                inbox.send(Job::Searched {
+                    ticket,
+                    turn,
+                    report,
+                });
             })
             .ok()?;
         Some((ticket, stop))
@@ -781,8 +861,14 @@ impl Worker {
             seats,
         };
         let first = m.event(cause, Change::default());
-        self.store
-            .create_match(&id, actor, request_id, &settings, &first, m.seq_reserved())?;
+        let left = self.durable(&m);
+        self.store.create_match(
+            (&id, actor, request_id),
+            &settings,
+            &first,
+            left,
+            m.seq_reserved(),
+        )?;
         let response = Response::Receipt {
             snapshot: Box::new(m.snapshot(first.clock, seats)),
             claim: None,
@@ -858,8 +944,10 @@ impl Worker {
         m.charge(now);
         let reserved = m.seq_reserved();
         let sample = m.sample();
-        if let (true, Some(sample)) = (m.seq_reserved() != reserved, sample) {
-            self.store.checkpoint(id, sample.clock, m.seq_reserved())?;
+        if m.seq_reserved() != reserved {
+            if let Some(left) = self.durable(&m) {
+                self.store.checkpoint(id, left, m.seq_reserved())?;
+            }
         }
         let snapshot = Box::new(m.snapshot(sample, seats));
         self.matches.insert(id.to_owned(), m);
@@ -955,7 +1043,7 @@ impl Worker {
         if self.hints.iter().any(mine) || self.hint_threads.len() >= MAX_HINTS {
             return Err(refuse(ErrorCode::Busy, rev));
         }
-        self.search(id, Purpose::Hint, now)
+        self.search(id, Purpose::Hint)
             .map(Some)
             .ok_or(refuse(ErrorCode::Unavailable, rev))
     }
@@ -1081,21 +1169,21 @@ mod tests {
     /// refuse a write, and it can be dropped the way a crash would end it.
     struct Bench {
         worker: Worker,
-        time: Arc<Clock>,
+        engines: Arc<Silence>,
+        time: Arc<TestTime>,
         requests: u32,
-        _jobs: Receiver<(Duration, Job)>,
     }
 
     #[derive(Default)]
-    struct Clock(AtomicU64);
+    struct TestTime(AtomicU64);
 
-    impl Time for Clock {
+    impl Time for TestTime {
         fn now(&self) -> Duration {
             Duration::from_millis(self.0.load(Ordering::Relaxed))
         }
     }
 
-    /// Finds nothing. The tests hand in the machine's move themselves.
+    /// Thinks for ever. The tests hand in the machine's move themselves.
     struct Silent;
 
     impl SearchEngine for Silent {
@@ -1108,14 +1196,20 @@ mod tests {
             _: Budget,
             _: &StopToken,
         ) -> Result<Report<Move>, SearchError> {
-            Err(SearchError::Unavailable)
+            loop {
+                thread::park();
+            }
         }
     }
 
-    struct Silence;
+    #[derive(Default)]
+    struct Silence {
+        last: Mutex<Option<Need>>,
+    }
 
     impl Engines for Silence {
-        fn open(&self, _: Need) -> Option<(Engine, Budget)> {
+        fn open(&self, need: Need) -> Option<(Engine, Budget)> {
+            *self.last.lock().unwrap() = Some(need);
             Some((Box::new(Silent), Budget::Nodes(1.try_into().unwrap())))
         }
     }
@@ -1123,18 +1217,26 @@ mod tests {
     impl Bench {
         fn new(folder: &Folder) -> Self {
             let (sender, jobs) = mpsc::channel();
-            let time = Arc::new(Clock::default());
+            let time = Arc::new(TestTime::default());
             let inbox = Inbox {
                 queue: Arc::new(Mutex::new(sender)),
                 time: time.clone(),
             };
             let store = Store::open(&folder.db()).unwrap();
+            let engines = Arc::new(Silence::default());
             Self {
-                worker: Worker::new(store, Some(Arc::new(Silence)), inbox),
+                worker: Worker::new(store, Some(engines.clone()), inbox, jobs),
+                engines,
                 time,
                 requests: 0,
-                _jobs: jobs,
             }
+        }
+
+        /// No checkpoint from now on, as if one had just been written. What
+        /// the database then holds, the commits themselves have put there.
+        fn without_checkpoints(mut self) -> Self {
+            self.worker.checkpoint_at = Duration::MAX;
+            self
         }
 
         fn pass(&self, ms: u64) {
@@ -1145,29 +1247,48 @@ mod tests {
             self.worker.step(self.time.now(), job);
         }
 
-        fn ask(&mut self, mut message: Value) -> Value {
-            self.requests += 1;
+        /// Puts a request in the queue as of now.
+        fn queue(&mut self, mut message: Value) -> Receiver<Value> {
+            if message["request_id"].is_null() {
+                self.requests += 1;
+                message["request_id"] = json!(format!("r{}", self.requests));
+            }
             message["version"] = json!(1);
-            message["request_id"] = json!(format!("r{}", self.requests));
             let call = wire::decode(message.to_string().as_bytes()).unwrap();
+            let id = call.request_id.clone();
             let (sender, answer) = mpsc::channel();
-            self.step(Job::Call {
+            self.worker.inbox.send(Job::Call {
                 actor: "me".to_owned(),
                 call,
-                reply: Box::new(move |response| sender.send(response).unwrap()),
+                reply: Box::new(move |response| {
+                    let text = wire::encode(&id, &response);
+                    let _ = sender.send(serde_json::from_str(&text).unwrap());
+                }),
             });
-            // Everything these tests ask is answered at once.
-            let answer = answer.try_recv().expect("an answer");
-            serde_json::from_str(&wire::encode("r", &answer)).unwrap()
+            answer
+        }
+
+        /// Handles the oldest job in the queue, however late.
+        fn serve(&mut self) {
+            self.worker.catch_up();
+            let (came_in, job) = self.worker.next().unwrap();
+            self.worker.step(came_in, job);
+        }
+
+        fn ask(&mut self, message: Value) -> Value {
+            let answer = self.queue(message);
+            self.serve_all();
+            answer.try_recv().expect("an answer")
+        }
+
+        /// White's and Black's time as a crash right now would leave it.
+        fn stored(&self, id: &str) -> (i64, i64) {
+            let (white, black) = self.worker.store.load(id).unwrap().unwrap().left.unwrap();
+            (white as i64, black as i64)
         }
 
         fn create(&mut self, mode: Value) -> String {
-            let answer = self.ask(json!({"type": "create_match", "settings": {
-                "mode": mode,
-                "policy": {"ruleset": "casual_v1", "allow_undo": true,
-                           "allow_pause": true, "allow_hint": true},
-                "time_control": {"initial_ms": 60_000, "increment_ms": 1000},
-            }}));
+            let answer = self.ask(settings(mode, "casual_v1"));
             answer["snapshot"]["match_id"].as_str().unwrap().to_owned()
         }
 
@@ -1178,8 +1299,8 @@ mod tests {
             )
         }
 
-        fn searched(&mut self, uci: &str) {
-            let ticket = self.worker.tickets;
+        /// The latest search ends now with this move.
+        fn found(&mut self, uci: &str) {
             let report = Report {
                 best: uci.parse().ok(),
                 pv: Vec::new(),
@@ -1189,10 +1310,23 @@ mod tests {
                 stopped: false,
                 model_id: "test".to_owned(),
             };
-            self.step(Job::Searched {
-                ticket,
+            self.worker.inbox.send(Job::Searched {
+                ticket: self.worker.tickets,
+                turn: self.worker.turns.keys().next().cloned(),
                 report: Some(report),
             });
+        }
+
+        fn searched(&mut self, uci: &str) {
+            self.found(uci);
+            self.serve_all();
+        }
+
+        fn serve_all(&mut self) {
+            self.worker.catch_up();
+            while !self.worker.queue.is_empty() {
+                self.serve();
+            }
         }
 
         /// From now on events that match `when` cannot be stored.
@@ -1210,6 +1344,17 @@ mod tests {
         fn stored_rev(&self, id: &str) -> u64 {
             self.worker.store.load(id).unwrap().unwrap().rev
         }
+    }
+
+    /// A request for a match of one minute each and one second per move.
+    fn settings(mode: Value, ruleset: &str) -> Value {
+        let relaxed = ruleset == "casual_v1";
+        json!({"type": "create_match", "settings": {
+            "mode": mode,
+            "policy": {"ruleset": ruleset, "allow_undo": relaxed,
+                       "allow_pause": relaxed, "allow_hint": relaxed},
+            "time_control": {"initial_ms": 60_000, "increment_ms": 1000},
+        }})
     }
 
     const FLAG: &str = "NEW.reason = 'timeout'";
@@ -1323,6 +1468,204 @@ mod tests {
         assert_eq!(b.command(&m, 0, "white", play)["code"], "stale_revision");
         let s = b.ask(json!({"type": "get_snapshot", "match_id": m}))["snapshot"].clone();
         assert_eq!(s["outcome"]["reason"], "timeout");
+    }
+
+    fn sample(receipt: &Value) -> (i64, i64) {
+        let clock = &receipt["snapshot"]["clock"];
+        (
+            clock["white_ms"].as_i64().unwrap(),
+            clock["black_ms"].as_i64().unwrap(),
+        )
+    }
+
+    fn command_body(id: &str, rev: u64, side: &str, command: Value) -> Value {
+        json!({"type": "command", "match_id": id, "expected_rev": rev,
+               "as_side": side, "command": command})
+    }
+
+    fn play(uci: &str) -> Value {
+        json!({"type": "play", "uci": uci})
+    }
+
+    #[test]
+    fn a_late_commit_stores_the_time_that_really_passed() {
+        let folder = Folder::new("late-commit");
+        let mut b = Bench::new(&folder).without_checkpoints();
+        let m = b.create(json!({"type": "local"}));
+        b.pass(1000);
+        let mut message = command_body(&m, 0, "white", play("e2e4"));
+        message["request_id"] = json!("late");
+        let answer = b.queue(message.clone());
+        b.pass(14_000);
+        b.serve();
+        let receipt = answer.try_recv().unwrap();
+        // The receipt reads the clock as the move came in...
+        assert_eq!(sample(&receipt), (60_000, 60_000));
+        // ...but Black has been on turn for 14 seconds since.
+        assert_eq!(b.stored(&m), (60_000, 46_000));
+        drop(b);
+        let mut b = Bench::new(&folder);
+        assert_eq!(b.ask(message), receipt);
+        let s = b.ask(json!({"type": "get_snapshot", "match_id": m}));
+        assert_eq!(sample(&s), (60_000, 46_000));
+    }
+
+    /// Every kind of commit, each handled 14 seconds after it came in.
+    #[test]
+    fn every_late_commit_stores_the_time_that_really_passed() {
+        const LATE: i64 = 14_000;
+        let folder = Folder::new("late-commits");
+        let mut b = Bench::new(&folder).without_checkpoints();
+        let late = |b: &mut Bench, body: Value| {
+            let answer = b.queue(body);
+            b.pass(LATE as u64);
+            b.serve();
+            let receipt = answer.try_recv().unwrap();
+            assert_ne!(receipt["type"], "error", "{receipt}");
+            let id = receipt["snapshot"]["match_id"].as_str().unwrap();
+            let (white, black) = sample(&receipt);
+            let expected = match receipt["snapshot"]["clock"]["running"].as_str() {
+                Some("white") => (white - LATE, black),
+                Some(_) => (white, black - LATE),
+                None => (white, black),
+            };
+            assert_eq!(b.stored(id), expected, "{receipt}");
+            receipt
+        };
+        let created = late(&mut b, settings(json!({"type": "local"}), "casual_v1"));
+        let m = created["snapshot"]["match_id"].as_str().unwrap().to_owned();
+        for (rev, (side, command)) in [
+            ("white", play("e2e4")),
+            ("black", play("e7e5")),
+            ("white", json!({"type": "undo"})),
+            ("white", json!({"type": "pause"})),
+            ("white", json!({"type": "resume"})),
+            ("black", play("c7c5")),
+            ("white", json!({"type": "offer_draw"})),
+            ("black", json!({"type": "answer_draw", "accept": false})),
+            ("white", json!({"type": "resign"})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            late(&mut b, command_body(&m, rev as u64, side, command));
+        }
+
+        let created = b.ask(settings(json!({"type": "local"}), "fide_2023"));
+        let m = created["snapshot"]["match_id"].as_str().unwrap().to_owned();
+        for (rev, (side, intended)) in [("white", Some("e2e4")), ("black", None)]
+            .into_iter()
+            .enumerate()
+        {
+            let claim = json!({"type": "claim_draw", "reason": "threefold", "intended": intended});
+            late(&mut b, command_body(&m, rev as u64, side, claim));
+        }
+        // The first snapshot of a reopened match reserves new sample numbers.
+        drop(b);
+        let mut b = Bench::new(&folder).without_checkpoints();
+        late(&mut b, json!({"type": "get_snapshot", "match_id": m}));
+    }
+
+    #[test]
+    fn the_machines_late_commits_store_real_time_too() {
+        let folder = Folder::new("late-machine-commits");
+        let mut b = Bench::new(&folder).without_checkpoints();
+        let machine = json!({"type": "machine", "human_side": "black", "level": "easy"});
+        let m = b.create(machine);
+        b.found("e2e4");
+        b.pass(14_000);
+        b.serve_all();
+        assert_eq!((b.stored_rev(&m), b.stored(&m)), (1, (61_000, 46_000)));
+        let _ = b.queue(command_body(&m, 1, "black", play("e7e5")));
+        b.serve_all();
+        let _ = b.queue(command_body(&m, 2, "black", json!({"type": "offer_draw"})));
+        b.pass(14_000);
+        b.serve_all();
+        // The offer and the refusal are one job, and the machine is on turn.
+        assert_eq!((b.stored_rev(&m), b.stored(&m)), (4, (47_000, 47_000)));
+    }
+
+    #[test]
+    fn a_waiting_machine_move_is_not_charged_for_the_wait() {
+        let folder = Folder::new("waiting-machine");
+        let mut b = Bench::new(&folder);
+        let machine = json!({"type": "machine", "human_side": "white", "level": "easy"});
+        let m = b.create(machine);
+        let first = b.queue(command_body(&m, 0, "white", play("e2e4")));
+        b.pass(3000);
+        b.serve();
+        assert_eq!(sample(&first.try_recv().unwrap()), (61_000, 60_000));
+        // The engine learns what is really left, not what was left when the
+        // move came in.
+        let (clock, _) = b.engines.last.lock().unwrap().unwrap().clock.unwrap();
+        assert_eq!(clock.black_ms, 57_000);
+        b.pass(4000);
+        let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
+        b.found("e7e5");
+        b.pass(100_000);
+        b.serve();
+        assert_eq!((b.stored_rev(&m), b.stored(&m)), (1, (61_000, 53_000)));
+        b.serve();
+        assert_eq!((b.stored_rev(&m), b.stored(&m)), (2, (0, 54_000)));
+    }
+
+    /// Time stops being the mover's to lose when their command comes in.
+    #[test]
+    fn a_waiting_command_is_not_charged_for_the_wait() {
+        let folder = Folder::new("waiting");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        let other = b.create(json!({"type": "local"}));
+        let read = json!({"type": "get_study", "study_id": "none"});
+        b.pass(50_000);
+        let _ = b.queue(read.clone());
+        b.pass(1000);
+        let waiting = b.queue(command_body(&m, 0, "white", play("e2e4")));
+        b.pass(100_000);
+        // Only the read is handled. White's flag would have fallen long ago.
+        b.serve();
+        assert_eq!((b.stored_rev(&m), b.stored(&m)), (0, (9000, 60_000)));
+        // Nobody has asked anything of the other match, so there it has.
+        assert_eq!((b.stored_rev(&other), b.stored(&other)), (0, (0, 60_000)));
+        b.serve();
+        let receipt = waiting.try_recv().unwrap();
+        assert_eq!(sample(&receipt), (10_000, 60_000));
+
+        // After a crash in that moment the move can be sent again.
+        drop(b);
+        let folder = Folder::new("waiting-crash");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        b.pass(50_000);
+        let _ = b.queue(read);
+        let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
+        b.pass(100_000);
+        b.serve();
+        drop(b);
+        let mut b = Bench::new(&folder);
+        let receipt = b.ask(command_body(&m, 0, "white", play("e2e4")));
+        assert_eq!(sample(&receipt), (11_000, 60_000));
+    }
+
+    #[test]
+    fn a_waiting_answer_limits_what_a_late_commit_charges() {
+        let folder = Folder::new("waiting-answer");
+        let mut b = Bench::new(&folder).without_checkpoints();
+        let m = b.create(json!({"type": "local"}));
+        let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
+        b.pass(2000);
+        let answer = b.queue(command_body(&m, 1, "black", play("e7e5")));
+        b.pass(100_000);
+        b.serve();
+        assert_eq!((b.stored_rev(&m), b.stored(&m)), (1, (61_000, 58_000)));
+        b.serve();
+        let receipt = answer.try_recv().unwrap();
+        assert_eq!(sample(&receipt), (61_000, 59_000));
+        // White has had 100 seconds by now and nothing waiting: that flag may
+        // fall, but only at the next job's own time.
+        assert_eq!((b.stored_rev(&m), b.stored(&m)), (2, (0, 59_000)));
+        let s = b.ask(json!({"type": "get_snapshot", "match_id": m}));
+        assert_eq!(s["snapshot"]["outcome"]["reason"], "timeout");
     }
 
     #[test]
