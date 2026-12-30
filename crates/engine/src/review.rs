@@ -117,6 +117,9 @@ pub fn review(
     let begins = line.position().side_to_move() == side;
     let all = (game.moves().len() + usize::from(begins)) / 2;
     for (ply, &played) in game.moves().iter().enumerate() {
+        if stop.cancelled() {
+            return None;
+        }
         if line.position().side_to_move() != side {
             line.play(played).ok()?;
             continue;
@@ -156,7 +159,7 @@ pub fn review(
         line.play(played).ok()?;
     }
     on_move(all, all);
-    Some(out)
+    (!stop.cancelled()).then_some(out)
 }
 
 fn finding(report: Report) -> Finding {
@@ -169,9 +172,9 @@ fn finding(report: Report) -> Finding {
 
 /// The ending begins when what is left besides kings and pawns weighs no more than
 /// two queens or four rooks, a knight or bishop counting half a rook. The opening is
-/// the first twenty plies before that.
+/// the first twenty plies before that, in a game from the start position.
 fn stage<'a>(review: &'a mut Review, line: &Line, ply: usize) -> &'a mut Tally {
-    use tk_rules::Kind;
+    use tk_rules::{Kind, Position};
     let position = line.position();
     let mut force = 0;
     for (kind, worth) in [
@@ -186,14 +189,15 @@ fn stage<'a>(review: &'a mut Review, line: &Line, ply: usize) -> &'a mut Tally {
     }
     if force <= 8 {
         &mut review.endgame
-    } else if ply < 20 {
+    } else if ply < 20 && *line.start() == Position::start() {
         &mut review.opening
     } else {
         &mut review.middlegame
     }
 }
 
-/// The best move and the one played, searched to the same depth.
+/// The best move and the one played, searched to the same depth unless one of them
+/// leads to a mate, which holds at any depth.
 fn compare(
     searcher: &mut Searcher,
     line: &Line,
@@ -223,7 +227,7 @@ fn compare(
         chosen = Some(report.clone());
     });
     let chosen = chosen?;
-    if ended {
+    if ended || mate_distance(chosen.value).is_some() {
         return Some((top, chosen));
     }
     let best = rounds
@@ -268,10 +272,10 @@ fn judge(best: i32, played: i32, depth: u32) -> (Grade, Vec<Note>, Option<u32>) 
     // Nothing turns while the game stays as good as won or as good as lost.
     let settled = best <= -WINNING || played >= WINNING;
     if end(best).is_some() || end(played).is_some() {
-        let grade = match played {
-            _ if settled => Grade::Inaccuracy,
-            0.. => Grade::Mistake,
-            _ => Grade::Blunder,
+        let grade = if settled {
+            Grade::Inaccuracy
+        } else {
+            Grade::Blunder
         };
         return (grade, notes, None);
     }
@@ -301,7 +305,7 @@ mod tests {
         assert_eq!(class(win, win), (Best, vec![Note::FoundMate]));
         assert_eq!(class(win, slow), (Good, vec![Note::FoundMate]));
         assert_eq!(class(win, 900), (Inaccuracy, vec![Note::MissedMate]));
-        assert_eq!(class(win, 100), (Mistake, vec![Note::MissedMate]));
+        assert_eq!(class(win, 100), (Blunder, vec![Note::MissedMate]));
         assert_eq!(class(win, -5), (Blunder, vec![Note::MissedMate]));
         let both = vec![Note::MissedMate, Note::TurningPoint];
         assert_eq!(class(win, lost), (Blunder, both.clone()));
@@ -390,13 +394,39 @@ mod tests {
         };
         let full = tk_rules::Position::start().to_fen();
         assert_eq!([at(&full, 0), at(&full, 19), at(&full, 20)], [0, 0, 1]);
+        // A game set up in the middle has no opening.
+        let middle = "r4rk1/1bq2ppp/p2p1n2/1p2pN2/4P3/1PNQ4/P1P2PPP/2KR3R w - - 0 30";
+        assert_eq!(at(middle, 0), 1);
         // Two queens end the middle game, two queens and a knight do not.
         assert_eq!(at("q3k3/8/8/8/8/8/8/Q3K3 w - - 0 1", 3), 2);
         assert_eq!(at("q3k3/8/8/8/8/8/8/QN2K3 w - - 0 1", 30), 1);
     }
 
+    /// The search of a move that gets mated ends early. The best move is then not to
+    /// be taken from an equally early round.
+    #[test]
+    fn a_move_into_mate_is_held_against_the_deepest_round() {
+        let start = "1r6/5pkp/6p1/8/2PP4/2n1PBP1/5P1P/5K2 w - - 3 43";
+        let review = ask(&read(Some(start), "f3g2"), Side::White);
+        let verdict = &review.moves[0];
+        let (best, chosen) = (
+            verdict.best.as_ref().unwrap(),
+            verdict.chosen.as_ref().unwrap(),
+        );
+        assert!(mate_distance(chosen.value).is_some_and(|_| chosen.value < 0));
+        assert!(best.depth > chosen.depth, "{verdict:?}");
+    }
+
     #[test]
     fn a_stopped_review_gives_nothing() {
+        // Also when there was nothing to search.
+        let forced = read(Some("k7/8/1K6/8/8/8/8/1R6 b - - 0 1"), "a8b8");
+        for game in [forced, read(None, "")] {
+            let stop = StopToken::default();
+            stop.cancel();
+            let out = review(&game, Side::Black, Limits::default(), &stop, |_, _| {});
+            assert_eq!(out, None);
+        }
         let stop = StopToken::default();
         let game = read(None, "e2e4 e7e5 g1f3 b8c6");
         let mut seen = Vec::new();
