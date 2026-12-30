@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.zip binary
+*.net binary
+*.png binary
+*.mp3 binary

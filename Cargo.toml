@@ -1,0 +1,13 @@
+[workspace]
+members = ["crates/protocol", "crates/search-api", "crates/cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+authors = ["Cino"]
+license-file = "LICENSE"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

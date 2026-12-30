@@ -1,0 +1,23 @@
+# Gói Đội A · Thiên Kỳ
+## Hắc Bạch · Tranh Vương
+
+Nhận repo https://github.com/iamcino/Thien-Ky. Đọc README, AGENTS, contracts, architecture, provenance. Nhánh cino/a-<package>; không chạm crates/rules, engine, train, host do B sở hữu. PR theo seam; owner squash. A chịu trách nhiệm mô hình sản phẩm, giao ước và UI, kiểm tra Windows thực và Web test.
+
+### A1: khóa giao ước v1 cùng B
+- Từ tk-protocol v0, thiết kế schema wire versioned (tham khảo Dịch Trận, không copy mù), enum finish reasons, actor-seat auth, command expected_rev/request_id, clocks, FEN + move history, SAN/PGN cho hiển thị/import/export. Confirmed commands/receipt replay. Schema positive/negative fixtures và compatibility check trong CI.
+- Giao ước create match local, machine, mode, side White/Black, level Easy/Medium/Hard/Auto, control clock, legality, terminal, claim draw trước nước, offer/answer, surrender, hint, review, resume. Undo ở casual nếu opt-in; thi đấu không undo / pause trái luật. Tách tournament vs casual. A trình PR và B ký off trước Host/transport. Không fake engine.
+- Bàn cờ luôn trung tâm; Trắng ở dưới mặc định, đảo góc thật khi chọn Đen; tọa độ theo view nhưng gửi đúng UCI. Khi máy cầm Trắng, máy đi trước. Kéo/thả và bấm/chạm; promotion chọn 4 quân rõ; highlight nước hợp lệ theo Host, không tooltip mỗi lần chạm. Thông tin luật (i), cờ thế tên dễ hiểu. Thắng/thua/hòa có hiệu ứng dấu ấn và lý do tường minh.
+
+### A2: thực thi thiết kế Cino UI
+- Đọc spec Cino UI mới nhất từ repo của Cino, pin version/revision đã kiểm, ghi rõ lệch phiên bản. Dùng theory vật liệu (ánh sáng, phản xạ, bóng tiếp xúc, lực vật lý, âm thanh). Phong cách cờ vua cổ điển với Hắc Bạch · Tranh Vương, quân Staunton hoặc chất liệu truyền thống cờ vua, silhouette rõ. Bàn gỗ (vân thật, dày 2.5D, góc/đổ bóng nhất quán), đá/cẩm thạch và chất liệu khác khi có bộ quy tắc; quân gỗ, sứ/ngà giả, kim loại/đá. Lựa chọn vật liệu bàn/quân độc lập; âm thanh vật liệu riêng. Không chạm viền quân/bàn, bóng theo nguồn sáng, thử 3×4 phối hợp, không skin đổi màu đơn thuần.
+- UX cho trẻ nhỏ và người cao tuổi: dễ nhìn, hit target tối thiểu 44px trên Web, keyboard/focus/a11y, reduced motion, contrast; grid không lệch trên 320/390/844/1280, DPI native 100/150/175/200%. Menu chính: Chơi nhanh theo lựa chọn cuối, Đấu với máy, Hai người cùng máy (không nhầm online), Cờ thế, Hồ sơ, Cài đặt. Không có Chơi nhanh trong ván; logo về menu với bảo toàn ván/đồng hồ. Auto dựa rank, có thể vượt Hard; lúc mới bắt đầu hiển thị Đang làm quen, không giả Elo. Khay quân ăn hai bên không che bàn, đồng hồ và ký phổ gọn. Font có khí chất, chữ dễ đọc, không em dash. Âm thanh nhạc nền mới phải có quyền rõ và duyệt; không dùng lại các bản Dịch Trận tự làm đã bỏ. SFX mượt, riêng âm lượng giọng/nhạc/effects.
+- Thiết kế prototype ảnh và acceptance evidence trước renderer thật; render Windows trước, Web đối chiếu sau. Cino duyệt ảnh chụp, không đóng thẩm mỹ bằng headless. Bàn cờ material interaction giữ frame rate; tối ưu texture caching, giữ animation interpolation, không repaint do poll clock.
+
+### A3: tích hợp Host B và kiểm định
+- Chờ B1 rules + B2 Host & engine; làm A1/A2 song song bằng fixtures rõ ràng chỉ phục vụ test. Real UI/Host legal move, time/cancel, save/reopen, promotion, checkmate/flag/repetition, draw claims, local+machine, 2 màu × 3 cấp; không retry lệnh mơ hồ bằng ID mới. Kết quả/gợi ý dựa snapshot rev; reject stale and illegal. Native app không tạo đường engine riêng.
+- Cờ thế: tìm thế bằng danh mục cuộn, lọc, học mở đáp án khi user chủ động; chấp nhận kết quả tốt hơn mục tiêu, xác nhận kết thúc từ Host; không chấm nộp từ gốc, phân biệt book excerpt và verified continuation. Profile/rank và phân tích engine từ B, tôn trọng version/migration, dữ liệu riêng cờ vua.
+- Web Full feature parity khi M1 stable, ordinary/agent playtest; intake OFF mặc định. Agent API giới hạn, hồ sơ và quyền riêng, consent/withdraw/retention/quarantine thử thật trước bật. Không triển khai lên VPS khi chưa có đội vận hành.
+- CI Windows/Linux exact source; production path smoke, test hành vi, artifact stamp SHA; release owner decision. QA thật EVO-X1: thời gian open, drag/drop/render frame p50/p95, GPU/DPI/refresh, responsiveness khi engine nghĩ, audio, save/reopen/cancel; cleanup scratch.
+
+### Điều kiện bàn giao
+PR A1 schema fixtures xanh và B review; A2 hình desktop + mobile layout và tương tác/material demo đúng bản sắc; A3 kiểm real Host + Windows native checklist, release candidate chưa được gọi phát hành nếu chưa nghiệm thu. Nêu rõ phần chưa kiểm; mỗi PR head/Before/After, lệnh và số test. Không sửa engine thay B nếu chưa phân công.

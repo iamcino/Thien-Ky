@@ -1,0 +1,17 @@
+[package]
+name = "tk-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+
+[[bin]]
+name = "thien-ky"
+path = "src/main.rs"
+
+[dependencies]
+tk-protocol = { path = "../protocol" }
+
+[lints]
+workspace = true

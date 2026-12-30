@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python tools/pre_push.py "$@"

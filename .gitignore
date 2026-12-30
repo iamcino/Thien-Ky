@@ -1,0 +1,13 @@
+/target/
+/dist/
+/artifacts/
+/local-data/
+/models/local/
+/training-data/
+*.sqlite*
+*.log
+*.tmp
+__pycache__/
+.env
+.env.*
+!.env.example
