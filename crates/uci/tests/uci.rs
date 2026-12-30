@@ -530,7 +530,15 @@ fn ponderhit_after_stop_starts_nothing() {
 }
 
 /// The time shown by the last `info` line, in milliseconds.
-/// Milliseconds up to the last line about a finished round.
+/// Milliseconds until the answer.
+fn waited(engine: &mut Engine, go: &str) -> u64 {
+    let started = Instant::now();
+    engine.say(go);
+    engine.until("bestmove ");
+    started.elapsed().as_millis() as u64
+}
+
+/// Milliseconds up to the last finished round, which may be much earlier.
 fn spent(engine: &mut Engine, go: &str) -> u64 {
     engine.say(go);
     let lines = engine.until("bestmove ");
@@ -550,9 +558,9 @@ fn odd_clocks_are_read_with_care() {
     assert!(spent(&mut engine, "go winc 100 binc 100") < 400);
     assert!(spent(&mut engine, "go binc 100") < 400);
     // The own increment counts, not the other one.
-    let rich = spent(&mut engine, "go wtime 1000 btime 1000 winc 2000 binc 0");
-    let poor = spent(&mut engine, "go wtime 1000 btime 1000 winc 0 binc 2000");
-    assert!(rich > 2 * poor, "{rich} and {poor}");
+    let rich = waited(&mut engine, "go wtime 1000 btime 1000 winc 2000 binc 0");
+    let poor = waited(&mut engine, "go wtime 1000 btime 1000 winc 0 binc 2000");
+    assert!(rich > poor + 80, "{rich} and {poor}");
 }
 
 #[test]
@@ -575,10 +583,7 @@ fn options_change_what_they_say() {
     engine.say("setoption name Move Overhead value 300");
     assert!(spent(&mut engine, "go movetime 400") < 200);
     engine.say("setoption name Move Overhead value 0");
-    // The last line may be much older than the answer, so this goes by the clock.
-    let started = Instant::now();
-    spent(&mut engine, "go movetime 400");
-    assert!(started.elapsed() > Duration::from_millis(350));
+    assert!(waited(&mut engine, "go movetime 400") > 350);
     // The shorter of the two holds.
     assert!(spent(&mut engine, "go movetime 100 wtime 90000 btime 90000") < 200);
 }
