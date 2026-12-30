@@ -109,7 +109,9 @@ impl Session {
                 }
                 "go" => self.go(&rest()),
                 "stop" => {
-                    if let Some(job) = &self.job {
+                    if let Some(job) = &mut self.job {
+                        // A `ponderhit` that comes too late changes nothing.
+                        job.ponder = None;
                         job.stop.cancel();
                     }
                 }
@@ -170,6 +172,7 @@ impl Session {
             spin("Move Overhead", OVERHEAD),
             spin("Strength", strengths()),
             spin("Seed", SEED),
+            "option name Ponder type check default false".to_owned(),
             "option name Clear Hash type button".to_owned(),
             "option name Skills type check default false".to_owned(),
             "option name Tune type string default <empty>".to_owned(),
@@ -221,6 +224,8 @@ impl Session {
                 Some(())
             }
             "skills" => value.parse().ok().map(|on| self.skills = on),
+            // Only tells that `go ponder` may come, and that needs no preparing.
+            "ponder" => Some(()),
             "tune" => self.tune(&value),
             _ => None,
         };
@@ -264,7 +269,8 @@ impl Session {
         let stop = StopToken::default();
         let silent = Arc::new(AtomicBool::new(false));
         let ponder = words.contains(&"ponder").then(|| words.join(" "));
-        let first = line.position().legal_moves().first().copied();
+        let first = Vec::from_iter(line.position().legal_moves().first().copied());
+        let spare = first.clone();
         let (mut options, hash) = (self.options, self.hash);
         if self.skills {
             options.tune = options.tune.cunning();
@@ -289,13 +295,13 @@ impl Session {
                     // Never leave the other side waiting.
                     say("info string search failed");
                     rival = Rival::new(hash << 20);
-                    first
+                    spare
                 });
                 while go.wait && !token.cancelled() {
                     thread::sleep(Duration::from_millis(1));
                 }
                 if !mute.load(Ordering::Relaxed) {
-                    answer(best);
+                    answer(&best);
                 }
                 rival
             });
@@ -310,20 +316,22 @@ impl Session {
             }
             Err(_) => {
                 say("info string cannot start a thread, playing the first legal move");
-                answer(first);
+                answer(&first);
             }
         }
     }
 }
 
-fn answer(best: Option<Move>) {
-    match best {
-        Some(mv) => say(&format!("bestmove {mv}")),
-        None => say("bestmove 0000"),
+/// The first move of `line`, and the reply expected to it.
+fn answer(line: &[Move]) {
+    match line {
+        [] => say("bestmove 0000"),
+        [mv] => say(&format!("bestmove {mv}")),
+        [mv, reply, ..] => say(&format!("bestmove {mv} ponder {reply}")),
     }
 }
 
-/// Searches and reports. The answer is `None` only when no legal move is left.
+/// Searches and reports. The main line is empty only when no legal move is left.
 fn run(
     rival: &mut Rival,
     line: &Line,
@@ -331,7 +339,7 @@ fn run(
     (strength, seed): (Strength, u64),
     options: Options,
     stop: &StopToken,
-) -> Option<Move> {
+) -> Vec<Move> {
     let position = line.position();
     let only: Vec<_> = go
         .only
@@ -359,12 +367,12 @@ fn run(
             shown = Some((report.value, report.pv.clone()));
         },
     ) {
-        Finish::Best { mv, report, .. } => {
+        Finish::Best { report, .. } => {
             // The last, unfinished round may have found something better.
             if shown.as_ref() != Some(&(report.value, report.pv.clone())) {
                 say(&info(&report));
             }
-            Some(mv)
+            report.pv
         }
         Finish::NoMove => {
             say(if position.in_check() {
@@ -372,7 +380,7 @@ fn run(
             } else {
                 "info depth 0 score cp 0"
             });
-            None
+            Vec::new()
         }
     }
 }

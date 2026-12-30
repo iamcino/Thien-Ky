@@ -75,7 +75,9 @@ impl Engine {
     #[track_caller]
     fn best(&mut self) -> String {
         let lines = self.until("bestmove ");
-        lines.last().unwrap()["bestmove ".len()..].to_owned()
+        let words: Vec<&str> = lines.last().unwrap().split(' ').collect();
+        assert!(words.len() == 2 || words.len() == 4 && words[2] == "ponder");
+        words[1].to_owned()
     }
 
     /// Everything still to come, once the program has ended by itself.
@@ -150,7 +152,8 @@ fn info_lines_are_complete_and_agree_with_the_move() {
     }
     assert!(info.contains(" score mate 2 "), "{info}");
     let first = words[words.iter().position(|&w| w == "pv").unwrap() + 1];
-    assert_eq!(lines.last().unwrap(), &format!("bestmove {first}"));
+    let best = format!("bestmove {first} ");
+    assert!(lines.last().unwrap().starts_with(&best), "{lines:?}");
 
     engine.say("position fen 7k/R7/8/8/8/8/8/1R4K1 b - - 0 1");
     engine.say("go depth 6");
@@ -408,7 +411,6 @@ fn options_out_of_range_or_unknown_do_no_harm() {
         "setoption name Hash value many",
         "setoption name Tune value margin",
         "setoption name Tune value nothing=1",
-        "setoption name Ponder value true",
         "setoption value 3",
     ] {
         engine.say(line);
@@ -485,4 +487,93 @@ fn closed_input_ends_the_program() {
     engine.say("quit");
     let rest = engine.finish();
     assert!(rest.last().unwrap().starts_with("bestmove "));
+}
+
+#[test]
+fn offers_a_move_to_ponder_on() {
+    let mut engine = Engine::start();
+    engine.say("uci");
+    let lines = engine.until("uciok");
+    assert!(lines
+        .iter()
+        .any(|line| line.starts_with("option name Ponder type check")));
+    engine.say("setoption name Ponder value true\nposition startpos moves e2e4\ngo depth 6");
+    let lines = engine.until("bestmove ");
+    assert!(lines.iter().all(|line| !line.contains("ignored")));
+    let words: Vec<&str> = lines.last().unwrap().split(' ').collect();
+    assert_eq!((words.len(), words[2]), (4, "ponder"), "{words:?}");
+    let mut game = Game::new(tk_protocol::Ruleset::CasualV1);
+    for mv in ["e2e4", words[1], words[3]] {
+        game.play(mv.parse().unwrap()).unwrap();
+    }
+    // Mate in one leaves nothing to ponder on.
+    engine.say("position fen 7k/8/6K1/8/8/8/8/R7 w - - 0 1\ngo depth 4");
+    assert_eq!(engine.until("bestmove ").pop().unwrap(), "bestmove a1a8");
+}
+
+#[test]
+fn ponderhit_after_stop_starts_nothing() {
+    let mut engine = Engine::start();
+    engine.say("position startpos\ngo ponder wtime 1000 btime 1000");
+    thread::sleep(Duration::from_millis(30));
+    engine.say("stop");
+    engine.until("bestmove ");
+    engine.say("ponderhit\nisready");
+    engine.until("readyok");
+    thread::sleep(Duration::from_millis(300));
+    engine.say("quit");
+    let rest = engine.finish();
+    assert!(
+        !rest.iter().any(|line| line.starts_with("bestmove")),
+        "{rest:?}"
+    );
+}
+
+/// The time shown by the last `info` line, in milliseconds.
+fn spent(engine: &mut Engine, go: &str) -> u64 {
+    engine.say(go);
+    let lines = engine.until("bestmove ");
+    let info = lines.iter().rfind(|line| line.contains(" time ")).unwrap();
+    let words: Vec<&str> = info.split(' ').collect();
+    let at = words.iter().position(|&word| word == "time").unwrap();
+    words[at + 1].parse().unwrap()
+}
+
+#[test]
+fn odd_clocks_are_read_with_care() {
+    let mut engine = Engine::start();
+    engine.say("position startpos");
+    // No moves to go means that nothing is known about new time.
+    assert!(spent(&mut engine, "go wtime 3000 btime 3000 movestogo 0") < 500);
+    // An increment without a clock is all there is.
+    assert!(spent(&mut engine, "go winc 100 binc 100") < 400);
+    // The own increment counts, not the other one.
+    let rich = spent(&mut engine, "go wtime 1000 btime 1000 winc 2000 binc 0");
+    let poor = spent(&mut engine, "go wtime 1000 btime 1000 winc 0 binc 2000");
+    assert!(rich > 2 * poor, "{rich} and {poor}");
+}
+
+#[test]
+fn options_change_what_they_say() {
+    let mut engine = Engine::start();
+    let total = |engine: &mut Engine| {
+        engine.say("ucinewgame\nposition startpos\ngo depth 8");
+        let lines = engine.until("bestmove ");
+        let info = lines.iter().rfind(|line| line.contains(" nodes ")).unwrap();
+        let words: Vec<&str> = info.split(' ').collect();
+        let at = words.iter().position(|&word| word == "nodes").unwrap();
+        words[at + 1].parse::<u64>().unwrap()
+    };
+    let plain = total(&mut engine);
+    assert_eq!(plain, total(&mut engine));
+    engine.say("setoption name Tune value margin=0,late_base=0");
+    assert_ne!(plain, total(&mut engine));
+    engine.say("setoption name Tune value <empty>");
+    assert_eq!(plain, total(&mut engine));
+    engine.say("setoption name Move Overhead value 300");
+    assert!(spent(&mut engine, "go movetime 400") < 200);
+    engine.say("setoption name Move Overhead value 0");
+    assert!(spent(&mut engine, "go movetime 400") > 200);
+    // The shorter of the two holds.
+    assert!(spent(&mut engine, "go movetime 100 wtime 90000 btime 90000") < 200);
 }

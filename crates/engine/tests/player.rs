@@ -1,5 +1,9 @@
 //! The engine through the seam that the Host uses.
-use std::num::NonZeroU64;
+use std::{
+    num::NonZeroU64,
+    thread,
+    time::{Duration, Instant},
+};
 
 use tk_engine::{Player, MODEL};
 use tk_protocol::{DrawClaim, Move, Ruleset};
@@ -83,4 +87,39 @@ fn a_cancelled_token_ends_it() {
     assert!(player
         .search(&game, nodes(100), &StopToken::default())
         .is_ok());
+}
+
+#[test]
+fn keeps_to_its_time_and_tells_when_it_was_stopped() {
+    let game = Game::new(Ruleset::CasualV1);
+    let started = Instant::now();
+    let report = think(&game, Budget::Millis(NonZeroU64::new(80).unwrap()));
+    let spent = started.elapsed();
+    assert!(spent >= Duration::from_millis(75), "{spent:?}");
+    assert!(spent < Duration::from_millis(1_000), "{spent:?}");
+    assert!(report.best.is_some() && !report.stopped);
+
+    let stop = StopToken::default();
+    let token = stop.clone();
+    let waiting = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(60));
+        token.cancel();
+    });
+    let report = Player::new(1 << 20)
+        .search(&game, nodes(u64::MAX), &stop)
+        .unwrap();
+    waiting.join().unwrap();
+    assert!(report.stopped && report.best.is_some());
+}
+
+#[test]
+fn more_threads_search_more() {
+    let game = Game::new(Ruleset::CasualV1);
+    let report = Player::new(1 << 20)
+        .with_threads(3)
+        .search(&game, nodes(60_000), &StopToken::default())
+        .unwrap();
+    // One thread would stop at exactly the limit.
+    assert!(report.nodes >= 60_000 && report.best.is_some());
+    assert!(report.nodes < 70_000, "{}", report.nodes);
 }

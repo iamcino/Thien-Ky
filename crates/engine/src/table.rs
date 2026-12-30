@@ -107,8 +107,8 @@ impl Slot {
     }
 }
 
-/// Each pair has one row that keeps the deepest result and one that is always
-/// overwritten. Rows of an earlier game count as empty, so a result depends on
+/// Each pair has one row that prefers deep results and one that is always
+/// overwritten. A new result for the same position replaces the old one. Rows of an earlier game count as empty, so a result depends on
 /// the input alone.
 pub(crate) struct Table {
     pairs: Vec<[Slot; 2]>,

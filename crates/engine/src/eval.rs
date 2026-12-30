@@ -728,6 +728,38 @@ mod tests {
         assert_eq!(front, square("d5"));
     }
 
+    /// Each pair has the same pieces on squares of the same worth, so only how
+    /// they work together tells them apart.
+    #[test]
+    fn pieces_working_together_count_the_right_way() {
+        let score = |fen: &str| evaluate_position(&Position::from_fen(fen).unwrap());
+        for (better, worse, what) in [
+            (
+                "6k1/5ppp/8/6NQ/r6r/3B4/P6P/R3K2R w - - 0 1",
+                "1k6/ppp5/8/6NQ/r6r/3B4/P6P/R3K2R w - - 0 1",
+                "two pieces at the king",
+            ),
+            (
+                "4k3/8/8/3n4/4P3/8/8/4K2R w - - 0 1",
+                "4k3/8/8/4n3/4P3/8/8/4K2R w - - 0 1",
+                "a pawn attacking a knight",
+            ),
+            (
+                "6k1/8/1P6/8/8/8/8/4K2R w - - 0 1",
+                "1k6/8/1P6/8/8/8/8/4K2R w - - 0 1",
+                "a king far from a passed pawn",
+            ),
+            (
+                "4k3/8/8/8/8/2P5/1P6/R3K3 w - - 0 1",
+                "4k3/8/8/8/8/2P5/1P6/R3K3 w - - 80 90",
+                "few quiet moves so far",
+            ),
+        ] {
+            let (better, worse) = (score(better), score(worse));
+            assert!(better > worse + 5, "{what}: {better} and {worse}");
+        }
+    }
+
     #[test]
     fn a_bare_king_is_driven_to_the_right_corner() {
         let score = |fen: &str| evaluate_position(&Position::from_fen(fen).unwrap());

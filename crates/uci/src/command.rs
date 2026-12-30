@@ -58,7 +58,9 @@ pub struct Go {
 }
 
 /// Words that let a search end by itself.
-pub const LIMITS: [&str; 6] = ["wtime", "btime", "depth", "nodes", "mate", "movetime"];
+pub const LIMITS: [&str; 8] = [
+    "wtime", "btime", "winc", "binc", "depth", "nodes", "mate", "movetime",
+];
 
 const KEYWORDS: [&str; 12] = [
     "searchmoves",
@@ -81,7 +83,7 @@ pub fn go(words: &[&str], side: Side, overhead: Duration, threads: usize) -> Go 
     let mut out = Go::default();
     out.limits.threads = threads;
     let mut time = [None; 2];
-    let mut increment = [Duration::ZERO; 2];
+    let mut increment = [None; 2];
     let mut moves_to_go = None;
     let mut move_time = None;
     let mut words = words.iter().copied().peekable();
@@ -104,8 +106,8 @@ pub fn go(words: &[&str], side: Side, overhead: Duration, threads: usize) -> Go 
                 match word {
                     "wtime" => time[0] = Some(Duration::from_millis(value)),
                     "btime" => time[1] = Some(Duration::from_millis(value)),
-                    "winc" => increment[0] = Duration::from_millis(value),
-                    "binc" => increment[1] = Duration::from_millis(value),
+                    "winc" => increment[0] = Some(Duration::from_millis(value)),
+                    "binc" => increment[1] = Some(Duration::from_millis(value)),
                     "movestogo" => moves_to_go = Some(small),
                     "depth" => out.limits.depth = small.max(1),
                     "nodes" => out.limits.nodes = value.max(1),
@@ -117,11 +119,14 @@ pub fn go(words: &[&str], side: Side, overhead: Duration, threads: usize) -> Go 
         }
     }
     let own = usize::from(side == Side::Black);
-    // With only the other clock given, assume both have the same.
-    if let Some(left) = time[own].or(time[1 - own]).filter(|_| !out.wait) {
+    // With only the other clock given, assume both have the same. With only an
+    // increment, that is all there is.
+    let left = time[own].or(time[1 - own]);
+    let left = left.or(increment[own].map(|_| Duration::ZERO));
+    if let Some(left) = left.filter(|_| !out.wait) {
         let share = Clock {
             left,
-            increment: increment[own],
+            increment: increment[own].unwrap_or_default(),
             moves_to_go,
         }
         .share(overhead);
