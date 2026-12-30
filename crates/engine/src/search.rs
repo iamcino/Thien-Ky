@@ -1167,7 +1167,9 @@ impl<'a> Run<'a> {
             }
         }
 
-        if tune.razor > 0
+        if options.futility
+            && options.quiescence
+            && tune.razor > 0
             && narrow
             && depth <= 3
             && alpha.abs() < MATE_BOUND
@@ -1402,7 +1404,8 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Quiescence: captures and queen promotions only, but every evasion.
+    /// Quiescence: captures and queen promotions, every evasion, and at its first
+    /// ply also quiet moves that give check.
     fn captures(
         &mut self,
         mut alpha: i32,
@@ -1516,8 +1519,12 @@ impl<'a> Run<'a> {
             }
         }
         if self.options.tune.checks > 0 && run == 0 {
+            let king = self.position.king(self.position.side_to_move());
             for &mv in &self.position.legal_moves() {
-                if !is_noisy(&self.position, mv)
+                // For castling `may_check` does not look.
+                let castles = mv.from == king && mv.from.index().abs_diff(mv.to.index()) == 2;
+                if !castles
+                    && !is_noisy(&self.position, mv)
                     && mv.promotion.is_none()
                     && may_check(&self.position, mv)
                     && gain(&self.position, mv) >= 0
@@ -1957,6 +1964,23 @@ mod tests {
         assert!(!found);
     }
 
+    /// Quiet moves are tried at a leaf only when they give check.
+    #[test]
+    fn a_leaf_takes_no_free_quiet_move() {
+        let castle = "r3k3/pppq1ppp/2n5/3p4/3P4/2N2N2/PPP2PPP/R2QK2R w KQ - 0 1";
+        after(castle, "", "", |run| {
+            let stand = run.fixed_score();
+            assert_eq!(run.captures(-INFINITY, INFINITY, 1, 0, false).score, stand);
+        });
+        // A check that also attacks a rook.
+        let quiet = "1r5k/8/8/8/8/8/6PP/4Q2K w - - 0 1";
+        after(quiet, "", "", |run| {
+            let stand = run.fixed_score();
+            let checked = run.captures(-INFINITY, INFINITY, 1, 0, false).score;
+            assert!(checked > stand + 200, "{checked} from {stand}");
+        });
+    }
+
     #[test]
     fn a_hundred_quiet_plies_are_a_draw_and_ninety_nine_are_not() {
         for (count, drawn) in [
@@ -2072,8 +2096,8 @@ mod tests {
         });
     }
 
-    /// A draw by going back rests on the way here, so no score that uses it may be
-    /// found in the table for the same position without that way.
+    /// A draw by going back rests on the way here, so it must not be found in the
+    /// table for the same position without that way.
     #[test]
     fn scores_in_the_table_hold_without_the_way_there() {
         let options = Options {

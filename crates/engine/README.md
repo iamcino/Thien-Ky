@@ -24,12 +24,12 @@ Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy
 - **Điểm chiếu hết không phải chứng minh.** Tìm kiếm có cắt nhánh, nên có thể thấy chiếu hết muộn. Host và luật vẫn quyết định kết quả ván.
 
 ## Cách tìm
-Negamax tìm sâu dần, cửa sổ rỗng cho các nước sau, cửa sổ hẹp ở gốc. Bảng chuyển vị dùng chung giữa các luồng. Giảm độ sâu nước xếp cuối, bỏ nhánh quá xa cửa sổ, nhường thử một lượt (không dùng khi bị chiếu hay chỉ còn Vua và tốt), kéo dài khi bị chiếu. Hết độ sâu thì đi tiếp các nước bắt quân, còn khi bị chiếu thì thử mọi nước đỡ. Điểm tĩnh được bù theo phần thường sai ở thế có cùng tốt, cùng quân, cùng nước vừa đi.
+Negamax tìm sâu dần, cửa sổ rỗng cho các nước sau, cửa sổ hẹp ở gốc. Bảng chuyển vị dùng chung giữa các luồng. Giảm độ sâu nước xếp cuối, bỏ nhánh quá xa cửa sổ, nhường thử một lượt (không dùng khi bị chiếu hay chỉ còn Vua và tốt), kéo dài khi bị chiếu. Hết độ sâu thì đi tiếp các nước bắt quân, thêm nước chiếu không mất quân ở ply đầu, còn khi bị chiếu thì thử mọi nước đỡ. Điểm tĩnh được bù theo phần thường sai ở thế có cùng tốt, cùng quân, cùng nước vừa đi.
 
 Đánh giá: quân và chỗ đứng, tốt (thông, cô lập, chồng, chậm, liên kết), độ thoáng, tiền đồn, cột mở, quân bị dọa, an toàn Vua, tàn cuộc không thắng nổi thì hạ điểm. Mọi con số do dự án tự đặt.
 
 ## Phong cách
-Theo tài liệu "Phong cách engine Dịch Trận, bản truyền cho Thiên Kỳ" của Cino. Bật bằng `Tune::cunning`, tắt bằng `style = 0`; tắt thì kết quả đúng bằng cách tìm chính. `Machine` luôn bật. `Player` luôn tắt, và gợi ý, chấm điểm, phân tích, giải thế phải dùng `Player`.
+Theo tài liệu "Phong cách engine Dịch Trận, bản truyền cho Thiên Kỳ" của Cino. Bật bằng `Tune::cunning`, tắt bằng `style = 0`; tắt thì kết quả đúng bằng cách tìm chính. `Machine` luôn bật, nhưng chỉ có tác dụng từ 16.000 nút mỗi nước trở lên; dưới mức đó tìm quá nông nên để hết nút cho cách tìm chính. `Player` luôn tắt, và gợi ý, chấm điểm, phân tích, giải thế phải dùng `Player`.
 
 1. Cách tìm chính dùng phần lớn thời gian. Thế đã chín thì dành thêm một phần để tìm chiếu hết theo lối dám thí.
 2. Đọc nước đối thủ vừa đi: mất bao nhiêu điểm, có mắc bẫy không, giống người nhìn mấy lượt.
@@ -52,13 +52,21 @@ Máy giữ cho người chơi một phần điểm, thắng tính 100%, hòa 50%
 
 Nhường bằng cách nghĩ ít hơn và thỉnh thoảng nhìn vội. Nước nhìn vội được kiểm lại, không mất quá 220 điểm theo cách kiểm đó (chưa tới một quân nhẹ), và ván đang thắng rõ thì phải còn hơn. Tỉ lệ trên là đích tính từ thang sức đo bằng máy tự đấu, **chưa đo với người thật**.
 
-**Auto trong ván:** `Judge` tìm hai lần cho mỗi nước của người chơi, bằng số nút cố định, để biết nước đó mất bao nhiêu điểm. Mất ít hơn thường lệ thì máy lên tối đa 40 điểm sức mỗi nước, nhiều hơn thì xuống tối đa 20, và chỉ xuống khi người chơi đang kém. Cả ván không lên quá 600 hay xuống quá 200 so với lúc đầu, nên Auto có thể mạnh hơn Khó với người chơi giỏi, còn cố tình đi dở thì không lợi. `Judge` không phân biệt được những người mạnh hơn chính nó, nên với người rất mạnh Auto gần như giữ nguyên sức ban đầu.
+**Auto trong ván:** `Judge` tìm hai lần cho mỗi nước của người chơi, bằng số nút cố định, để biết nước đó mất bao nhiêu điểm. Mất ít hơn thường lệ thì máy lên dần, nhiều hơn thì xuống dần, mỗi nước nhiều nhất 30 điểm sức. Cả ván không lên quá 600 so với lúc đầu, nên Auto có thể mạnh hơn Khó với người chơi giỏi. Máy chỉ xuống dưới sức ban đầu khi người chơi đang kém, và không quá 200, nên cố tình đi dở lúc chưa thua thì không lợi gì. `Judge` không phân biệt được những người mạnh hơn chính nó, nên với người rất mạnh Auto gần như giữ nguyên sức ban đầu.
 
 ### Host cần gì
 - Giữ một `Machine` cho mỗi ván, tạo với mức, điểm người chơi lúc tạo ván và một `seed` cố định của ván. Bốn thứ này cần lưu cùng ván.
 - Sau mỗi nước máy, lưu `used()` cùng nước đó. Sức của Auto tính lại được từ các nước trong ván, nên khởi động lại hay undo vẫn ra đúng số cũ; con số lưu là để hiển thị và tính điểm.
-- Hết ván với máy, gọi `Rating::after` với sức trung bình đã dùng. Ván của Thiên Vương cũng tính.
+- Hết ván với máy, gọi `Rating::after` với sức trung bình đã dùng. Ván của Thiên Vương cũng tính. Lưu đủ ba số của điểm người chơi, `exact`, `games` và `streak`, rồi dựng lại bằng `Rating::restore`; thiếu một số là ván sau tính sai.
+- `search` có thể trả lời sớm hơn hạn, nhất là ở mức yếu. Muốn máy trông như đang nghĩ thì Host tự chờ thêm.
 - Hint dùng `Player`, không dùng `Machine`.
+
+## Điểm yếu đã biết
+- Tàn cuộc Vua, Tượng và Mã đấu Vua: thường không kịp chiếu hết trong 50 nước (thắng 3 trong 8 thế thử, 40.000 nút mỗi nước).
+- Bàn quá nhiều Hậu: tìm rất nông vì chuỗi bắt quân dài. Nước đi vẫn hợp lệ và đúng giờ.
+- Đồng hồ chết ngắn, không cộng giờ: mỗi nước tốn ít nhất chừng 1 ms nên ván 0,1 giây vẫn thua giờ khi kéo dài.
+- Mỗi luồng tìm thêm cần khoảng 3 MB ngoài bảng chuyển vị, và nhiều luồng thì kết quả không lặp lại được.
+- Khi còn một quân nhẹ, nhường thử một lượt có thể đoán sai những thế ai phải đi thì thua.
 
 ## Nguồn
 Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit `d11c2b2aa79c67a926a836e5b34fc5430f3283d9` và sửa cho cờ vua. Không mang mạng, kho khai cuộc, nhãn của thầy hay dữ liệu luyện. Không có mã, trọng số hay dữ liệu từ engine khác. Lịch sử và ghi chú của các tệp được mang sang không nhắc nguồn mã ngoài, và README ở đó ghi không chép mã GPL.

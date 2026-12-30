@@ -42,7 +42,7 @@ struct Job {
     silent: Arc<AtomicBool>,
     /// The words of `go`, if this is a search on the other side's time.
     ponder: Option<String>,
-    thread: JoinHandle<Rival>,
+    thread: JoinHandle<(Rival, Option<Report>)>,
 }
 
 pub struct Session {
@@ -143,7 +143,8 @@ impl Session {
     }
 
     /// The move we thought about was played: go on, now on our own clock. The
-    /// table still holds what was found so far.
+    /// table still holds what was found so far, and the result itself stands
+    /// until the new search has come as deep.
     fn ponderhit(&mut self) {
         let Some(job) = &mut self.job else {
             return;
@@ -154,7 +155,9 @@ impl Session {
         let words: Vec<&str> = words.split(' ').filter(|&word| word != "ponder").collect();
         if words.iter().any(|word| command::LIMITS.contains(word)) {
             job.silent.store(true, Ordering::Relaxed);
-            self.go(&words);
+            let received = Instant::now();
+            let known = self.finish_job();
+            self.start(&words, received, known);
         } else {
             job.stop.cancel();
         }
@@ -181,12 +184,13 @@ impl Session {
         .join("\n"));
     }
 
-    /// Stops a running search and waits for its `bestmove`.
-    fn finish_job(&mut self) {
-        if let Some(job) = self.job.take() {
-            job.stop.cancel();
-            self.rival = job.thread.join().ok();
-        }
+    /// Stops a running search and waits for its `bestmove`. Returns what it found.
+    fn finish_job(&mut self) -> Option<Report> {
+        let job = self.job.take()?;
+        job.stop.cancel();
+        let (rival, found) = job.thread.join().ok()?;
+        self.rival = Some(rival);
+        found
     }
 
     fn set_option(&mut self, words: &[&str]) {
@@ -256,6 +260,11 @@ impl Session {
     fn go(&mut self, words: &[&str]) {
         let received = Instant::now();
         self.finish_job();
+        self.start(words, received, None);
+    }
+
+    /// `known` is the result of a search of the same position before.
+    fn start(&mut self, words: &[&str], received: Instant, known: Option<Report>) {
         let Some(line) = self.line.clone() else {
             say("info string no position to search\nbestmove 0000");
             return;
@@ -274,6 +283,7 @@ impl Session {
         let (mut options, hash) = (self.options, self.hash);
         if self.skills {
             options.tune = options.tune.cunning();
+            options.tune.luck = (self.seed % 1_000_000) as i32;
         }
         let (strength, seed) = (self.strength, self.seed);
         let (token, mute) = (stop.clone(), silent.clone());
@@ -291,19 +301,34 @@ impl Session {
                 let search = AssertUnwindSafe(|| {
                     run(&mut rival, &line, &go, (strength, seed), options, &token)
                 });
-                let best = catch_unwind(search).unwrap_or_else(|_| {
+                let failed = catch_unwind(search).map_err(|_| {
                     // Never leave the other side waiting.
                     say("info string search failed");
                     rival = Rival::new(hash << 20);
-                    spare
                 });
+                let (mut found, broken) = match failed {
+                    Ok(found) => (found, false),
+                    Err(()) => (None, true),
+                };
+                if let Some(known) = known {
+                    let deeper = |found: &Report| found.depth >= known.depth;
+                    if !found.as_ref().is_some_and(deeper) {
+                        say(&info(&known));
+                        found = Some(known);
+                    }
+                }
+                let best = match &found {
+                    Some(found) => found.pv.clone(),
+                    None if broken => spare,
+                    None => Vec::new(),
+                };
                 while go.wait && !token.cancelled() {
                     thread::sleep(Duration::from_millis(1));
                 }
                 if !mute.load(Ordering::Relaxed) {
                     answer(&best);
                 }
-                rival
+                (rival, found)
             });
         match thread {
             Ok(thread) => {
@@ -331,7 +356,7 @@ fn answer(line: &[Move]) {
     }
 }
 
-/// Searches and reports. The main line is empty only when no legal move is left.
+/// Searches and reports. `None` only when no legal move is left.
 fn run(
     rival: &mut Rival,
     line: &Line,
@@ -339,7 +364,7 @@ fn run(
     (strength, seed): (Strength, u64),
     options: Options,
     stop: &StopToken,
-) -> Vec<Move> {
+) -> Option<Report> {
     let position = line.position();
     let only: Vec<_> = go
         .only
@@ -372,7 +397,7 @@ fn run(
             if shown.as_ref() != Some(&(report.value, report.pv.clone())) {
                 say(&info(&report));
             }
-            report.pv
+            Some(report)
         }
         Finish::NoMove => {
             say(if position.in_check() {
@@ -380,7 +405,7 @@ fn run(
             } else {
                 "info depth 0 score cp 0"
             });
-            Vec::new()
+            None
         }
     }
 }

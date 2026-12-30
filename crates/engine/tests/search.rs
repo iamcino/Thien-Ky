@@ -821,11 +821,11 @@ fn a_better_move_survives_the_end_of_the_time() {
     for fen in [
         "1r2kbr1/p4p2/3Pp2p/2p3Q1/1Pp2PPP/2PN4/PB6/RR1bK3 w - - 0 28",
         "r1b2rk1/ppq2ppp/2p1pn2/8/2BP4/P1P1PN2/2Q2PPP/R1B2RK1 b - - 0 12",
-        KIWIPETE,
+        "r1bqkb1r/1ppppp2/2Q4p/p5pn/6P1/3P4/PPPBPP1P/RN2KBNR w KQkq g6 0 7",
     ] {
         let line = line(fen);
         let mut round: Vec<(u32, Move)> = Vec::new();
-        for budget in (4_000..20_000).step_by(300) {
+        for budget in (2_000..14_000).step_by(200) {
             let (mv, report) = find(&line, nodes(budget), Options::default());
             if round
                 .last()
