@@ -19,7 +19,7 @@ use tk_search_api::StopToken;
 use crate::{
     mate_distance,
     search::{mix, Finish, Limits, Options, Report, Searcher},
-    Line,
+    Line, Style,
 };
 
 /// How strong the machine plays, in practice points. [`Strength::FULL`] holds
@@ -101,6 +101,7 @@ impl Manner {
 pub struct Rival {
     searcher: Searcher,
     glancer: Searcher,
+    style: Style,
 }
 
 impl Rival {
@@ -109,6 +110,7 @@ impl Rival {
         Self {
             searcher: Searcher::new(table_bytes),
             glancer: Searcher::new(1 << 20),
+            style: Style::new(),
         }
     }
 
@@ -116,6 +118,7 @@ impl Rival {
     pub fn new_game(&mut self) {
         self.searcher.new_game();
         self.glancer.new_game();
+        self.style.new_game();
     }
 
     /// One move. `seed` belongs to the game and decides which moves are glanced
@@ -134,9 +137,7 @@ impl Rival {
         on_depth: impl FnMut(&Report),
     ) -> Finish {
         let Some(manner) = strength.manner() else {
-            return self
-                .searcher
-                .search(line, only, limits, options, stop, on_depth);
+            return self.think(line, only, limits, options, stop, on_depth);
         };
         let started = Instant::now();
         let whole = limits.time;
@@ -147,9 +148,7 @@ impl Rival {
             threads: 1,
             ..limits
         };
-        let finish = self
-            .searcher
-            .search(line, only, limits, options, stop, on_depth);
+        let finish = self.think(line, only, limits, options, stop, on_depth);
         let Finish::Best {
             mv,
             report,
@@ -178,6 +177,8 @@ impl Rival {
         }
         let (mv, nodes) = (*mv, report.nodes);
         // Weighed with the same care, or two depths would be compared.
+        let mut plain = options;
+        plain.tune.style = 0;
         let mut weigh = |mv| {
             self.glancer.new_game();
             let check = Limits {
@@ -185,7 +186,7 @@ impl Rival {
                 ..check
             };
             self.glancer
-                .search(line, Some(&[mv]), check, options, stop, |_| {})
+                .search(line, Some(&[mv]), check, plain, stop, |_| {})
         };
         let best = weigh(mv);
         match (weigh(glanced), best) {
@@ -206,6 +207,28 @@ impl Rival {
             },
             _ => finish,
         }
+    }
+
+    fn think(
+        &mut self,
+        line: &Line,
+        only: Option<&[Move]>,
+        limits: Limits,
+        options: Options,
+        stop: &StopToken,
+        on_depth: impl FnMut(&Report),
+    ) -> Finish {
+        self.style
+            .search(
+                &mut self.searcher,
+                line,
+                only,
+                limits,
+                options,
+                stop,
+                on_depth,
+            )
+            .0
     }
 
     /// The move that comes to mind first.

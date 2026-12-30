@@ -51,7 +51,7 @@ fn game(strength: Strength, seed: u64) -> Vec<tk_engine::Slip> {
                 &line,
                 None,
                 strength,
-                seed ^ ply as u64 % 2,
+                seed ^ (ply as u64 % 2),
                 Limits::default(),
                 Options::default(),
                 &stop,

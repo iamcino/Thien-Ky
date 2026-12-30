@@ -1,11 +1,14 @@
 //! The seam to the Host: one engine behind `tk-search-api`.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tk_protocol::Move;
-use tk_rules::Game;
+use tk_rules::{opponent, Game};
 use tk_search_api::{Budget, Score, SearchEngine, SearchError, StopToken};
 
-use crate::{mate_distance, Finish, Limits, Line, Options, Searcher};
+use crate::{
+    mate_distance, search::mix, Finish, Judge, Level, Limits, Line, Options, Rating, Rival,
+    Searcher, Strength,
+};
 
 /// Names the evaluation and search in every report. Change it with either.
 pub const MODEL: &str = "tk-classic-1";
@@ -62,56 +65,160 @@ impl SearchEngine for Player {
         if stop.cancelled() {
             return Err(SearchError::Cancelled);
         }
-        let mut limits = Limits {
-            threads: self.threads,
-            ..Limits::default()
-        };
-        match budget {
-            Budget::Nodes(nodes) => limits.nodes = nodes.get(),
-            Budget::Millis(ms) => limits.time = Some(Duration::from_millis(ms.get())),
-        }
-        let empty = tk_search_api::Report {
-            best: None,
-            pv: Vec::new(),
-            score: None,
-            nodes: 0,
-            depth: 0,
-            stopped: false,
-            model_id: MODEL.to_owned(),
-        };
         // Empty once the game is over, one move when a claim made it binding.
         let roots = game.legal_moves();
         let line = Line::from(game);
+        let limits = limits(budget, self.threads);
         let finish = self
             .searcher
             .search(&line, Some(&roots), limits, self.options, stop, |_| {});
-        Ok(match finish {
-            Finish::NoMove => {
-                let position = game.position();
-                tk_search_api::Report {
-                    score: if position.is_checkmate() {
-                        Some(Score::MateIn(0))
-                    } else if position.is_stalemate() {
-                        Some(Score::Centipawns(0))
-                    } else {
-                        None
-                    },
-                    ..empty
-                }
-            }
-            Finish::Best {
-                mv,
-                report,
-                cancelled,
-            } => tk_search_api::Report {
-                best: Some(mv),
-                pv: report.pv,
-                score: Some(score(report.value)),
-                nodes: report.nodes,
-                depth: report.depth as u16,
-                stopped: cancelled,
+        Ok(report(game, finish))
+    }
+}
+
+/// Plays against a person: at the strength of its level, with style, and as Auto
+/// following the player through the game.
+///
+/// Everything it does follows from the game, the level, the rating and the seed.
+/// So a new `Machine` made for every move plays the same strengths as one that
+/// was kept, only its style then knows less about the other side.
+pub struct Machine {
+    rival: Rival,
+    judge: Judge,
+    level: Level,
+    rating: Rating,
+    seed: u64,
+    threads: usize,
+    used: Option<Strength>,
+}
+
+impl Machine {
+    /// `table_bytes` limits the transposition table. `rating` is the player's as
+    /// the game began, and `seed` belongs to the game.
+    pub fn new(table_bytes: usize, level: Level, rating: Rating, seed: u64) -> Self {
+        Self {
+            rival: Rival::new(table_bytes),
+            judge: Judge::new(),
+            level,
+            rating,
+            seed,
+            threads: 1,
+            used: None,
+        }
+    }
+
+    /// Only full strength uses more than one thread, and then results depend on
+    /// timing.
+    #[must_use]
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self
+    }
+
+    /// The strength of the last move, to be stored with it.
+    pub fn used(&self) -> Option<Strength> {
+        self.used
+    }
+}
+
+impl SearchEngine for Machine {
+    type Position = Game;
+    type Move = Move;
+
+    /// As [`Player`]. The strength may end the search long before the budget does.
+    fn search(
+        &mut self,
+        game: &Game,
+        budget: Budget,
+        stop: &StopToken,
+    ) -> Result<tk_search_api::Report<Move>, SearchError> {
+        if stop.cancelled() {
+            return Err(SearchError::Cancelled);
+        }
+        let started = Instant::now();
+        let line = Line::from(game);
+        let us = line.position().side_to_move();
+        let strength = if self.level == Level::Auto {
+            let slips = self
+                .judge
+                .read(&line, opponent(us), stop)
+                .ok_or(SearchError::Cancelled)?;
+            self.level.next(self.rating, &slips)
+        } else {
+            self.level.strength(self.rating)
+        };
+        self.used = Some(strength);
+        let mut options = Options::default();
+        options.tune = options.tune.cunning();
+        options.tune.luck = (mix(self.seed) % 1_000_000) as i32;
+        let mut limits = limits(budget, self.threads);
+        // Reading the player also took time from this move.
+        limits.time = limits
+            .time
+            .map(|time| time.saturating_sub(started.elapsed()));
+        let roots = game.legal_moves();
+        let finish = self.rival.choose(
+            &line,
+            Some(&roots),
+            strength,
+            self.seed,
+            limits,
+            options,
+            stop,
+            |_| {},
+        );
+        Ok(report(game, finish))
+    }
+}
+
+fn limits(budget: Budget, threads: usize) -> Limits {
+    let mut limits = Limits {
+        threads,
+        ..Limits::default()
+    };
+    match budget {
+        Budget::Nodes(nodes) => limits.nodes = nodes.get(),
+        Budget::Millis(ms) => limits.time = Some(Duration::from_millis(ms.get())),
+    }
+    limits
+}
+
+fn report(game: &Game, finish: Finish) -> tk_search_api::Report<Move> {
+    let empty = tk_search_api::Report {
+        best: None,
+        pv: Vec::new(),
+        score: None,
+        nodes: 0,
+        depth: 0,
+        stopped: false,
+        model_id: MODEL.to_owned(),
+    };
+    match finish {
+        Finish::NoMove => {
+            let position = game.position();
+            tk_search_api::Report {
+                score: if position.is_checkmate() {
+                    Some(Score::MateIn(0))
+                } else if position.is_stalemate() {
+                    Some(Score::Centipawns(0))
+                } else {
+                    None
+                },
                 ..empty
-            },
-        })
+            }
+        }
+        Finish::Best {
+            mv,
+            report,
+            cancelled,
+        } => tk_search_api::Report {
+            best: Some(mv),
+            pv: report.pv,
+            score: Some(score(report.value)),
+            nodes: report.nodes,
+            depth: report.depth as u16,
+            stopped: cancelled,
+            ..empty
+        },
     }
 }

@@ -54,6 +54,9 @@ pub struct Session {
     job: Option<Job>,
     options: Options,
     strength: Strength,
+    /// Play with the style of `tk-engine`, for games against people. Off, every
+    /// answer is the best move the search knows.
+    skills: bool,
     /// Decides which moves are played at a glance below full strength.
     seed: u64,
     hash: usize,
@@ -70,6 +73,7 @@ impl Session {
             job: None,
             options: Options::default(),
             strength: Strength::FULL,
+            skills: false,
             seed: SEED.0 as u64,
             hash: HASH.0,
             threads: THREADS.0,
@@ -167,6 +171,7 @@ impl Session {
             spin("Strength", strengths()),
             spin("Seed", SEED),
             "option name Clear Hash type button".to_owned(),
+            "option name Skills type check default false".to_owned(),
             "option name Tune type string default <empty>".to_owned(),
             "uciok".to_owned(),
         ]
@@ -215,6 +220,7 @@ impl Session {
                 self.rival = None;
                 Some(())
             }
+            "skills" => value.parse().ok().map(|on| self.skills = on),
             "tune" => self.tune(&value),
             _ => None,
         };
@@ -259,7 +265,10 @@ impl Session {
         let silent = Arc::new(AtomicBool::new(false));
         let ponder = words.contains(&"ponder").then(|| words.join(" "));
         let first = line.position().legal_moves().first().copied();
-        let (options, hash) = (self.options, self.hash);
+        let (mut options, hash) = (self.options, self.hash);
+        if self.skills {
+            options.tune = options.tune.cunning();
+        }
         let (strength, seed) = (self.strength, self.seed);
         let (token, mute) = (stop.clone(), silent.clone());
         let thread = thread::Builder::new()
