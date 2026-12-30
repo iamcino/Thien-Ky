@@ -582,6 +582,39 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "history": {
+                "maxItems": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "draw_offer": {
+                "type": "null"
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "reason": {
+                        "not": {
+                          "const": "agreement"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
         }
       ]
     },
@@ -1081,6 +1114,34 @@
                         }
                       }
                     }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "outcome": {
+                        "type": "object",
+                        "properties": {
+                          "reason": {
+                            "enum": [
+                              "threefold_claim",
+                              "fifty_move_claim"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "claim_result": {
+                    "const": "accepted"
                   }
                 }
               }

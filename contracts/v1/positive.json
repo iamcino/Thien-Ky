@@ -944,16 +944,22 @@
         }
       },
       "initial_fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-      "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+      "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2",
       "history": [
         {
           "ply": 1,
           "uci": "e2e4",
           "san": "e4",
           "fen_after": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+        },
+        {
+          "ply": 2,
+          "uci": "e7e5",
+          "san": "e5",
+          "fen_after": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2"
         }
       ],
-      "side_to_move": "black",
+      "side_to_move": "white",
       "legal_moves": [],
       "clock": {
         "white_ms": 302500,
@@ -1029,7 +1035,7 @@
       ],
       "claimable_intended_draws": []
     },
-    "claim_result": null
+    "claim_result": "accepted"
   },
   "outcome_fifty_move_claim": {
     "version": 1,
@@ -1085,7 +1091,7 @@
       ],
       "claimable_intended_draws": []
     },
-    "claim_result": null
+    "claim_result": "accepted"
   },
   "outcome_fivefold_repetition": {
     "version": 1,
@@ -1387,7 +1393,7 @@
       },
       "paused": false,
       "outcome": null,
-      "draw_offer": "black",
+      "draw_offer": null,
       "claimable_draws": [],
       "controlled_sides": [
         "black"
@@ -1436,7 +1442,7 @@
       "clock": null,
       "paused": false,
       "outcome": null,
-      "draw_offer": "black",
+      "draw_offer": null,
       "claimable_draws": [],
       "controlled_sides": [
         "black"
@@ -1659,5 +1665,66 @@
       "claimable_intended_draws": []
     },
     "claim_result": null
+  },
+  "draw_offer_after_both_played": {
+    "version": 1,
+    "type": "snapshot",
+    "request_id": "r-offer",
+    "snapshot": {
+      "match_id": "m-001",
+      "rev": 3,
+      "settings": {
+        "mode": {
+          "type": "machine",
+          "human_side": "black",
+          "level": "auto"
+        },
+        "policy": {
+          "ruleset": "fide_2023",
+          "allow_undo": false,
+          "allow_pause": false,
+          "allow_hint": false
+        },
+        "time_control": {
+          "initial_ms": 300000,
+          "increment_ms": 3000
+        }
+      },
+      "initial_fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2",
+      "history": [
+        {
+          "ply": 1,
+          "uci": "e2e4",
+          "san": "e4",
+          "fen_after": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+        },
+        {
+          "ply": 2,
+          "uci": "e7e5",
+          "san": "e5",
+          "fen_after": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2"
+        }
+      ],
+      "side_to_move": "white",
+      "legal_moves": [
+        "g1f3",
+        "f1c4"
+      ],
+      "clock": {
+        "white_ms": 422500,
+        "black_ms": 303000,
+        "running": "white",
+        "sample_seq": 11
+      },
+      "paused": false,
+      "outcome": null,
+      "draw_offer": "black",
+      "claimable_draws": [],
+      "controlled_sides": [
+        "black"
+      ],
+      "claimable_intended_draws": []
+    }
   }
 }

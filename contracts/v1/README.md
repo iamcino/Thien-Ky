@@ -64,7 +64,8 @@ duy nhất. JSON Schema kiểm cấu trúc, không chứng minh nước hợp l�
   kể cả snapshot và clock sample cũ; khác payload -> request_conflict,
   không commit thêm. B có thể lưu receipt compact và tái dựng từ event
   (cùng nội dung logic, không yêu cầu byte hoặc thứ tự JSON key giống).
-  Không sinh clock sample mới cho replay. Giữ mapping/event tối thiểu
+  Event phải giữ cả clock sample cũ của receipt; không sinh sample mới
+  cho replay. Giữ mapping/event tối thiểu
   đến khi ván bị xóa. Create và import idempotent theo actor + operation
   + request_id: tạo đúng một match/study, giữ mapping đến khi xóa.
   Lỗi trước commit không tạo event hay tăng rev; lỗi tạm thời không
@@ -80,11 +81,13 @@ duy nhất. JSON Schema kiểm cấu trúc, không chứng minh nước hợp l�
   Host vẫn authoritative. Không clock thì marker không có (clock null).
 - `receipt.claim_result`: null cho command khác/create; accepted hoặc
   rejected khi Host xét claim. Accepted phải là draw claim tương ứng;
-  rejected chỉ với FIDE (xem §3). Invalid request/illegal intended không
+  receipt có outcome threefold_claim/fifty_move_claim cũng phải có
+  accepted (chiều ngược lại). Rejected chỉ với FIDE (xem §3). Invalid request/illegal intended không
   phải claim đã được xét, vẫn error không commit.
 - Review chỉ đọc, UI không gửi play từ lịch sử. Hints chỉ cho ghế đang
   có lượt và policy cho phép; search giới hạn ngân sách/hủy riêng, clock
-  **vẫn chạy**. Stale rev/match tự hủy. Host kiểm lại UCI trên snapshot
+  **vẫn chạy**. Rev/match thay đổi thì tự hủy, original trả stale_revision
+  (khác hủy chủ động: cancelled). Host kiểm lại UCI trên snapshot
   trước trả; UI bỏ response khác match/rev. Không dùng score cho outcome.
   `cancel_hint` có match_id và target_request_id của hint đang chạy,
   request_id riêng cho lệnh hủy. Scope cùng actor/match, không cho hủy
@@ -117,7 +120,8 @@ duy nhất. JSON Schema kiểm cấu trúc, không chứng minh nước hợp l�
 - Casual undo/pause/hint chỉ nếu opt-in lúc tạo; fide_2023 bắt buộc tắt
   cả ba. Undo machine về lượt người trước nước vừa chơi; người Black
   giữ nước mở màn máy White. Clock khôi phục giá trị trước nước bị undo
-  (cặp nước nếu machine); không sửa terminal. Review study riêng.
+  (cặp nước nếu machine); xóa đề nghị hòa còn mở, không sửa terminal.
+  Review study riêng.
   Pause/resume do Host và clock authoritative; khi pause dừng cả hai
   đồng hồ, khi resume tiếp tục từ giá trị còn lại. Không tự pause khi
   đóng cửa sổ. Local cùng owner: cả hai ghế được pause/resume khi đã
@@ -132,25 +136,35 @@ duy nhất. JSON Schema kiểm cấu trúc, không chứng minh nước hợp l�
   kiểm nước intended nếu có; intended không hợp lệ -> illegal_move,
   không commit. Correct claim -> receipt accepted, hòa ngay, không đi
   intended. Nếu sai: casual_v1 -> invalid_claim, không commit; fide_2023
-  -> receipt rejected. FIDE claim cũng là đề nghị hòa: sai thì đặt lời
-  đề nghị từ bên claim, cộng 120000 ms cho đối thủ nếu có đồng hồ, đồng
-  thời bắt buộc đi intended hợp lệ nếu có, theo clock/move luật Host.
-  Không intended: cùng lượt tiếp tục; nếu untimed vẫn commit một event
-  claim/offer và tăng rev. Host xử lý clock/claim atomically (tạm dừng
-  nội bộ khi xét rồi tiếp tục, không public paused). Nếu nước bắt buộc
+  -> receipt rejected. FIDE claim cũng là đề nghị hòa khi đủ điều kiện
+  §5.2.3 dưới đây. Sai thì cộng 120000 ms cho đối thủ nếu có đồng hồ,
+  đồng thời bắt buộc đi intended hợp lệ nếu có, theo clock/move luật Host.
+  Chỉ sau nước intended (nếu có), khi cả hai bên đã đi ≥1 nước thì đặt
+  offer của bên claim, thay offer cũ nếu có; nếu chưa đủ hai bên đi thì
+  không đặt offer. Không intended: cùng lượt tiếp tục; nếu untimed vẫn
+  commit một event claim và tăng rev, kể cả không đặt offer. Host xử lý
+  clock/claim atomically (tạm dừng nội bộ khi xét rồi tiếp tục, không
+  public paused). Nếu nước bắt buộc
   kết thúc ván, outcome terminal ưu tiên, xóa offer, clock dừng.
   Không gửi lại claim với request_id mới để nhận phạt hai lần.
   Nguồn: [FIDE Laws of Chess 2023](https://handbook.fide.com/chapter/e012023).
-- Draw offer không rút lại; hết hiệu lực khi đối thủ accept/reject
+- **Đề nghị/thỏa thuận hòa (§5.2.3):** ván chơi từ bàn chuẩn chỉ cho
+  offer_draw hoặc outcome agreement khi cả Trắng và Đen đã đi ít nhất
+  một nước (history nhánh hiện tại có ≥2 ply). Nếu chưa đủ, offer_draw
+  trả not_applicable, không commit; answer_draw không có offer hợp lệ
+  cũng not_applicable. Schema từ chối snapshot offer/agreement sớm.
+  Draw offer không rút lại; hết hiệu lực khi đối thủ accept/reject
   hoặc commit nước hợp lệ tiếp theo của đối thủ, hoặc ván kết thúc.
   Không hết chỉ vì chính người đề nghị đi nước; claim sai có intended
   của claimant vẫn giữ offer đến khi đối thủ đáp. UI không giả việc
   chạm quân là commit. V1 không có điều lệ sự kiện cấm đề nghị hòa;
   đề nghị đối ứng phải chọn accept/reject, không tự suy ra hòa.
+  Riêng claim sai FIDE hợp lệ thay offer cũ bằng offer mới của bên
+  claim (nếu đủ điều kiện); không còn được accept offer cũ.
   Máy trả lời bằng event Host riêng, theo policy B đã kiểm:
   mặc định từ chối nếu chưa có policy được duyệt, không tự vẽ win/draw;
-  acceptance rõ ràng mới thành agreement, không ép dàn xếp. B review
-  cả trường hợp lời đề nghị cũ khi claim ngược chiều.
+  acceptance rõ ràng mới thành agreement, không ép dàn xếp. B đã chốt
+  quy tắc claim ngược chiều như trên trong re-review lần 2.
 - Finish reason tách win (checkmate, resignation, timeout) và draw
   (stalemate, dead_position, timeout_no_possible_mate, agreement,
   threefold_claim, fifty_move_claim, fivefold_repetition,
@@ -176,12 +190,12 @@ cargo test --locked --workspace
   bài kiểm luật. Không bỏ fixture cũ khi thay schema; thay phiên bản
   nếu làm mất tương thích sau chốt. Test kiểm request/response không
   nhập nhằng, đủ mọi error_code và từng cặp outcome.type/finish reason,
-  token số nguyên và byte UTF-8 của PGN. Wire CI workflow độc lập chỉ trigger khi
-  contracts/v1/**, tools/test_wire_v1.py hoặc workflow đó đổi; có
+  token số nguyên và byte UTF-8 của PGN. Wire CI workflow độc lập chỉ
+  trigger khi contracts/v1/**, tools/test_wire_v1.py hoặc workflow đó đổi; có
   manual dispatch. Rust CI giữ gate riêng, không phụ thuộc wire job.
 - `host-acceptance.md` là cửa nghiệm thu semantic cùng đội B. Chưa
   có Host chạy được, không chuyển checklist thành test giả.
-- Review B vòng 1 đã phản hồi giới hạn/retention/undo/PGN/hint.
-  B cần xác nhận schema, clock sample, cancel race và claim/draw offer
-  policy ở exact head mới; không seal trước sign-off.
+- Review B vòng 2 xác nhận cả 14 điểm vòng 1, clock sample, replay,
+  cancel race, undo và policy máy. A bổ sung §5.2.3 và các ghi chú B
+  chốt; B cần re-review exact head mới, không seal trước sign-off.
   Rust v0 giữ nguyên; v1 adapters triển khai trên seam đã duyệt.
