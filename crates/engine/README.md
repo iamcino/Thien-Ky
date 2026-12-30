@@ -44,8 +44,8 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 | `bin/bench.rs` | `examples/bench.rs`, `crates/uci/examples/arena.rs` | Viết lại; đấu qua UCI để so hai bản dựng |
 | `eval.rs` | `eval.rs` | Viết mới cho cờ vua |
 | `attack.rs` | `exchange.rs` | Viết mới cho cờ vua |
-| `trap.rs`, `weave.rs`, `path.rs` | chưa có | PR sau: phong cách chơi |
-| `gentle.rs`, `level.rs` | chưa có | PR sau: mức chơi |
+| `trap.rs`, `weave.rs`, `path.rs` | chưa có | Phong cách chơi ở PR riêng |
+| `gentle.rs`, `level.rs` | chưa có | Mức chơi ở PR riêng |
 | `review.rs`, `scoring.rs` | `review.rs`, `scoring.rs` | Mang cách chấm; mốc điểm đặt lại cho cờ vua. Chưa có giao ước để UI gọi, và phần điểm Giải thế chờ cờ thế |
 | `puzzle/`, `known.rs`, `tactics.rs`, `bin/puzzle.rs` | chưa có | Sau; cờ thế chờ giao ước riêng. Kho thế cờ tướng không dùng được |
 | `plan.rs` | chưa có | Sau, kho khai cuộc tự dựng |
