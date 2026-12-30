@@ -107,22 +107,21 @@ pub fn review(
     mut on_move: impl FnMut(usize, usize),
 ) -> Option<Review> {
     let mut searcher = Searcher::new(16 << 20);
-    let mut at = Line::new(game.start().clone());
-    let mut own = Vec::new();
-    for (ply, &mv) in game.moves().iter().enumerate() {
-        if at.position().side_to_move() == side {
-            own.push((ply, at.clone(), mv));
-        }
-        at.play(mv).ok()?;
-    }
     let limits = Limits {
         depth: limits.depth.min(DEPTH),
         ..limits
     };
     let mut out = Review::default();
-    let all = own.len();
-    for (done, (ply, line, played)) in own.into_iter().enumerate() {
-        on_move(done, all);
+    let mut line = Line::new(game.start().clone());
+    // The sides take turns, so half of the moves, one more for who began.
+    let begins = line.position().side_to_move() == side;
+    let all = (game.moves().len() + usize::from(begins)) / 2;
+    for (ply, &played) in game.moves().iter().enumerate() {
+        if line.position().side_to_move() != side {
+            line.play(played).ok()?;
+            continue;
+        }
+        on_move(out.moves.len(), all);
         let mut verdict = Verdict {
             ply: ply + 1,
             played,
@@ -139,7 +138,7 @@ pub fn review(
             }
             verdict.grade = Grade::Unclear;
             if let Some((best, chosen)) = found {
-                let (grade, notes, loss) = judge(best.value, chosen.value, best.depth);
+                let (grade, notes, loss) = judge(best.value, chosen.value, chosen.depth);
                 verdict = Verdict {
                     grade,
                     notes,
@@ -154,6 +153,7 @@ pub fn review(
             stage(&mut out, &line, ply).add(loss);
         }
         out.moves.push(verdict);
+        line.play(played).ok()?;
     }
     on_move(all, all);
     Some(out)
@@ -167,8 +167,9 @@ fn finding(report: Report) -> Finding {
     }
 }
 
-/// The ending begins with four pieces besides kings and pawns, or two queens; the
-/// opening is the first twenty plies before that.
+/// The ending begins when what is left besides kings and pawns weighs no more than
+/// two queens or four rooks, a knight or bishop counting half a rook. The opening is
+/// the first twenty plies before that.
 fn stage<'a>(review: &'a mut Review, line: &Line, ply: usize) -> &'a mut Tally {
     use tk_rules::Kind;
     let position = line.position();
@@ -236,39 +237,50 @@ fn compare(
 /// goes for a game that is settled.
 fn judge(best: i32, played: i32, depth: u32) -> (Grade, Vec<Note>, Option<u32>) {
     let end = |value: i32| mate_distance(value).map(|_| value > 0);
-    let only = |grade, notes: &[Note]| (grade, notes.to_vec(), None);
-    match (end(best), end(played)) {
-        (None, None) if depth < LEAST_DEPTH => only(Grade::Unclear, &[]),
-        (None, None) => {
-            let lost = loss(best, played);
-            let turned = best > -EVEN && played <= -BEHIND;
-            let notes = if turned {
-                vec![Note::TurningPoint]
-            } else {
-                Vec::new()
-            };
-            let counted = contested(best).then_some(lost.unsigned_abs());
-            (grade(lost), notes, counted)
-        }
-        (_, Some(true)) if played >= best => only(Grade::Best, &[Note::FoundMate]),
-        (_, Some(true)) => only(Grade::Good, &[Note::FoundMate]),
-        // Missing a mate and still winning easily is no great fault.
-        (Some(true), None) => {
-            let grade = match played {
-                WINNING.. => Grade::Inaccuracy,
-                0.. => Grade::Mistake,
-                _ => Grade::Blunder,
-            };
-            only(grade, &[Note::MissedMate])
-        }
-        (Some(true), Some(false)) => only(Grade::Blunder, &[Note::MissedMate, Note::TurningPoint]),
-        // Losing faster what is lost turns nothing.
-        (None, Some(false)) if best <= -WINNING => only(Grade::Mistake, &[]),
-        (None, Some(false)) => only(Grade::Blunder, &[Note::TurningPoint]),
-        // Lost either way: holding out longest is best.
-        (Some(false), _) if played >= best => only(Grade::Best, &[]),
-        (Some(false), _) => only(Grade::Inaccuracy, &[]),
+    let mut notes = Vec::new();
+    if end(played) == Some(true) {
+        let grade = if played >= best {
+            Grade::Best
+        } else {
+            Grade::Good
+        };
+        return (grade, vec![Note::FoundMate], None);
     }
+    if end(best) == Some(false) {
+        // Lost either way: holding out longest is best.
+        let grade = if played >= best {
+            Grade::Best
+        } else {
+            Grade::Inaccuracy
+        };
+        return (grade, notes, None);
+    }
+    // Only a mate against the player is sure without a deep search.
+    if depth < LEAST_DEPTH && end(played).is_none() {
+        return (Grade::Unclear, notes, None);
+    }
+    if end(best) == Some(true) {
+        notes.push(Note::MissedMate);
+    }
+    if best > -EVEN && played <= -BEHIND {
+        notes.push(Note::TurningPoint);
+    }
+    // Nothing turns while the game stays as good as won or as good as lost.
+    let settled = best <= -WINNING || played >= WINNING;
+    if end(best).is_some() || end(played).is_some() {
+        let grade = match played {
+            _ if settled => Grade::Inaccuracy,
+            0.. => Grade::Mistake,
+            _ => Grade::Blunder,
+        };
+        return (grade, notes, None);
+    }
+    let lost = loss(best, played);
+    let grade = match grade(lost) {
+        Grade::Mistake | Grade::Blunder if settled => Grade::Inaccuracy,
+        grade => grade,
+    };
+    (grade, notes, contested(best).then_some(lost.unsigned_abs()))
 }
 
 #[cfg(test)]
@@ -291,14 +303,25 @@ mod tests {
         assert_eq!(class(win, 900), (Inaccuracy, vec![Note::MissedMate]));
         assert_eq!(class(win, 100), (Mistake, vec![Note::MissedMate]));
         assert_eq!(class(win, -5), (Blunder, vec![Note::MissedMate]));
-        assert_eq!(class(win, lost).0, Blunder);
+        let both = vec![Note::MissedMate, Note::TurningPoint];
+        assert_eq!(class(win, lost), (Blunder, both.clone()));
+        assert_eq!(class(win, -400), (Blunder, both));
         assert_eq!(class(20, lost), (Blunder, vec![Note::TurningPoint]));
-        assert_eq!(class(-900, lost), (Mistake, vec![]));
+        assert_eq!(class(-400, lost), (Blunder, vec![]), "it had turned before");
+        assert_eq!(class(-600, lost), (Inaccuracy, vec![]));
+        assert_eq!(class(-600, -950), (Inaccuracy, vec![]));
+        assert_eq!(class(900, 610), (Inaccuracy, vec![]));
+        assert_eq!(class(900, 100), (Blunder, vec![]));
+        assert_eq!(class(-119, -250), (Mistake, vec![Note::TurningPoint]));
+        assert_eq!(class(-120, -250).1, vec![]);
+        assert_eq!(class(0, -249).1, vec![]);
         assert_eq!(class(lost, lost), (Best, vec![]));
         assert_eq!(class(lost, sooner), (Inaccuracy, vec![]));
         assert_eq!(class(20, -400), (Blunder, vec![Note::TurningPoint]));
         assert_eq!(class(20, 15), (Best, vec![]));
         assert_eq!(judge(50, 0, LEAST_DEPTH - 1), (Unclear, vec![], None));
+        assert_eq!(judge(win, 600, LEAST_DEPTH - 1).0, Unclear);
+        assert_eq!(judge(win, 600, LEAST_DEPTH).0, Inaccuracy);
     }
 
     fn read(fen: Option<&str>, moves: &str) -> Line {
@@ -355,6 +378,21 @@ mod tests {
         let missed = ask(&read(Some(start), "g2g3"), Side::White);
         assert_eq!(missed.moves[0].notes, [Note::MissedMate]);
         assert_eq!(missed.endgame, Tally::default());
+    }
+
+    #[test]
+    fn stages_of_a_game() {
+        let at = |fen: &str, ply| {
+            let mut review = Review::default();
+            stage(&mut review, &read(Some(fen), ""), ply).add(7);
+            let found = [review.opening, review.middlegame, review.endgame];
+            found.iter().position(|tally| tally.moves == 1).unwrap()
+        };
+        let full = tk_rules::Position::start().to_fen();
+        assert_eq!([at(&full, 0), at(&full, 19), at(&full, 20)], [0, 0, 1]);
+        // Two queens end the middle game, two queens and a knight do not.
+        assert_eq!(at("q3k3/8/8/8/8/8/8/Q3K3 w - - 0 1", 3), 2);
+        assert_eq!(at("q3k3/8/8/8/8/8/8/QN2K3 w - - 0 1", 30), 1);
     }
 
     #[test]
