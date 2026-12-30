@@ -16,7 +16,8 @@ pub enum RuleError {
     Finished,
     IllegalMove,
     NotYourTurn,
-    /// A claim was already rejected: the announced move has to be played first.
+    /// A wrong claim under `CasualV1`, or a second claim while the move
+    /// announced with the first one still has to be played.
     InvalidClaim,
     NoDrawOffer,
     DrawOfferPending,
@@ -40,13 +41,13 @@ impl fmt::Display for RuleError {
 
 impl std::error::Error for RuleError {}
 
-/// Article 9.5. A claim that breaks no rule is always decided one way or the other.
+/// Article 9.5: how a claim was decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimDecision {
     Accepted(Outcome),
-    /// Play continues. `must_play` is the announced move, now binding: the Host
-    /// plays it and adds the time penalty, which depends on the time control.
-    /// The claim stays open as a draw offer (Article 9.1.2.3).
+    /// Only under `Fide2023`. Play continues. `must_play` is the announced
+    /// move, now binding: the Host plays it and adds the time penalty. The
+    /// claim stays open as a draw offer (Article 9.1.2.3).
     Rejected {
         must_play: Option<Move>,
     },
@@ -101,8 +102,8 @@ impl std::error::Error for RecordError {}
 /// A game in progress or finished. Who may send which command, revisions and
 /// storage belong to the Host.
 ///
-/// `CasualV1` currently behaves exactly like `Fide2023`: the v0 contract names
-/// no difference, so none is invented here.
+/// The two rulesets differ in one point, a wrong draw claim: `CasualV1` refuses
+/// it and changes nothing, `Fide2023` applies Article 9.5.3.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
     ruleset: Ruleset,
@@ -241,6 +242,10 @@ impl Game {
         if self.draw_offer != Some(opponent(side)) {
             return Err(RuleError::NoDrawOffer);
         }
+        // Possible only between a rejected claim and its announced move.
+        if accept && self.moves.len() < 2 {
+            return Err(RuleError::TooEarlyToAgree);
+        }
         self.draw_offer = None;
         Ok(accept.then(|| {
             self.finish(Outcome::Draw {
@@ -251,6 +256,11 @@ impl Game {
 
     /// Articles 9.2 and 9.3. Without `intended` the claim is about the position
     /// on the board; with it, only about the position after that move.
+    ///
+    /// A wrong claim is [`RuleError::InvalidClaim`] under `CasualV1`. Under
+    /// `Fide2023` it binds the claimant to `intended` and replaces any open
+    /// offer with the claimant's own, provided both players will have moved
+    /// once `intended` is played (Articles 5.2.3 and 9.1.2.3).
     pub fn claim_draw(
         &mut self,
         side: Side,
@@ -273,9 +283,11 @@ impl Game {
                 self.finish(Outcome::Draw { reason }),
             ));
         }
+        if self.ruleset == Ruleset::CasualV1 {
+            return Err(RuleError::InvalidClaim);
+        }
         self.must_play = intended;
-        // A claim is also a draw offer (Article 9.1.2.3).
-        if self.draw_offer.is_none() && self.moves.len() >= 2 {
+        if self.moves.len() + usize::from(intended.is_some()) >= 2 {
             self.draw_offer = Some(side);
         }
         Ok(ClaimDecision::Rejected {
@@ -395,17 +407,33 @@ impl Game {
             (on_board, stored) if on_board == stored => {}
             _ => return Err(RecordError::Outcome),
         }
-        let open = game.outcome.is_none();
-        let offer_fits = record.draw_offer.is_none() || (open && game.moves.len() >= 2);
-        let announced_fits = record
-            .must_play
-            .is_none_or(|mv| open && game.position.is_legal(mv));
-        if !offer_fits || !announced_fits {
+        if !game.fits_open_state(record.draw_offer, record.must_play) {
             return Err(RecordError::State);
         }
         game.draw_offer = record.draw_offer;
         game.must_play = record.must_play;
         Ok(game)
+    }
+
+    /// Whether play can leave this offer and announced move open here.
+    fn fits_open_state(&self, draw_offer: Option<Side>, must_play: Option<Move>) -> bool {
+        if self.outcome.is_some() {
+            return draw_offer.is_none() && must_play.is_none();
+        }
+        let announced_fits = must_play.is_none_or(|mv| {
+            self.ruleset == Ruleset::Fide2023
+                && [DrawClaim::Threefold, DrawClaim::FiftyMove]
+                    .into_iter()
+                    .any(|claim| self.claim_holds(claim, Some(mv)) == Ok(false))
+        });
+        let offer_fits = match self.moves.len() {
+            0 => draw_offer.is_none(),
+            // Only a rejected claim that announced the second move.
+            1 => draw_offer
+                .is_none_or(|side| must_play.is_some() && side == self.position.side_to_move()),
+            _ => true,
+        };
+        announced_fits && offer_fits
     }
 
     fn may_be_declared(&self, outcome: Outcome) -> bool {

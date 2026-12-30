@@ -16,9 +16,10 @@ Crate thuần Rust, chỉ phụ thuộc `tk-protocol`. Không chứa UI, Host, e
 - **Lặp thế:** so chính xác toàn bộ trạng thái (`RepetitionKey`), không dựa vào khóa 64 bit.
 - **Thứ tự kết quả sau một nước:** chiếu hết, stalemate, dead position, lặp 5 lần, 75 nước.
 - **Claim:** không kèm nước dự định thì xét thế hiện tại; có kèm thì chỉ xét thế sau nước đó. `claim_holds` hỏi trước mà không đổi ván, `claimable_now` và `claimable_by_move` liệt kê từng loại.
-- **Claim sai:** ván tiếp tục, nước đã báo trở thành bắt buộc (`must_play`), và claim được coi là một lời đề nghị hòa (điều 9.1.2.3, 9.5.3). Host đi nước đó và cộng giờ cho đối thủ.
+- **Claim sai** là điểm khác duy nhất giữa hai bộ luật:
+  - `CasualV1`: trả `InvalidClaim`, ván không đổi gì.
+  - `Fide2023`: ván tiếp tục, nước đã báo trở thành bắt buộc (`must_play`), và claim thành một lời đề nghị hòa, thay cho lời đề nghị đang mở nếu có (điều 9.1.2.3, 9.5.3). Host đi nước đó và cộng giờ cho đối thủ. Nếu tính cả nước đã báo mà vẫn có bên chưa đi nước nào thì không tạo đề nghị hòa (điều 5.2.3).
 - **Đầu hàng hoặc hết giờ** khi đối phương được chứng minh không thể chiếu hết: hòa (điều 5.1.2, 6.9).
-- **`CasualV1`** hiện chạy y hệt `Fide2023`, vì giao ước v0 chưa ghi điểm khác nào.
 
 ## Dead position: phần đã phủ và chưa phủ
 `proves_no_mate_by(side)` trả `true` khi đã chứng minh được; `false` chỉ có nghĩa là chưa chứng minh được, và ván chơi tiếp. Đã phủ:

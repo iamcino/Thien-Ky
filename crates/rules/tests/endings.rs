@@ -152,18 +152,188 @@ fn intended_move_claims() {
 }
 
 #[test]
-fn a_rejected_claim_stands_as_a_draw_offer() {
-    let mut g = Game::new(Ruleset::Fide2023);
-    // Nobody can agree a draw yet, so nothing is left open.
-    g.claim_draw(White, DrawClaim::Threefold, None).unwrap();
-    assert_eq!(g.draw_offer(), None);
+fn casual_refuses_a_wrong_claim_and_changes_nothing() {
+    let mut g = Game::new(Ruleset::CasualV1);
     play(&mut g, "e2e4 e7e5");
-    let intended = Some(mv("g1f3"));
-    g.claim_draw(White, DrawClaim::Threefold, intended).unwrap();
-    assert_eq!(g.draw_offer(), Some(White));
+    for offer in [None, Some(Black), Some(White)] {
+        let mut g = g.clone();
+        if let Some(side) = offer {
+            g.offer_draw(side).unwrap();
+        }
+        let before = g.clone();
+        for claim in [DrawClaim::Threefold, DrawClaim::FiftyMove] {
+            for intended in [None, Some(mv("g1f3"))] {
+                assert_eq!(
+                    g.claim_draw(White, claim, intended),
+                    Err(RuleError::InvalidClaim)
+                );
+                assert_eq!(g, before);
+            }
+        }
+        assert_eq!(
+            g.claim_draw(White, DrawClaim::Threefold, Some(mv("g1g3"))),
+            Err(RuleError::IllegalMove)
+        );
+        assert_eq!(g, before);
+    }
+    // Correct claims are the same in both rulesets.
+    let mut g = Game::new(Ruleset::CasualV1);
+    play(&mut g, SHUFFLE);
+    play(&mut g, "g1f3 g8f6 f3g1");
+    assert_eq!(
+        g.claim_draw(Black, DrawClaim::Threefold, Some(mv("f6g8"))),
+        Ok(ClaimDecision::Accepted(draw(R::ThreefoldClaim)))
+    );
+}
+
+#[test]
+fn a_wrong_fide_claim_replaces_the_open_offer() {
+    for intended in [None, Some(mv("g1f3"))] {
+        for offer in [None, Some(Black), Some(White)] {
+            let mut g = Game::new(Ruleset::Fide2023);
+            play(&mut g, "e2e4 e7e5");
+            if let Some(side) = offer {
+                g.offer_draw(side).unwrap();
+            }
+            assert_eq!(
+                g.claim_draw(White, DrawClaim::Threefold, intended),
+                Ok(ClaimDecision::Rejected {
+                    must_play: intended
+                })
+            );
+            assert_eq!(g.draw_offer(), Some(White));
+            // The claimant can no longer take the old offer.
+            assert_eq!(g.answer_draw(White, true), Err(RuleError::NoDrawOffer));
+            assert_eq!(Game::from_record(&g.record()).unwrap(), g);
+            // The new one outlives the claimant's move.
+            play(&mut g, "g1f3");
+            assert_eq!(g.draw_offer(), Some(White));
+            assert_eq!(g.answer_draw(Black, true), Ok(Some(draw(R::Agreement))));
+        }
+    }
+}
+
+#[test]
+fn an_early_wrong_claim_offers_only_if_both_will_have_moved() {
+    let claim = DrawClaim::Threefold;
+    // White's first move leaves Black without one.
+    for intended in [None, Some(mv("e2e4"))] {
+        let mut g = Game::new(Ruleset::Fide2023);
+        g.claim_draw(White, claim, intended).unwrap();
+        assert_eq!((g.draw_offer(), g.must_play()), (None, intended));
+        assert_eq!(Game::from_record(&g.record()).unwrap(), g);
+    }
+    let mut after_one = Game::new(Ruleset::Fide2023);
+    play(&mut after_one, "e2e4");
+    // Black claims without a move: nothing to agree on yet.
+    let mut g = after_one.clone();
+    g.claim_draw(Black, claim, None).unwrap();
+    assert_eq!((g.draw_offer(), g.must_play()), (None, None));
+    // Black announces the second move: the offer holds once it is played.
+    let mut g = after_one;
+    g.claim_draw(Black, claim, Some(mv("e7e5"))).unwrap();
+    assert_eq!(g.draw_offer(), Some(Black));
     assert_eq!(Game::from_record(&g.record()).unwrap(), g);
-    play(&mut g, "g1f3");
-    assert_eq!(g.answer_draw(Black, true), Ok(Some(draw(R::Agreement))));
+    assert_eq!(g.answer_draw(White, true), Err(RuleError::TooEarlyToAgree));
+    assert_eq!(g.draw_offer(), Some(Black));
+    play(&mut g, "e7e5");
+    assert_eq!(g.answer_draw(White, true), Ok(Some(draw(R::Agreement))));
+}
+
+#[test]
+fn records_refuse_offers_and_announcements_that_play_cannot_leave() {
+    let record = |ruleset, moves: &str, draw_offer, must_play: Option<&str>| GameRecord {
+        ruleset,
+        start_fen: tk_protocol::START_FEN.to_owned(),
+        moves: moves.split_whitespace().map(mv).collect(),
+        draw_offer,
+        must_play: must_play.map(mv),
+        outcome: None,
+    };
+    let (casual, fide) = (Ruleset::CasualV1, Ruleset::Fide2023);
+    let almost = format!("{SHUFFLE}g1f3 g8f6 f3g1");
+    for (good, r) in [
+        (true, record(fide, "", None, Some("e2e4"))),
+        (false, record(fide, "", Some(White), Some("e2e4"))),
+        (false, record(fide, "", Some(Black), None)),
+        (false, record(fide, "e2e4", Some(Black), None)),
+        (true, record(fide, "e2e4", Some(Black), Some("e7e5"))),
+        (true, record(fide, "e2e4", None, Some("e7e5"))),
+        (false, record(fide, "e2e4", Some(White), Some("e7e5"))),
+        (true, record(fide, "e2e4 e7e5", Some(Black), Some("g1f3"))),
+        (false, record(fide, "e2e4 e7e5", None, Some("g1g3"))),
+        // Casual never binds a move, but offers work the same.
+        (false, record(casual, "e2e4 e7e5", None, Some("g1f3"))),
+        (false, record(casual, "e2e4", Some(Black), None)),
+        (true, record(casual, "e2e4 e7e5", Some(Black), None)),
+        // f6g8 makes the threefold claim right, but not a fifty-move claim.
+        (true, record(fide, &almost, None, Some("f6g8"))),
+    ] {
+        let expected = if good {
+            Ok(())
+        } else {
+            Err(RecordError::State)
+        };
+        assert_eq!(Game::from_record(&r).map(|_| ()), expected, "{r:?}");
+    }
+    // Both claims would be right with this move, so neither was rejected.
+    let start = Game::from_position(
+        fide,
+        Position::from_fen("7k/8/6K1/8/8/8/8/R7 w - - 92 90").unwrap(),
+    );
+    let mut g = start;
+    play(&mut g, "a1b1 h8g8 b1a1 g8h8 a1b1 h8g8 b1a1");
+    let mut r = g.record();
+    r.must_play = Some(mv("g8h8"));
+    assert_eq!(Game::from_record(&r), Err(RecordError::State));
+    r.must_play = Some(mv("g8f8"));
+    assert!(Game::from_record(&r).is_ok());
+}
+
+/// Random commands: whatever state they reach must survive a record, and
+/// Casual must never bind a move.
+#[test]
+fn every_reachable_state_survives_a_record() {
+    let mut seed = 5_u64;
+    let mut below = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut bound = 0;
+    for n in 0..300 {
+        let ruleset = [Ruleset::CasualV1, Ruleset::Fide2023][n % 2];
+        let mut g = Game::new(ruleset);
+        for _ in 0..40 {
+            let side = [White, Black][below(2)];
+            let moves = g.legal_moves();
+            if moves.is_empty() {
+                break;
+            }
+            let pick = moves[below(moves.len())];
+            let command = match below(8) {
+                0 => Command::OfferDraw,
+                1 => Command::AnswerDraw { accept: false },
+                2 => Command::AnswerDraw {
+                    accept: below(6) == 0,
+                },
+                3 | 4 => Command::ClaimDraw {
+                    reason: [DrawClaim::Threefold, DrawClaim::FiftyMove][below(2)],
+                    intended: [None, Some(pick)][below(2)],
+                },
+                _ => Command::Play(pick),
+            };
+            let before = g.clone();
+            if g.apply(side, &command).is_err() {
+                assert_eq!(g, before, "{command:?}");
+            }
+            assert_eq!(Game::from_record(&g.record()).as_ref(), Ok(&g));
+            bound += usize::from(g.must_play().is_some());
+            assert!(ruleset == Ruleset::Fide2023 || g.must_play().is_none());
+        }
+    }
+    assert!(bound > 100);
 }
 
 #[test]
@@ -278,7 +448,7 @@ fn dead_position_ends_the_game_at_once() {
 
 #[test]
 fn contract_commands() {
-    let mut g = Game::new(Ruleset::CasualV1);
+    let mut g = Game::new(Ruleset::Fide2023);
     let e4 = Command::Play(mv("e2e4"));
     assert_eq!(g.apply(Black, &e4), Err(RuleError::NotYourTurn));
     assert_eq!(g.apply(White, &e4), Ok(Applied::Done(None)));
