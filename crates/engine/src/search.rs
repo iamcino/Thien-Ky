@@ -404,11 +404,12 @@ impl Searcher {
         stop: &StopToken,
         on_depth: impl FnMut(&Report),
     ) -> Finish {
-        self.search_then(line, only, limits, 0, options, stop, on_depth, |_, _| {})
+        self.search_then(line, only, limits, 0, options, stop, on_depth, |_, _| true)
     }
 
     /// The same, but `after` may still look around with the last `share` percent
-    /// of the nodes and time, and change the result.
+    /// of the nodes and time, and change the result. When it answers `false` the
+    /// search goes on with what is left.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn search_then(
         &mut self,
@@ -419,7 +420,7 @@ impl Searcher {
         options: Options,
         stop: &StopToken,
         mut on_depth: impl FnMut(&Report),
-        after: impl FnOnce(&mut Run, &mut Report),
+        after: impl FnOnce(&mut Run, &mut Report) -> bool,
     ) -> Finish {
         let started = Instant::now();
         let limits = whole.part(100 - share.min(90));
@@ -460,17 +461,21 @@ impl Searcher {
                         memory.renew(keep);
                         let mut run = begin(mem::take(memory));
                         run.helper = Some(index);
-                        run.deepen(&mut |_| {});
+                        run.deepen(None, &mut |_| {});
                         *memory = run.memory;
                     });
             }
             let mut run = begin(memory);
-            (run.deepen(&mut on_depth), run)
+            (run.deepen(None, &mut on_depth), run)
         });
         let mut report = report;
         if let Some(report) = report.as_mut().filter(|_| share > 0) {
             run.reopen(whole, share.min(90));
-            after(&mut run, report);
+            if !after(&mut run, report) && !run.stopped {
+                if let Some(better) = run.deepen(Some(report.clone()), &mut on_depth) {
+                    *report = better;
+                }
+            }
             report.nodes = run.total();
             report.elapsed = started.elapsed();
         }
@@ -729,11 +734,16 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn deepen(&mut self, on_depth: &mut impl FnMut(&Report)) -> Option<Report> {
-        let mut done: Option<Report> = None;
+    /// Searches round after round, from where `done` ended.
+    fn deepen(
+        &mut self,
+        mut done: Option<Report>,
+        on_depth: &mut impl FnMut(&Report),
+    ) -> Option<Report> {
+        let first = done.as_ref().map_or(1, |done| done.depth + 1);
         // Rounds since the best move last changed.
         let mut settled = 0;
-        for depth in 1..=self.limits.depth.clamp(1, MAX_PLY as u32 - 1) {
+        for depth in first..=self.limits.depth.clamp(1, MAX_PLY as u32 - 1) {
             // Half of the helpers run one ply ahead, so as not to repeat the work.
             let depth = depth + self.helper.map_or(0, |index| index as u32 % 2);
             self.depth = depth;
@@ -2211,7 +2221,7 @@ mod tests {
             run_on(&line, |run| {
                 run.options = options;
                 run.limits.depth = depth;
-                run.deepen(&mut |_| {}).unwrap();
+                run.deepen(None, &mut |_| {}).unwrap();
                 for first in line.position().legal_moves().to_vec() {
                     run.make(first);
                     for second in run.position.legal_moves().to_vec() {
@@ -2227,7 +2237,7 @@ mod tests {
                                 assert_eq!(fresh.position.halfmove_clock(), clock);
                                 fresh.options = options;
                                 fresh.limits.depth = depth - 2;
-                                let real = fresh.deepen(&mut |_| {}).unwrap().value;
+                                let real = fresh.deepen(None, &mut |_| {}).unwrap().value;
                                 let holds = match known.bound {
                                     Bound::Exact => score == real,
                                     Bound::Lower => score <= real,
@@ -2269,7 +2279,7 @@ mod tests {
             let line = Line::new(Position::from_fen(fen).unwrap());
             run_on(&line, |run| {
                 run.limits.depth = 8;
-                let report = run.deepen(&mut |_| {}).unwrap();
+                let report = run.deepen(None, &mut |_| {}).unwrap();
                 if plies > 0 {
                     assert_eq!(mate_distance(report.value), Some(plies));
                 }

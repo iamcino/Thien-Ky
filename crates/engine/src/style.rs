@@ -280,7 +280,7 @@ impl Style {
         // Against a steady hand nearly everything goes to the main search.
         let skills = self.mood.scaled(tune.style).clamp(2, 45) as u32;
         let strike = if ripe(line.position(), us) {
-            tune.strike.clamp(0, 45) as u32
+            self.mood.scaled(tune.strike).clamp(1, 45) as u32
         } else {
             0
         };
@@ -307,13 +307,21 @@ impl Style {
                 if value.abs() < MATE_BOUND && report.depth >= LEAST_DEPTH {
                     if strike > 0 && self.strike(run, line, only, strike, report) {
                         value = report.value;
-                        return;
+                        return true;
                     }
                     self.vote(run, line, report, &mut advice);
                 }
                 advice.careless = self.mood.careless();
+                advice.changed
             },
         );
+        if let Finish::Best { mv, report, .. } = &finish {
+            // The search went on and may have found better.
+            if !advice.changed && report.value.abs() < MATE_BOUND {
+                value = report.value;
+                self.mood.pressed = presses(line.position(), *mv);
+            }
+        }
         self.last = match &finish {
             Finish::Best { .. } => Some((line.clone(), value)),
             Finish::NoMove => None,
@@ -581,7 +589,7 @@ impl Style {
             if agreed < 2 || votes[SECOND] <= -VOTE || votes[RULES] <= -VOTE {
                 continue;
             }
-            let Some(price) = price(run, mv, depth - 1, value, floor) else {
+            let Some(price) = price(run, mv, depth - 4, value, floor) else {
                 continue;
             };
             let worth = hoped - price;
@@ -597,11 +605,11 @@ impl Style {
             }
         }
         // Out of many moves the one picked is easily one that was overrated, so it
-        // must hold in a deeper search too.
+        // must hold in a search as deep as the main one.
         let mut score = value;
         if chosen.mv != best {
-            match run.after(&[chosen.mv], depth + 1, floor - 1, value + 1) {
-                Some(after) if after >= floor => score = after,
+            match run.after(&[chosen.mv], depth, floor - 1, floor) {
+                Some(after) if after >= floor => score = after.min(value),
                 _ => chosen = own,
             }
         }

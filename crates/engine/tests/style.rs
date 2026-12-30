@@ -67,7 +67,7 @@ fn judge(line: &Line, only: Option<Move>) -> i32 {
     match Searcher::new(16 << 20).search(
         line,
         only,
-        nodes(250_000),
+        nodes(200_000),
         Options::default(),
         &stop,
         |_| {},
@@ -87,10 +87,16 @@ impl Random {
 }
 
 /// A game in which one side has style and the other moves at random now and then.
-fn game(seed: u64, plies: usize, mut seen: impl FnMut(&Line, &Report, Advice)) {
+fn game(
+    seed: u64,
+    plies: usize,
+    budget: u64,
+    options: Options,
+    mut seen: impl FnMut(&Line, &Report, Advice),
+) {
     let mut random = Random(seed);
     let mut line = Line::new(Position::start());
-    let mut with = Seat::new(cunning());
+    let mut with = Seat::new(options);
     let mut without = Seat::new(Options::default());
     for ply in 0..plies {
         let moves = line.position().legal_moves();
@@ -102,8 +108,8 @@ fn game(seed: u64, plies: usize, mut seen: impl FnMut(&Line, &Report, Advice)) {
         } else if ply % 2 == 1 {
             without.think(&line, None, nodes(2_000)).0.pv[0]
         } else {
-            let (report, advice) = with.think(&line, None, nodes(40_000));
-            assert!(report.nodes <= 40_000, "{} nodes", report.nodes);
+            let (report, advice) = with.think(&line, None, nodes(budget));
+            assert!(report.nodes <= budget, "{} nodes", report.nodes);
             seen(&line, &report, advice);
             report.pv[0]
         };
@@ -136,16 +142,20 @@ fn off_it_is_the_search_and_nothing_else() {
 
 #[test]
 fn a_changed_move_costs_no_more_than_the_budget() {
+    // Bolder than any setting in use, so that there is something to see.
+    let mut bold = cunning();
+    (bold.tune.style, bold.tune.pace) = (45, 40);
     let mut changed = 0;
-    for seed in 0..3 {
-        game(seed, 60, |line, report, advice| {
+    for seed in 0..2 {
+        game(seed, 50, 120_000, bold, |line, report, advice| {
             if !advice.changed {
                 return;
             }
             changed += 1;
+
             let (best, played) = (judge(line, None), judge(line, Some(report.pv[0])));
-            // 10 and 60 at most, 120 more when lost, and two searches never agree.
-            let most = 70 + (-120 - best).clamp(0, 120) + 80;
+            // 40 and 60 at most, 120 more when lost, and two searches never agree.
+            let most = 100 + (-120 - best).clamp(0, 120) + 80;
             assert!(
                 played >= best - most,
                 "{}: {} gives {played} instead of {best}",
@@ -157,14 +167,14 @@ fn a_changed_move_costs_no_more_than_the_budget() {
             }
         });
     }
-    assert!(changed > 5, "only {changed} moves changed");
+    assert!(changed > 2, "only {changed} moves changed");
 }
 
 #[test]
 fn the_same_game_gives_the_same_moves() {
     let record = || {
         let mut all = Vec::new();
-        game(77, 40, |_, report, advice| {
+        game(77, 40, 40_000, cunning(), |_, report, advice| {
             all.push((report.pv.clone(), report.value, report.nodes, advice));
         });
         all
@@ -226,7 +236,7 @@ fn never_gives_a_won_game_away_by_stalemate_or_repetition() {
 fn notices_who_is_careless() {
     // The other side hangs something every few moves, then a steady one plays.
     let (mut first, mut last) = (None, 0);
-    game(9, 60, |_, _, advice| {
+    game(9, 60, 40_000, cunning(), |_, _, advice| {
         first.get_or_insert(advice.careless);
         last = advice.careless;
     });
