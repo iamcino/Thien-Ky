@@ -1,0 +1,97 @@
+//! How much of the clock to spend on one move.
+use std::time::Duration;
+
+/// The clock of the side to move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clock {
+    pub left: Duration,
+    pub increment: Duration,
+    /// Moves until more time is added, if the time control says so.
+    pub moves_to_go: Option<u32>,
+}
+
+/// Time for one move. The search starts no new round after `aim` and stops dead
+/// at `most`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Share {
+    pub aim: Duration,
+    pub most: Duration,
+}
+
+/// Moves assumed to remain when the time control does not say.
+const EXPECTED: u32 = 26;
+
+impl Clock {
+    /// `overhead` is what is lost between the engine and the clock on every move.
+    /// Nothing returned here is ever longer than the time left less `overhead`,
+    /// except that at least a millisecond is granted.
+    pub fn share(&self, overhead: Duration) -> Share {
+        let least = Duration::from_millis(1);
+        let left = self.left.saturating_sub(overhead);
+        let moves = self.moves_to_go.unwrap_or(EXPECTED).clamp(1, EXPECTED + 14);
+        // Every coming move also loses the overhead, so set it aside now.
+        let spare = left.saturating_sub(overhead * (moves - 1).min(10));
+        let aim = spare / moves + self.increment * 3 / 4;
+        // The last move before new time may use nearly all, any other a part.
+        let ceiling = if moves == 1 {
+            left * 9 / 10
+        } else {
+            left * 2 / 5
+        };
+        let most = (aim * 4).min(ceiling).max(least);
+        Share {
+            aim: (aim * 7 / 10).clamp(least, most),
+            most,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(value: u64) -> Duration {
+        Duration::from_millis(value)
+    }
+
+    #[test]
+    fn never_asks_for_more_than_is_left() {
+        for left in [0, 1, 5, 20, 31, 100, 999, 60_000, 10_000_000, u64::MAX / 4] {
+            for increment in [0, 1, 100, 60_000, 10_000_000] {
+                for moves_to_go in [None, Some(0), Some(1), Some(2), Some(40), Some(u32::MAX)] {
+                    for overhead in [0, 10, 500] {
+                        let clock = Clock {
+                            left: ms(left),
+                            increment: ms(increment),
+                            moves_to_go,
+                        };
+                        let share = clock.share(ms(overhead));
+                        assert!(share.aim <= share.most, "{clock:?}");
+                        assert!(
+                            share.most <= ms(left.saturating_sub(overhead).max(1)),
+                            "{clock:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A game where every move takes as long as allowed must not lose on time.
+    #[test]
+    fn a_long_game_never_runs_dry() {
+        for (left, increment) in [(1_000, 0), (10_000, 100), (60_000, 0), (300, 10)] {
+            let mut left = ms(left);
+            for turn in 0..300 {
+                let share = Clock {
+                    left,
+                    increment: ms(increment),
+                    moves_to_go: None,
+                }
+                .share(ms(0));
+                assert!(share.most < left || left <= ms(1), "move {turn}: {left:?}");
+                left = left.saturating_sub(share.aim) + ms(increment);
+            }
+        }
+    }
+}

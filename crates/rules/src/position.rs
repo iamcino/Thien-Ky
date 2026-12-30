@@ -106,6 +106,17 @@ impl Undo {
     }
 }
 
+/// Everything [`Position::unpass`] needs.
+#[derive(Debug, Clone, Copy)]
+#[must_use]
+pub struct Pass {
+    en_passant: Option<Square>,
+    en_passant_live: bool,
+    halfmove: u16,
+    fullmove: u32,
+    key: u64,
+}
+
 /// Exact identity for repetition (Article 9.2.3): placement, side to move,
 /// castling rights, and an en passant capture only when it is legal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -249,7 +260,7 @@ impl Position {
     }
 
     /// Pieces of both sides that attack `square` when `occupied` blocks lines.
-    pub(crate) fn attackers(&self, square: Square, occupied: Bitboard) -> Bitboard {
+    pub fn attackers(&self, square: Square, occupied: Bitboard) -> Bitboard {
         let s = ix(square);
         let k = &self.kinds;
         let queens = k[Kind::Queen as usize];
@@ -364,6 +375,44 @@ impl Position {
             self.key ^= KEYS.en_passant[file(mv.to) as usize];
         }
         undo
+    }
+
+    /// Gives the turn away without moving. Not a chess move: a search uses it to
+    /// ask what the other side threatens. The fifty-move count restarts, so no
+    /// repetition can be found across it.
+    ///
+    /// Must not be called in check, because the king could then be captured.
+    pub fn pass(&mut self) -> Pass {
+        debug_assert!(!self.in_check());
+        let undo = Pass {
+            en_passant: self.en_passant,
+            en_passant_live: self.en_passant_live,
+            halfmove: self.halfmove,
+            fullmove: self.fullmove,
+            key: self.key,
+        };
+        self.key ^= KEYS.black_to_move;
+        if self.en_passant_live {
+            self.key ^= KEYS.en_passant[file(mv_target(self.en_passant)) as usize];
+        }
+        self.en_passant = None;
+        self.en_passant_live = false;
+        self.halfmove = 0;
+        if self.side == Side::Black {
+            self.fullmove = self.fullmove.saturating_add(1);
+        }
+        self.side = opponent(self.side);
+        undo
+    }
+
+    /// Reverts the latest [`Position::pass`].
+    pub fn unpass(&mut self, undo: Pass) {
+        self.side = opponent(self.side);
+        self.en_passant = undo.en_passant;
+        self.en_passant_live = undo.en_passant_live;
+        self.halfmove = undo.halfmove;
+        self.fullmove = undo.fullmove;
+        self.key = undo.key;
     }
 
     /// Reverts the latest [`Position::make`] or [`Position::play`].
