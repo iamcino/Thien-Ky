@@ -34,8 +34,10 @@ const CLOCK_PERIOD: u64 = 64;
 const TALLY: u64 = 1_024;
 /// Longest run of captures after the main depth. Evasions are not limited.
 const MAX_CAPTURES: usize = 16;
-/// The recursion goes [`MAX_PLY`] deep, which needs more than a default stack.
-pub const STACK: usize = 16 << 20;
+/// Plenty for [`MAX_PLY`], also in a debug build, which needs well under 1 MB.
+pub const STACK: usize = 4 << 20;
+/// Rounds that must confirm a mate before the search ends early.
+const SURE: u32 = 4;
 
 /// Plies until mate, `None` when the score is not a mate score.
 pub fn mate_distance(value: i32) -> Option<u32> {
@@ -123,7 +125,8 @@ impl Default for Options {
 
 impl Options {
     /// Returns the score of plain minimax at the same depth: nothing is pruned
-    /// on suspicion and nothing is searched deeper.
+    /// on suspicion, nothing is searched deeper, and table scores are used only
+    /// for the same depth and fifty-move count.
     pub const EXACT: Self = Self {
         quiescence: false,
         ordering: true,
@@ -308,12 +311,16 @@ pub struct Searcher {
 }
 
 impl Searcher {
-    /// `table_bytes` limits the transposition table.
+    /// `table_bytes` limits the transposition table. All of it is claimed here,
+    /// which takes a moment for a large table; do it before a clock starts.
+    /// Every thread needs another 3 MB for what it learns about moves.
     pub fn new(table_bytes: usize) -> Self {
+        let mut memory = Memory::default();
+        memory.forget();
         Self {
             table: Table::new(table_bytes),
             last: None,
-            memory: Memory::default(),
+            memory,
             others: Vec::new(),
         }
     }
@@ -461,6 +468,8 @@ struct Run<'a> {
     memory: Memory,
     /// Best root move of the unfinished round.
     partial: Option<(i32, Vec<Move>)>,
+    /// Best root move of the last finished round. The table may have lost it.
+    lead: Option<Move>,
 }
 
 impl<'a> Run<'a> {
@@ -527,6 +536,7 @@ impl<'a> Run<'a> {
             plies,
             memory,
             partial: None,
+            lead: None,
         };
         for &mv in line.moves() {
             run.make(mv);
@@ -561,23 +571,19 @@ impl<'a> Run<'a> {
             self.partial = None;
             let value = self.look(depth as i32, done.as_ref().map(|r| r.value));
             if self.stopped {
-                // The unfinished round tried the best move of the last one first, so
-                // the move it holds now is at least as good.
-                if let Some((value, pv)) = self.partial.take() {
-                    let finished = done.as_ref().map_or(0, |report| report.depth);
-                    done = Some(self.report(value, pv, finished));
-                }
+                done = self.with_unfinished(done);
                 break;
             }
             let report = self.report(value.score, self.plies[0].pv.clone(), depth);
             on_depth(&report);
+            self.lead = report.pv.first().copied();
             let same = done.as_ref().is_some_and(|r| r.pv[0] == report.pv[0]);
             settled = if same { settled + 1 } else { 0 };
             done = Some(report);
-            // A mate within the depth searched is the shortest there is.
+            // Selective search may miss a shorter mate, but rarely for long.
             if let Some(plies) = mate_distance(value.score) {
                 let enough = value.score > 0 && self.limits.mate.is_some_and(|most| plies <= most);
-                if plies <= depth || enough {
+                if plies + SURE <= depth || enough {
                     break;
                 }
             }
@@ -598,6 +604,30 @@ impl<'a> Run<'a> {
             report.elapsed = self.started.elapsed();
         }
         done
+    }
+
+    /// The last finished result, improved by what the round that was cut short had
+    /// found. That round began with the best move of the last one, so another
+    /// move on top has beaten it.
+    fn with_unfinished(&mut self, done: Option<Report>) -> Option<Report> {
+        let Some((value, pv)) = self.partial.take() else {
+            return done;
+        };
+        // Moves not yet tried may still escape, so being mated is no result.
+        let doomed = value <= -MATE_BOUND;
+        match done {
+            Some(done) if pv.first() == done.pv.first() => Some(if value > done.value {
+                self.report(value, pv, done.depth)
+            } else {
+                done
+            }),
+            Some(done) => {
+                let value = if doomed { done.value } else { value };
+                Some(self.report(value, pv, done.depth))
+            }
+            None if doomed => None,
+            None => Some(self.report(value, pv, 0)),
+        }
     }
 
     /// One round at the root. The window is widened until the score lies inside.
@@ -743,10 +773,11 @@ impl<'a> Run<'a> {
         frame.step = Step::Move(self.position.make(mv));
         frame.key = self.position.key();
         // The same side is to move an even number of plies apart, and coming back
-        // takes at least four.
+        // takes at least four. No game goes on past a hundred and fifty quiet
+        // plies, so looking back further would only waste time.
         let now = self.frames.len();
         let quiet = usize::from(self.position.halfmove_clock());
-        let oldest = now.saturating_sub(quiet);
+        let oldest = now.saturating_sub(quiet.min(150));
         frame.before = (oldest..(now + 1).saturating_sub(4))
             .rev()
             .filter(|i| (now - i).is_multiple_of(2))
@@ -846,7 +877,8 @@ impl<'a> Run<'a> {
         let frame = self.top();
         let quiet = i32::from(self.position.halfmove_clock());
         // Close to the draw the count itself changes the result.
-        let near = quiet + depth.max(0) + 16 >= i32::from(self.quiet_limit);
+        let near = quiet + depth.max(0) + 16 >= i32::from(self.quiet_limit)
+            || self.options.same_depth_only;
         let quiet = if near { mix(quiet as u64 + 1) } else { 0 };
         frame.key ^ frame.repeated ^ quiet
     }
@@ -986,7 +1018,8 @@ impl<'a> Run<'a> {
             }
         }
 
-        let hint = known.and_then(|known| known.mv());
+        let hint = if ply == 0 { self.lead } else { None };
+        let hint = hint.or_else(|| known?.mv());
         if tune.no_hint > 0 && depth >= tune.no_hint && ply > 0 && whole && hint.is_none() {
             depth -= 1;
         }
@@ -1684,6 +1717,7 @@ fn closer(known: &Entry, score: i32, ply: usize) -> i32 {
 
 /// Moves `value` towards `bonus`, never beyond [`MOST`].
 fn pull(value: &mut i16, bonus: i32) {
+    let bonus = bonus.clamp(-MOST, MOST);
     let old = i32::from(*value);
     *value = (old + bonus - old * bonus.abs() / MOST) as i16;
 }
@@ -1714,7 +1748,8 @@ mod tests {
     use crate::evaluate_position;
 
     fn run_on(line: &Line, test: impl FnOnce(&mut Run)) {
-        let table = Table::new(1 << 16);
+        let mut table = Table::new(1 << 16);
+        table.start_search(false);
         let mut memory = Memory::default();
         memory.forget();
         let roots = line.position().legal_moves().to_vec();
@@ -1794,6 +1829,230 @@ mod tests {
         // Mate three plies below a node at ply 10, found again at ply 4.
         assert_eq!(from_table(to_table(MATE - 13, 10), 4), MATE - 7);
         assert_eq!(from_table(to_table(13 - MATE, 10), 4), 7 - MATE);
+    }
+
+    /// Runs `test` where `fen` leads by the moves of `game`, played before the
+    /// search, and then by those of `inside`, played within it.
+    fn after(fen: &str, game: &str, inside: &str, test: impl FnOnce(&mut Run)) {
+        let mut line = Line::new(Position::from_fen(fen).unwrap());
+        for mv in game.split_whitespace() {
+            line.play(mv.parse().unwrap()).unwrap();
+        }
+        run_on(&line, |run| {
+            for mv in inside.split_whitespace() {
+                run.make(mv.parse().unwrap());
+            }
+            test(run);
+        });
+    }
+
+    const ROOKS: &str = "6k1/8/8/8/8/8/8/R5K1 w - - 0 1";
+
+    #[test]
+    fn what_counts_as_a_repetition() {
+        let drawn = |game: &str, inside: &str| {
+            let mut found = false;
+            after(ROOKS, game, inside, |run| {
+                found = run.by_history().is_some()
+            });
+            found
+        };
+        let back = "a1a2 g8h8 a2a1 h8g8";
+        // Once back to a position of this very line is enough.
+        assert!(drawn("", back));
+        assert!(drawn("a1b1 g8h8 b1a1 h8g8", back), "the root counts too");
+        // A position from before the root needs a third time.
+        assert!(!drawn("a1a2 g8h8", "a2a1 h8g8"));
+        assert!(drawn("a1a2 g8h8 a2a1 h8g8 a1a2 g8h8", "a2a1 h8g8"));
+        // Another side to move, or another right to castle, is another position.
+        assert!(!drawn("", "a1a2 g8h8 a2a1"));
+        let mut found = true;
+        let castle = "4k3/8/8/8/8/8/8/R3K3 w Q - 0 1";
+        after(castle, "", "a1a2 e8d8 a2a1 d8e8", |run| {
+            found = run.by_history().is_some();
+        });
+        assert!(!found);
+    }
+
+    #[test]
+    fn a_hundred_quiet_plies_are_a_draw_and_ninety_nine_are_not() {
+        for (count, drawn) in [
+            (97, false),
+            (98, false),
+            (99, true),
+            (120, false),
+            (149, true),
+        ] {
+            let fen = format!("6k1/8/8/8/8/8/8/R5K1 w - - {count} 90");
+            after(&fen, "", "a1a2", |run| {
+                assert_eq!(run.by_history().is_some(), drawn, "{count}");
+            });
+        }
+    }
+
+    #[test]
+    fn the_table_tells_histories_apart() {
+        let key = |fen: &str, game: &str, inside: &str, depth| {
+            let mut key = 0;
+            after(fen, game, inside, |run| key = run.table_key(depth));
+            key
+        };
+        let back = "a1a2 g8h8 a2a1 h8g8";
+        assert_ne!(key(ROOKS, "", "", 1), key(ROOKS, "", back, 1));
+        assert_eq!(
+            key(ROOKS, "", "a1b1 g8h8", 1),
+            key(ROOKS, "", "a1a2 g8h8 a2b2 h8g8 b2b1 g8h8", 1)
+        );
+        // Near the fifty-move draw the count matters, far from it it does not.
+        let at = |count| {
+            let fen = format!("6k1/8/8/8/8/8/8/R5K1 w - - {count} 90");
+            key(&fen, "", "", 10)
+        };
+        assert_eq!(at(10), at(11));
+        assert_ne!(at(80), at(81));
+    }
+
+    #[test]
+    fn what_may_be_kept_in_the_table() {
+        let kept = |best, historic| bound(best, 0, 100, historic);
+        assert_eq!(kept(150, false), Bound::Lower);
+        assert_eq!(kept(50, false), Bound::Exact);
+        assert_eq!(kept(-10, false), Bound::Upper);
+        assert_eq!(kept(0, false), Bound::Upper);
+        assert_eq!(kept(50, true), Bound::Exact);
+        // Draws and mates that depend on this history hold for no other.
+        assert_eq!(kept(0, true), Bound::Order);
+        assert_eq!(kept(MATE - 5, true), Bound::Order);
+        assert_eq!(kept(5 - MATE, true), Bound::Order);
+    }
+
+    #[test]
+    fn what_a_table_score_settles() {
+        let entry = |bound, score| {
+            let mut table = Table::new(1 << 10);
+            table.start_search(false);
+            table.put(1, 5, bound, score, None);
+            table.get(1).unwrap()
+        };
+        let settles = |bound, score| usable(&entry(bound, score), 10, 20, 0);
+        assert_eq!(settles(Bound::Exact, 15), Some(15));
+        assert_eq!(settles(Bound::Order, 15), None);
+        assert_eq!(settles(Bound::Lower, 20), Some(20));
+        assert_eq!(settles(Bound::Lower, 19), None);
+        assert_eq!(settles(Bound::Upper, 10), Some(10));
+        assert_eq!(settles(Bound::Upper, 11), None);
+        let nearer = |bound, score| closer(&entry(bound, score), 50, 0);
+        assert_eq!(nearer(Bound::Exact, 40), 40);
+        assert_eq!(nearer(Bound::Lower, 60), 60);
+        assert_eq!(nearer(Bound::Lower, 40), 50);
+        assert_eq!(nearer(Bound::Upper, 40), 40);
+        assert_eq!(nearer(Bound::Upper, 60), 50);
+        assert_eq!(nearer(Bound::Order, 40), 50);
+        assert_eq!(
+            nearer(Bound::Exact, 29_990),
+            50,
+            "a mate is no static score"
+        );
+    }
+
+    /// Black is not in check and cannot move: the knight is pinned.
+    const STALEMATE: &str = "R5nk/8/5P2/8/4B3/8/8/K7 b - - 0 1";
+
+    #[test]
+    fn stalemate_is_a_draw_at_every_kind_of_node() {
+        after(STALEMATE, "", "", |run| {
+            assert!(!run.check() && !run.position.has_legal_move());
+            assert_eq!(run.captures(-INFINITY, INFINITY, 1, 0, false).score, 0);
+            // Far above the window, where nodes are cut without looking further.
+            for depth in [1, 3, 8] {
+                let value = run.inside(depth, -6_001, -6_000, 1, false, true);
+                assert_eq!(value.score, 0, "depth {depth}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_win_seen_after_passing_is_only_a_bound() {
+        // White mates next move even after giving one away.
+        after("7k/8/5K2/8/8/8/8/R5Q1 w - - 0 1", "", "f6f7 h8h7", |run| {
+            run.options.futility = false;
+            let value = run.inside(4, 99, 100, 2, false, true);
+            assert_eq!(value.score, 100);
+        });
+    }
+
+    /// Mates stored on the way count from their own node.
+    #[test]
+    fn stored_mates_are_right_for_their_node() {
+        let mut checked = 0;
+        for (fen, plies) in [
+            ("7k/8/8/8/8/8/R7/1R4K1 w - - 0 1", 3),
+            ("7k/R7/8/8/8/8/8/1R4K1 b - - 0 1", 2),
+            ("5rk1/5ppp/8/8/8/8/3R1PPP/3R2K1 w - - 0 1", 0),
+        ] {
+            let line = Line::new(Position::from_fen(fen).unwrap());
+            run_on(&line, |run| {
+                run.limits.depth = 8;
+                let report = run.deepen(&mut |_| {}).unwrap();
+                if plies > 0 {
+                    assert_eq!(mate_distance(report.value), Some(plies));
+                }
+                for (gone, &mv) in report.pv.iter().enumerate() {
+                    for depth in 0..12 {
+                        let Some(entry) = run.table.get(run.table_key(depth)) else {
+                            continue;
+                        };
+                        let known = matches!(entry.bound, Bound::Exact);
+                        if let Some(left) = mate_distance(entry.score.into()).filter(|_| known) {
+                            assert_eq!(left, plies - gone as u32, "{fen} after {gone}");
+                            checked += 1;
+                        }
+                    }
+                    run.make(mv);
+                }
+            });
+        }
+        assert!(checked > 0);
+        // A leaf reached at ply 7: Black must take, then White mates by capture.
+        let leaf = "5r1k/6pp/8/8/8/8/8/K4R1Q w - - 0 1";
+        after(leaf, "", "", |run| {
+            let value = run.captures(-INFINITY, INFINITY, 7, 0, false);
+            if let Some(entry) = run.table.get(run.table_key(0)) {
+                assert_eq!(from_table(entry.score, 7), value.score);
+            }
+        });
+    }
+
+    #[test]
+    fn mated_at_a_leaf_counts_the_plies() {
+        after("R5k1/5ppp/8/8/8/8/8/6K1 b - - 0 1", "", "", |run| {
+            assert!(run.check());
+            let value = run.captures(-INFINITY, INFINITY, 7, 0, true);
+            assert_eq!(value.score, 7 - MATE);
+        });
+    }
+
+    #[test]
+    fn a_search_of_some_root_moves_leaves_no_score_for_the_root() {
+        let line = Line::new(Position::start());
+        let only = ["a2a3".parse().unwrap()];
+        let mut searcher = Searcher::new(1 << 16);
+        let limits = Limits {
+            depth: 4,
+            ..Limits::default()
+        };
+        let stop = StopToken::default();
+        searcher.search(
+            &line,
+            Some(&only),
+            limits,
+            Options::default(),
+            &stop,
+            |_| {},
+        );
+        assert!(searcher.table.get(line.position().key()).is_none());
+        searcher.search(&line, None, limits, Options::default(), &stop, |_| {});
+        assert!(searcher.table.get(line.position().key()).is_some());
     }
 
     #[test]

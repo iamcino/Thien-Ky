@@ -77,7 +77,23 @@ mod tests {
         }
     }
 
-    /// A game where every move takes as long as allowed must not lose on time.
+    #[test]
+    fn spends_more_when_new_time_is_near() {
+        let share = |moves_to_go| {
+            Clock {
+                left: ms(60_000),
+                increment: ms(0),
+                moves_to_go,
+            }
+            .share(ms(20))
+        };
+        assert!(share(Some(1)).most > share(Some(5)).most);
+        assert!(share(Some(5)).aim > share(None).aim);
+        assert!(share(Some(40)).aim < share(None).aim);
+        assert!(share(Some(1)).most > ms(40_000));
+    }
+
+    /// A game where every move takes all the time allowed must not lose on time.
     #[test]
     fn a_long_game_never_runs_dry() {
         for (left, increment) in [(1_000, 0), (10_000, 100), (60_000, 0), (300, 10)] {
@@ -90,7 +106,7 @@ mod tests {
                 }
                 .share(ms(0));
                 assert!(share.most < left || left <= ms(1), "move {turn}: {left:?}");
-                left = left.saturating_sub(share.aim) + ms(increment);
+                left = left.saturating_sub(share.most) + ms(increment);
             }
         }
     }

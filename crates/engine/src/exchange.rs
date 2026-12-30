@@ -153,6 +153,8 @@ mod tests {
         // En passant, taken back by a pawn, and not.
         check("1k6/2p5/8/3pP3/8/8/8/1K6 w - d6 0 1", "e5d6", 0);
         check("1k6/8/8/3pP3/8/8/8/1K6 w - d6 0 1", "e5d6", 100);
+        // The rook behind the pawn taken in passing looks through its square.
+        check("1k6/8/8/3pP3/8/8/3r4/6K1 w - d6 0 1", "e5d6", 0);
         // Promotion, guarded and unguarded.
         check("8/4P3/1k6/8/8/8/8/1K6 w - - 0 1", "e7e8q", 850);
         check("3r4/4P3/1k6/8/8/8/8/1K6 w - - 0 1", "e7e8q", -100);

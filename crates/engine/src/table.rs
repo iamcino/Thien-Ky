@@ -252,6 +252,24 @@ mod tests {
         assert_eq!(unpack_move(0), None);
     }
 
+    /// The search number comes round after 65,535 searches.
+    #[test]
+    fn an_old_row_never_comes_back_to_life() {
+        let mut table = Table::new(size_of::<[Slot; 2]>());
+        table.start_search(false);
+        table.put(1, 9, Bound::Exact, 50, None);
+        for _ in 0..70_000 {
+            table.start_search(false);
+            assert!(table.get(1).is_none());
+        }
+        table.put(1, 9, Bound::Exact, 50, None);
+        for _ in 0..70_000 {
+            table.start_search(true);
+        }
+        table.put(2, 1, Bound::Exact, 7, None);
+        assert_eq!(table.get(2).unwrap().score, 7);
+    }
+
     #[test]
     fn keeps_the_deepest_and_forgets_the_previous_game() {
         let mut table = Table::new(size_of::<[Slot; 2]>());

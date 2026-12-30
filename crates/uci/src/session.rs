@@ -2,11 +2,16 @@
 use std::{
     io::{self, Write},
     panic::{catch_unwind, AssertUnwindSafe},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tk_engine::{score, Finish, Line, Options, Report, Searcher, STACK};
+use tk_protocol::Move;
 use tk_rules::Position;
 use tk_search_api::{Score, StopToken};
 
@@ -26,6 +31,10 @@ fn say(text: &str) {
 
 struct Job {
     stop: StopToken,
+    /// Set to end the search without an answer.
+    silent: Arc<AtomicBool>,
+    /// The words of `go`, if this is a search on the other side's time.
+    ponder: Option<String>,
     thread: JoinHandle<Searcher>,
 }
 
@@ -46,6 +55,7 @@ impl Session {
     pub fn new() -> Self {
         Self {
             line: Some(Line::new(Position::start())),
+            // Made on the first word that needs it, after `Hash` had its chance.
             searcher: None,
             job: None,
             options: Options::default(),
@@ -63,12 +73,15 @@ impl Session {
             let rest = || words.clone().collect::<Vec<_>>();
             match word {
                 "uci" => self.introduce(),
-                "isready" => say("readyok"),
+                "isready" => {
+                    if self.job.is_none() {
+                        self.searcher();
+                    }
+                    say("readyok");
+                }
                 "ucinewgame" => {
                     self.finish_job();
-                    if let Some(searcher) = &mut self.searcher {
-                        searcher.new_game();
-                    }
+                    self.searcher().new_game();
                 }
                 "setoption" => self.set_option(&rest()),
                 "position" => {
@@ -79,12 +92,12 @@ impl Session {
                     }
                 }
                 "go" => self.go(&rest()),
-                // The clock ran while we were pondering, so answer at once.
-                "stop" | "ponderhit" => {
+                "stop" => {
                     if let Some(job) = &self.job {
                         job.stop.cancel();
                     }
                 }
+                "ponderhit" => self.ponderhit(),
                 "quit" => return false,
                 "debug" | "register" => {}
                 _ => continue,
@@ -103,6 +116,30 @@ impl Session {
 
     pub fn end(&mut self) {
         self.finish_job();
+    }
+
+    /// Takes a while when the table is large.
+    fn searcher(&mut self) -> &mut Searcher {
+        self.searcher
+            .get_or_insert_with(|| Searcher::new(self.hash << 20))
+    }
+
+    /// The move we thought about was played: go on, now on our own clock. The
+    /// table still holds what was found so far.
+    fn ponderhit(&mut self) {
+        let Some(job) = &mut self.job else {
+            return;
+        };
+        let Some(words) = job.ponder.take() else {
+            return;
+        };
+        let words: Vec<&str> = words.split(' ').filter(|&word| word != "ponder").collect();
+        if words.iter().any(|word| command::LIMITS.contains(word)) {
+            job.silent.store(true, Ordering::Relaxed);
+            self.go(&words);
+        } else {
+            job.stop.cancel();
+        }
     }
 
     fn introduce(&self) {
@@ -180,52 +217,79 @@ impl Session {
         for pair in pairs.filter(|pair| *pair != "<empty>") {
             let (name, number) = pair.split_once('=')?;
             let number: i32 = number.parse().ok()?;
-            *options.tune.named(name)? = number.clamp(-100_000, 100_000);
+            // Beyond this the arithmetic of the search could overflow.
+            *options.tune.named(name)? = number.clamp(0, 30_000);
         }
         self.options = options;
         Some(())
     }
 
     fn go(&mut self, words: &[&str]) {
+        let received = Instant::now();
         self.finish_job();
         let Some(line) = self.line.clone() else {
             say("info string no position to search\nbestmove 0000");
             return;
         };
         let side = line.position().side_to_move();
-        let go = command::go(words, side, self.overhead, self.threads);
-        let mut searcher = self
-            .searcher
-            .take()
-            .unwrap_or_else(|| Searcher::new(self.hash << 20));
+        let mut go = command::go(words, side, self.overhead, self.threads);
+        self.searcher();
+        let Some(mut searcher) = self.searcher.take() else {
+            return;
+        };
         let stop = StopToken::default();
-        let token = stop.clone();
+        let silent = Arc::new(AtomicBool::new(false));
+        let ponder = words.contains(&"ponder").then(|| words.join(" "));
+        let first = line.position().legal_moves().first().copied();
         let (options, hash) = (self.options, self.hash);
+        let (token, mute) = (stop.clone(), silent.clone());
         let thread = thread::Builder::new()
             .name("tk-uci-search".into())
             .stack_size(STACK)
             .spawn(move || {
+                // Whatever came before the search also ran on the clock.
+                for limit in [&mut go.limits.time, &mut go.limits.aim]
+                    .into_iter()
+                    .flatten()
+                {
+                    *limit = limit.saturating_sub(received.elapsed());
+                }
                 let search = AssertUnwindSafe(|| run(&mut searcher, &line, &go, options, &token));
-                let best = match catch_unwind(search) {
-                    Ok(best) => best,
-                    Err(_) => {
-                        // Never leave the other side waiting.
-                        say("info string search failed");
-                        searcher = Searcher::new(hash << 20);
-                        let moves = line.position().legal_moves();
-                        moves.first().map(ToString::to_string)
-                    }
-                };
+                let best = catch_unwind(search).unwrap_or_else(|_| {
+                    // Never leave the other side waiting.
+                    say("info string search failed");
+                    searcher = Searcher::new(hash << 20);
+                    first
+                });
                 while go.wait && !token.cancelled() {
                     thread::sleep(Duration::from_millis(1));
                 }
-                say(&format!("bestmove {}", best.as_deref().unwrap_or("0000")));
+                if !mute.load(Ordering::Relaxed) {
+                    answer(best);
+                }
                 searcher
             });
         match thread {
-            Ok(thread) => self.job = Some(Job { stop, thread }),
-            Err(_) => say("info string cannot start a thread\nbestmove 0000"),
+            Ok(thread) => {
+                self.job = Some(Job {
+                    stop,
+                    silent,
+                    ponder,
+                    thread,
+                });
+            }
+            Err(_) => {
+                say("info string cannot start a thread, playing the first legal move");
+                answer(first);
+            }
         }
+    }
+}
+
+fn answer(best: Option<Move>) {
+    match best {
+        Some(mv) => say(&format!("bestmove {mv}")),
+        None => say("bestmove 0000"),
     }
 }
 
@@ -236,7 +300,7 @@ fn run(
     go: &Go,
     options: Options,
     stop: &StopToken,
-) -> Option<String> {
+) -> Option<Move> {
     let position = line.position();
     let only: Vec<_> = go
         .only
@@ -260,7 +324,7 @@ fn run(
             if shown.as_ref() != Some(&(report.value, report.pv.clone())) {
                 say(&info(&report));
             }
-            Some(mv.to_string())
+            Some(mv)
         }
         Finish::NoMove => {
             say(if position.in_check() {

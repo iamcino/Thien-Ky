@@ -56,3 +56,27 @@ impl From<&Game> for Line {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_whether_a_game_goes_on() {
+        let read = |moves: &str| {
+            let mut line = Line::new(Position::start());
+            for mv in moves.split_whitespace() {
+                line.play(mv.parse().unwrap()).unwrap();
+            }
+            line
+        };
+        let long = read("e2e4 e7e5 g1f3 b8c6 f1b5 a7a6");
+        assert!(long.continues(&long));
+        assert!(long.continues(&read("e2e4 e7e5")));
+        assert!(!long.continues(&read("e2e4")), "too long ago");
+        assert!(!read("e2e4 e7e5").continues(&long), "a move taken back");
+        assert!(!long.continues(&read("d2d4 e7e5")));
+        // The same board by another road has another history.
+        assert!(!read("g1f3 b8c6 e2e4 e7e5").continues(&read("e2e4 e7e5 g1f3 b8c6")));
+    }
+}

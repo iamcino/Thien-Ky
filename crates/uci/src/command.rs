@@ -57,6 +57,9 @@ pub struct Go {
     pub mate: Option<u32>,
 }
 
+/// Words that let a search end by itself.
+pub const LIMITS: [&str; 6] = ["wtime", "btime", "depth", "nodes", "mate", "movetime"];
+
 const KEYWORDS: [&str; 12] = [
     "searchmoves",
     "ponder",

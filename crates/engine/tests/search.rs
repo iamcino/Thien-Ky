@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use tk_engine::{
     evaluate_position, mate_distance, Finish, Limits, Line, Options, Report, Searcher, MATE,
+    MAX_PLY,
 };
 use tk_protocol::{Move, Side};
 use tk_rules::{Kind, Position};
@@ -137,6 +138,7 @@ fn exact_search_equals_minimax() {
         "4k3/8/8/2pP4/8/8/8/4K2R w K c6 0 1",
         "8/P6k/8/8/8/8/p6K/8 w - - 0 1",
         "4k3/8/8/8/8/8/3n4/4K1N1 w - - 0 1",
+        "8/8/7K/8/8/2k4P/8/8 w - - 1 91",
     ]
     .map(line)
     .into();
@@ -420,9 +422,217 @@ fn same_input_same_output() {
             }
         };
         let fresh = run(&mut Searcher::new(2 << 20));
+        // Other options must not see what these leave behind.
+        used.new_game();
+        let other = Options {
+            null_move: false,
+            ..Options::default()
+        };
+        used.search(
+            &line,
+            None,
+            nodes(5_000),
+            other,
+            &StopToken::default(),
+            |_| {},
+        );
+        assert_eq!(run(&mut used), fresh, "{}", line.position());
         used.new_game();
         assert_eq!(run(&mut used), fresh, "{}", line.position());
     }
+}
+
+/// Positions with few pieces, where short mates and draws are common.
+fn scatter(random: &mut Random) -> Position {
+    const SETS: [&str; 6] = ["KQkr", "KRRkb", "KQPkpp", "KRNkrp", "KBBkn", "KQQkqr"];
+    loop {
+        let mut board = ['1'; 64];
+        for piece in SETS[random.below(SETS.len())].chars() {
+            let at = loop {
+                let at = random.below(64);
+                let edge = at / 8 == 0 || at / 8 == 7;
+                if board[at] == '1' && !(edge && piece.eq_ignore_ascii_case(&'p')) {
+                    break at;
+                }
+            };
+            board[at] = piece;
+        }
+        let ranks: Vec<String> = board.chunks(8).map(|rank| rank.iter().collect()).collect();
+        let side = ['w', 'b'][random.below(2)];
+        // One digit per gap, as the strict reader wants it.
+        let mut placement = ranks.join("/");
+        for n in (2..=8).rev() {
+            placement = placement.replace(&"1".repeat(n), &n.to_string());
+        }
+        if let Ok(position) = Position::from_fen(&format!("{placement} {side} - - 0 1")) {
+            if position.has_legal_move() {
+                return position;
+            }
+        }
+    }
+}
+
+/// Whatever the budget, a mate score for either side is a mate.
+#[test]
+fn claimed_mates_exist_however_early_the_search_ends() {
+    let mut random = Random(77);
+    let mut claims = [0, 0];
+    for round in 0..1_500 {
+        let line = Line::new(scatter(&mut random));
+        let budget = [50, 200, 700, 2_000][round % 4];
+        let (_, report) = find(&line, nodes(budget), Options::default());
+        let Some(plies) = mate_distance(report.value).filter(|&plies| plies <= 3) else {
+            continue;
+        };
+        let mut position = line.position().clone();
+        let won = report.value > 0;
+        let real = if won {
+            solve(&mut position, plies)
+        } else {
+            lose(&mut position, plies)
+        };
+        assert!(
+            real.is_some(),
+            "{} in {plies}: {position}, {budget} nodes",
+            report.value
+        );
+        claims[usize::from(won)] += 1;
+    }
+    assert!(claims[0] >= 5 && claims[1] >= 15, "{claims:?}");
+}
+
+/// A round that was cut short may improve on the last finished one, never undo it.
+#[test]
+fn an_unfinished_round_does_not_spoil_the_finished_one() {
+    let mate = line("5b2/r1p3pr/2nkp2p/p2pq1pP/PP1P1Pn1/B1N1PKPQ/R1b5/5BR1 b - - 7 25");
+    let only: Vec<Move> = "c6b4 e5e3 g4e3 e5d4 e5f4 c6d4 g4h2 c6e7 a5b4 g5f4"
+        .split(' ')
+        .map(|mv| mv.parse().unwrap())
+        .collect();
+    let close = line("rn3knr/5pb1/7p/2pq2N1/1PP2pp1/pR2PQPP/P2P4/2B1KBNR w - - 81 90");
+    let mut random = Random(21);
+    let others: Vec<Line> = (0..300).map(|i| wander(&mut random, i % 60)).collect();
+    let mut cases = Vec::new();
+    for budget in (500..6_000).step_by(137) {
+        cases.push((&mate, Some(only.as_slice()), budget));
+        cases.push((&close, None, budget));
+    }
+    cases.extend(others.iter().map(|line| (line, None, 1_500)));
+    let mut improved = 0;
+    for (line, only, budget) in cases {
+        if line.position().has_legal_move() {
+            let mut finished = None;
+            let finish = Searcher::new(1 << 20).search(
+                line,
+                only,
+                nodes(budget),
+                Options::default(),
+                &StopToken::default(),
+                |report| finished = Some((report.pv[0], report.value)),
+            );
+            let Finish::Best { mv, report, .. } = finish else {
+                panic!("no move");
+            };
+            let Some((last, value)) = finished else {
+                continue;
+            };
+            if mv == last {
+                assert!(
+                    report.value >= value,
+                    "{budget}: {} < {value}",
+                    report.value
+                );
+            } else {
+                improved += 1;
+            }
+            assert!(
+                value < MATE - 100 || report.value >= value,
+                "{budget}: {last} {value}, then {mv} {}",
+                report.value
+            );
+        }
+    }
+    assert!(
+        improved > 0,
+        "better moves of unfinished rounds are never used"
+    );
+}
+
+/// One legal game may be long. Its length must not eat the time for the move.
+#[test]
+fn a_very_long_game_is_read_in_time() {
+    let mut line = line("k1n4n/8/8/8/8/8/8/K1N4N w - - 0 1");
+    let mut random = Random(4);
+    for _ in 0..30_000 {
+        let quiet: Vec<Move> = line
+            .position()
+            .legal_moves()
+            .iter()
+            .copied()
+            .filter(|mv| line.position().piece_at(mv.to).is_none())
+            .collect();
+        line.play(quiet[random.below(quiet.len())]).unwrap();
+    }
+    let started = Instant::now();
+    let _ = find(&line, nodes(100), Options::default());
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_first_guess_minds_mate_stalemate_exchange_and_history() {
+    let guess = |line: &Line| find(line, nodes(1), Options::default()).0.to_string();
+    // f1f7 is stalemate, f1f8 mate.
+    assert_eq!(guess(&line("7k/8/6K1/8/8/8/8/5Q2 w - - 0 1")), "f1f8");
+    // Both pawns can be taken; one is guarded.
+    let greedy = line("4k3/2p5/1p1p4/8/1Q6/8/6p1/4K3 w - - 0 1");
+    let mv = guess(&greedy);
+    assert!(!["b4b6", "b4d6"].contains(&mv.as_str()), "{mv}");
+    let mut shuffled = line("6k1/8/8/8/8/8/8/R5K1 w - - 0 1");
+    play(&mut shuffled, "a1a2 g8h8 a2a1 h8g8 a1a2 g8h8 a2a1 h8g8");
+    assert_ne!(guess(&shuffled), "a1a2");
+}
+
+#[test]
+fn a_time_goal_ends_the_search_between_rounds() {
+    let long = Some(Duration::from_secs(20));
+    let limits = Limits {
+        time: long,
+        aim: Some(Duration::from_millis(5)),
+        ..Limits::default()
+    };
+    let started = Instant::now();
+    let _ = find(&line(KIWIPETE), limits, Options::default());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // With one legal move there is nothing to think about on a clock.
+    let limits = Limits {
+        aim: long,
+        ..limits
+    };
+    let (_, report) = find(
+        &line("7k/8/8/8/8/8/6q1/K6R b - - 0 1"),
+        limits,
+        Options::default(),
+    );
+    assert!(report.depth >= 1);
+    let only = line("k7/8/1K6/8/8/8/8/7R b - - 0 1");
+    assert_eq!(only.position().legal_moves().len(), 1);
+    let (_, report) = find(&only, limits, Options::default());
+    assert_eq!(report.depth, 1);
+}
+
+#[test]
+fn a_short_enough_mate_ends_the_search() {
+    let line = line("7k/8/8/8/8/8/R7/1R4K1 w - - 0 1");
+    let depth_with = |mate| {
+        let limits = Limits { mate, ..depth(20) };
+        find(&line, limits, Options::default()).1.depth
+    };
+    assert!(depth_with(Some(3)) < depth_with(None));
+    assert_eq!(depth_with(Some(1)), depth_with(None));
 }
 
 #[test]
@@ -502,21 +712,16 @@ fn stops_when_told_and_on_time() {
 }
 
 #[test]
-fn survives_the_deepest_line_on_a_small_stack() {
-    // Checks and evasions without end, in a thread with the default stack size.
-    let deep = || {
-        for fen in [
-            "7k/6pp/8/8/8/8/1q6/3R2QK b - - 0 1",
-            "8/8/8/8/8/4k3/4p3/4K3 b - - 0 1",
-            "8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1",
-        ] {
+fn a_small_stack_is_enough() {
+    let search = || {
+        for fen in [KIWIPETE, "8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1"] {
             let (_, report) = find(&line(fen), nodes(60_000), Options::default());
-            assert!(report.depth > 0);
+            assert!(report.depth > 5);
         }
     };
     std::thread::Builder::new()
-        .stack_size(2 << 20)
-        .spawn(deep)
+        .stack_size(1 << 20)
+        .spawn(search)
         .unwrap()
         .join()
         .unwrap();

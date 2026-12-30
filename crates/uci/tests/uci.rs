@@ -268,6 +268,60 @@ fn a_new_command_ends_the_search_before_it() {
     assert_eq!(engine.best(), "d1d8");
 }
 
+/// The table is made before `readyok`, not on the clock of the first move.
+#[test]
+fn a_large_table_costs_no_thinking_time() {
+    let mut engine = Engine::start();
+    engine.say("setoption name Hash value 1024");
+    engine.say("isready");
+    engine.until("readyok");
+    for _ in 0..2 {
+        let started = Instant::now();
+        engine.say("go movetime 40");
+        engine.best();
+        assert!(
+            started.elapsed() < Duration::from_millis(140),
+            "{:?}",
+            started.elapsed()
+        );
+        engine.say("setoption name Clear Hash");
+        engine.say("isready");
+        engine.until("readyok");
+    }
+}
+
+/// After `ponderhit` the clock given with `go ponder` counts, from that moment.
+#[test]
+fn ponderhit_goes_on_thinking_on_the_clock() {
+    let mut engine = Engine::start();
+    engine.say("position startpos moves e2e4 e7e5");
+    engine.say("go ponder wtime 6000 btime 6000");
+    engine.say("ponderhit");
+    let started = Instant::now();
+    let lines = engine.until("bestmove ");
+    let took = started.elapsed();
+    assert!(took > Duration::from_millis(60), "{took:?}");
+    assert!(took < Duration::from_millis(3_000), "{took:?}");
+    assert_ne!(lines.last().unwrap(), "bestmove 0000");
+    engine.say("ponderhit");
+    engine.say("isready");
+    assert_eq!(engine.until("readyok"), ["readyok"], "one answer only");
+    // Without a clock there is nothing to count, so it answers at once.
+    engine.say("go ponder");
+    engine.until("info depth 3 ");
+    engine.say("ponderhit");
+    assert_ne!(engine.best(), "0000");
+}
+
+#[test]
+fn go_mate_ends_with_a_short_enough_mate() {
+    let mut engine = Engine::start();
+    engine.say("position fen 7k/8/8/8/8/8/R7/1R4K1 w - - 0 1");
+    engine.say("go mate 2");
+    let lines = engine.until("bestmove ");
+    assert!(lines[lines.len() - 2].contains(" score mate 2 "));
+}
+
 #[test]
 fn keeps_to_the_clock() {
     let mut engine = Engine::start();
@@ -284,7 +338,7 @@ fn keeps_to_the_clock() {
         let started = Instant::now();
         engine.say(go);
         assert_ne!(engine.best(), "0000");
-        // Room for slow test machines; exact figures are in the README.
+        // Room for slow test machines.
         assert!(
             started.elapsed() < Duration::from_millis(most + 400),
             "{go}"
