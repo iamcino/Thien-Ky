@@ -337,9 +337,11 @@ fn the_fifty_move_rule_yields_only_to_mate() {
     assert!(mv.to_string().starts_with("a2"), "{mv}");
     assert!(report.value > 300);
     // Past a hundred nobody claimed, so play goes on to a hundred and fifty.
-    let unclaimed = line("7k/8/5K2/8/8/8/8/R7 w - - 110 80");
-    let (_, report) = find(&unclaimed, depth(8), Options::default());
-    assert!(report.value > MATE - 10);
+    for count in [100, 110] {
+        let unclaimed = line(&format!("7k/8/5K2/8/8/8/8/R7 w - - {count} 80"));
+        let (_, report) = find(&unclaimed, depth(8), Options::default());
+        assert!(report.value > MATE - 10);
+    }
 }
 
 #[test]
@@ -443,7 +445,19 @@ fn same_input_same_output() {
 
 /// Positions with few pieces, where short mates and draws are common.
 fn scatter(random: &mut Random) -> Position {
-    const SETS: [&str; 6] = ["KQkr", "KRRkb", "KQPkpp", "KRNkrp", "KBBkn", "KQQkqr"];
+    const SETS: [&str; 10] = [
+        "KQkr",
+        "KRRkb",
+        "KQPkpp",
+        "KRNkrp",
+        "KBBkn",
+        "KQQkqr",
+        // Here a mate threatens in every other line.
+        "KQQRRBNPPkqqrrbnpp",
+        "KQRBNPPPkqrbnppp",
+        "KQQQkqqq",
+        "KRRBBNkrrbbn",
+    ];
     loop {
         let mut board = ['1'; 64];
         for piece in SETS[random.below(SETS.len())].chars() {
@@ -476,7 +490,7 @@ fn scatter(random: &mut Random) -> Position {
 fn claimed_mates_exist_however_early_the_search_ends() {
     let mut random = Random(77);
     let mut claims = [0, 0];
-    for round in 0..1_500 {
+    for round in 0..3_000 {
         let line = Line::new(scatter(&mut random));
         let budget = [50, 200, 700, 2_000][round % 4];
         let (_, report) = find(&line, nodes(budget), Options::default());
@@ -746,4 +760,88 @@ fn a_board_full_of_queens_does_not_drown_the_captures() {
     };
     assert!(report.nodes < 200_000, "{} nodes", report.nodes);
     assert_eq!(report.depth, 1);
+}
+
+/// Every claimed mate must fit in before the fifty-move draw, however long the
+/// table has been in use. Both sides dawdle, so the table sees much of the ending.
+#[test]
+fn a_mate_from_the_table_still_fits_before_the_draw() {
+    let mut claims = 0;
+    for seed in [5] {
+        let mut random = Random(seed);
+        let mut line = line("8/8/8/3k4/8/8/8/KR6 w - - 0 1");
+        let mut searcher = Searcher::new(4 << 20);
+        let mut seen = vec![line.position().repetition_key()];
+        while line.position().halfmove_clock() < 99 {
+            let budget = [3_000, 30_000, 100_000][random.below(3)];
+            let stop = StopToken::default();
+            let finish = searcher.search(
+                &line,
+                None,
+                nodes(budget),
+                Options::default(),
+                &stop,
+                |_| {},
+            );
+            let Finish::Best { report, .. } = finish else {
+                break;
+            };
+            let left = 100 - u32::from(line.position().halfmove_clock());
+            match mate_distance(report.value) {
+                Some(plies) => {
+                    assert!(plies <= left, "{plies} plies: {}", line.position());
+                    claims += 1;
+                }
+                None => assert!(report.value.abs() < 15_000, "{}", report.value),
+            }
+            // Nobody mates, loses the rook or repeats.
+            let mut moves = line.position().legal_moves().to_vec();
+            moves.retain(|&mv| {
+                let mut after = line.position().clone();
+                let _ = after.make(mv);
+                after.has_legal_move()
+                    && after.legal_captures().is_empty()
+                    && !seen.contains(&after.repetition_key())
+            });
+            if moves.is_empty() {
+                break;
+            }
+            line.play(moves[random.below(moves.len())]).unwrap();
+            seen.push(line.position().repetition_key());
+        }
+    }
+    assert!(claims > 5, "{claims}");
+}
+
+/// Once a round has found a better move, more time in the same round must not
+/// bring back the move it has replaced.
+#[test]
+fn a_better_move_survives_the_end_of_the_time() {
+    let mut replaced = 0;
+    for fen in [
+        "1r2kbr1/p4p2/3Pp2p/2p3Q1/1Pp2PPP/2PN4/PB6/RR1bK3 w - - 0 28",
+        "r1b2rk1/ppq2ppp/2p1pn2/8/2BP4/P1P1PN2/2Q2PPP/R1B2RK1 b - - 0 12",
+        KIWIPETE,
+    ] {
+        let line = line(fen);
+        let mut round: Vec<(u32, Move)> = Vec::new();
+        for budget in (4_000..20_000).step_by(300) {
+            let (mv, report) = find(&line, nodes(budget), Options::default());
+            if round
+                .last()
+                .is_some_and(|&(depth, _)| depth != report.depth)
+            {
+                round.clear();
+            }
+            if round.last() != Some(&(report.depth, mv)) {
+                assert!(
+                    round.iter().all(|&(_, old)| old != mv),
+                    "back to {mv} at {budget} nodes: {fen}"
+                );
+                replaced += usize::from(!round.is_empty());
+                round.push((report.depth, mv));
+            }
+        }
+    }
+    assert!(replaced > 0);
 }

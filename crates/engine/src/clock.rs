@@ -28,7 +28,11 @@ impl Clock {
     pub fn share(&self, overhead: Duration) -> Share {
         let least = Duration::from_millis(1);
         let left = self.left.saturating_sub(overhead);
-        let moves = self.moves_to_go.unwrap_or(EXPECTED).clamp(1, EXPECTED + 14);
+        // Some programs send 0 when there is no such control.
+        let moves = match self.moves_to_go {
+            None | Some(0) => EXPECTED,
+            Some(moves) => moves.min(EXPECTED + 14),
+        };
         // Every coming move also loses the overhead, so set it aside now.
         let spare = left.saturating_sub(overhead * (moves - 1).min(10));
         let aim = spare / moves + self.increment * 3 / 4;
@@ -91,6 +95,39 @@ mod tests {
         assert!(share(Some(5)).aim > share(None).aim);
         assert!(share(Some(40)).aim < share(None).aim);
         assert!(share(Some(1)).most > ms(40_000));
+    }
+
+    #[test]
+    fn increment_and_overhead_count() {
+        let share = |left, increment, overhead| {
+            Clock {
+                left: ms(left),
+                increment: ms(increment),
+                moves_to_go: None,
+            }
+            .share(ms(overhead))
+        };
+        assert!(share(60_000, 1_000, 0).aim >= share(60_000, 0, 0).aim + ms(500));
+        // Ten more moves will each lose the overhead too.
+        assert!(share(3_000, 0, 200).aim < share(2_800, 0, 0).aim / 2);
+        let plain = share(60_000, 0, 0);
+        assert!(plain.most >= plain.aim * 3, "room for a hard move");
+        // About forty moves at this rate leave something.
+        assert!((ms(1_000)..ms(3_000)).contains(&plain.aim));
+    }
+
+    #[test]
+    fn no_moves_to_go_is_no_control() {
+        let share = |moves_to_go| {
+            Clock {
+                left: ms(10_000),
+                increment: ms(0),
+                moves_to_go,
+            }
+            .share(ms(20))
+        };
+        assert_eq!(share(Some(0)), share(None));
+        assert!(share(Some(1)).most > share(None).most);
     }
 
     /// A game where every move takes all the time allowed must not lose on time.

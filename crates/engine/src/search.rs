@@ -649,6 +649,11 @@ impl<'a> Run<'a> {
             if self.stopped || !(low || high) {
                 return value;
             }
+            if high {
+                // This move is better than the last best one. Should the search end
+                // before it has its score, it must be the one that was tried first.
+                self.lead = self.plies[0].pv.first().copied();
+            }
             width *= 3;
             let wide = width > 1_000 || value.score.abs() >= MATE_BOUND;
             if low {
@@ -886,6 +891,17 @@ impl<'a> Run<'a> {
         frame.key ^ frame.repeated ^ quiet
     }
 
+    /// The table score when it settles this window at once. A mate that would come
+    /// after the fifty-move draw is none: scores of deeper searches lengthen it a
+    /// little each time they are used, and the key does not hold the count.
+    fn usable(&self, known: &Entry, alpha: i32, beta: i32, ply: usize) -> Option<i32> {
+        let left = self
+            .quiet_limit
+            .saturating_sub(self.position.halfmove_clock());
+        let fits = mate_distance(known.score.into()).is_none_or(|plies| plies <= left.into());
+        usable(known, alpha, beta, ply).filter(|_| fits)
+    }
+
     fn node(&mut self, depth: i32, alpha: i32, beta: i32, ply: usize, cut: bool) -> Value {
         let check = match self.enter(ply) {
             Entered::Leaf(value) => return value,
@@ -940,7 +956,7 @@ impl<'a> Run<'a> {
             let deep = i32::from(known.depth) == depth
                 || i32::from(known.depth) > depth && !options.same_depth_only;
             if ply > 0 && whole && deep && (narrow || !options.scout) {
-                if let Some(score) = usable(&known, alpha, beta, ply) {
+                if let Some(score) = self.usable(&known, alpha, beta, ply) {
                     return Value::board(score);
                 }
             }
@@ -1345,7 +1361,7 @@ impl<'a> Run<'a> {
         };
         if let Some(known) = known {
             if beta - alpha == 1 {
-                if let Some(score) = usable(&known, alpha, beta, ply) {
+                if let Some(score) = self.usable(&known, alpha, beta, ply) {
                     return Value::board(score);
                 }
             }
@@ -1976,6 +1992,79 @@ mod tests {
                 assert_eq!(value.score, 0, "depth {depth}");
             }
         });
+    }
+
+    /// The same, reached by a move, so that passing would be allowed.
+    #[test]
+    fn nobody_passes_out_of_stalemate_or_zugzwang() {
+        let before = "R5nk/8/8/5P2/4B3/8/8/K7 w - - 0 1";
+        after(before, "", "f5f6", |run| {
+            run.options.futility = false;
+            let value = run.inside(8, -6_001, -6_000, 1, false, true);
+            assert_eq!(value.score, 0);
+        });
+        // Whoever has to move loses the pawn and the game.
+        let before = "8/8/8/4pK2/4P3/3k4/8/8 b - - 0 1";
+        after(before, "", "d3d4", |run| {
+            run.options.futility = false;
+            let value = run.inside(12, -101, -100, 1, false, true);
+            assert!(value.score < -100, "{}", value.score);
+        });
+    }
+
+    /// A draw by going back rests on the way here, so no score that uses it may be
+    /// found in the table for the same position without that way.
+    #[test]
+    fn scores_in_the_table_hold_without_the_way_there() {
+        let options = Options {
+            cycles: true,
+            ..Options::EXACT
+        };
+        let mut checked = 0;
+        for (fen, depth) in [
+            ("6k1/8/8/8/8/8/8/R5K1 w - - 0 1", 5),
+            ("8/8/4k3/8/3RK3/8/6b1/8 w - - 0 1", 5),
+            // Black is lost but for checks on e1 and h4 that come back to the root.
+            ("6k1/1Q3ppp/8/1R6/8/8/R5PK/4q3 b - - 0 1", 5),
+        ] {
+            let line = Line::new(Position::from_fen(fen).unwrap());
+            run_on(&line, |run| {
+                run.options = options;
+                run.limits.depth = depth;
+                run.deepen(&mut |_| {}).unwrap();
+                for first in line.position().legal_moves().to_vec() {
+                    run.make(first);
+                    for second in run.position.legal_moves().to_vec() {
+                        run.make(second);
+                        let known = run.table.get(run.table_key(depth as i32 - 2));
+                        if let Some(known) =
+                            known.filter(|known| u32::from(known.depth) == depth - 2)
+                        {
+                            let score = from_table(known.score, 0);
+                            run_on(&Line::new(run.position.clone()), |fresh| {
+                                // The count of quiet moves goes into the score.
+                                let clock = run.position.halfmove_clock();
+                                assert_eq!(fresh.position.halfmove_clock(), clock);
+                                fresh.options = options;
+                                fresh.limits.depth = depth - 2;
+                                let real = fresh.deepen(&mut |_| {}).unwrap().value;
+                                let holds = match known.bound {
+                                    Bound::Exact => score == real,
+                                    Bound::Lower => score <= real,
+                                    Bound::Upper => score >= real,
+                                    Bound::Order => return,
+                                };
+                                assert!(holds, "{first} {second}: {score} against {real}");
+                                checked += 1;
+                            });
+                        }
+                        run.unmake();
+                    }
+                    run.unmake();
+                }
+            });
+        }
+        assert!(checked > 50, "{checked}");
     }
 
     #[test]
