@@ -174,3 +174,49 @@ fn a_flag_falls_without_anyone_asking() {
     );
     program.kill();
 }
+
+#[test]
+fn nobody_has_to_read_the_errors() {
+    let folder = Folder::new();
+    let mut program = Program::start(&folder.db());
+    drop(program.child.stderr.take());
+    program.write("hello");
+    assert_eq!(program.call(&new_match("c"))["type"], "receipt");
+    program.kill();
+}
+
+#[test]
+fn a_client_that_stops_reading_does_not_stop_the_host() {
+    let folder = Folder::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tk-host"))
+        .arg("--db")
+        .arg(folder.db())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let time = json!({"initial_ms": 1500, "increment_ms": 0});
+    let body = create(json!({"type": "local"}), plain(), time);
+    writeln!(input, "{}", message("c", body)).unwrap();
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let m = id(&serde_json::from_str(&line).unwrap());
+    // Far more answers than a pipe holds, and nobody takes them out.
+    let read = message("g", json!({"type": "get_snapshot", "match_id": m}));
+    let flood = std::thread::spawn(move || while writeln!(input, "{read}").is_ok() {});
+    std::thread::sleep(Duration::from_millis(3000));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    flood.join().unwrap();
+    // The flag fell all the same.
+    let mut program = Program::start(&folder.db());
+    let read = message("g", json!({"type": "get_snapshot", "match_id": m}));
+    let s = program.call(&read)["snapshot"].clone();
+    assert_eq!(
+        (&s["rev"], &s["outcome"]["reason"]),
+        (&json!(1), &json!("timeout"))
+    );
+    program.kill();
+}

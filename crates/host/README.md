@@ -1,6 +1,6 @@
 # tk-host: Host của Thiên Kỳ
 
-Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../contracts/v1/README.md), hỏi `tk-rules` mọi câu về luật và ghi từng revision vào SQLite trước khi trả lời. Chưa có engine: ván với máy và hint trả `unavailable`.
+Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../contracts/v1/README.md), hỏi `tk-rules` mọi câu về luật và ghi từng revision vào SQLite trước khi trả lời. Chưa có engine: ván với máy ở mọi mức, kể cả `sovereign`, và hint trả `unavailable`.
 
 | Phần | Việc |
 |---|---|
@@ -13,19 +13,19 @@ Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../cont
 ## Dùng
 Trong cùng tiến trình: `Host::open(path, None)`, rồi `handle` (kiểu Rust) hoặc `submit_wire` (JSON). `actor` do transport xác định, không bao giờ lấy từ message.
 
-Ngoài tiến trình: `tk-host --db FILE`, mỗi dòng một message JSON qua stdin/stdout. Ai mở tiến trình là chủ duy nhất. Dòng không trả lời được trên wire thì báo ở stderr. Request kiểu Rust chịu đúng các giới hạn của wire, sai thì trả `invalid_request`. Mỗi file DB chỉ một Host mở được.
+Ngoài tiến trình: `tk-host --db FILE`, mỗi dòng một message JSON qua stdin/stdout. Ai mở tiến trình là chủ duy nhất. Dòng không trả lời được trên wire thì báo ở stderr. Client không đọc stdout thì Host vẫn chạy đồng hồ, chỉ thôi nhận thêm request khi có 256 câu trả lời chưa được đọc. Request kiểu Rust chịu đúng các giới hạn của wire, sai thì trả `invalid_request`. Mỗi file DB chỉ một Host mở được; đường dẫn rỗng hoặc `:memory:` bị từ chối vì không giữ được gì.
 
 Wire v1 không có lệnh xóa ván hay chia quyền xem, nên hai việc đó là hàm Rust: `set_seats`, `delete_match`, `delete_study`. Ghế của máy thuộc Host: `set_seats` từ chối cấp, và quyền ghi nhầm trong DB cũng không có tác dụng.
 
 ## Quy ước
 - **Thời điểm nhận lệnh:** request được đóng dấu giờ và xếp hàng dưới cùng một khóa. Lệnh đến trước lúc hết giờ luôn được xét trước cờ rơi, dù Host xử lý muộn hơn. Nếu kết quả hết giờ chưa ghi được xuống đĩa, ván đứng yên: mọi lệnh, hint và lần đọc trạng thái trả `unavailable`, máy cũng không đi, cho tới khi ghi xong.
 - **Hai cách đọc đồng hồ:** receipt và snapshot đọc theo lúc request đến, và phát lại y nguyên. Giờ còn lại lưu xuống đĩa thì theo giờ thật lúc ghi, vì đó là chỗ ván chạy tiếp sau khi Host bị tắt đột ngột.
-- **Lệnh đang chờ xử lý:** nếu lệnh của chính ván đó (hoặc nước của máy) đã đến mà Host chưa xét, giờ lưu xuống đĩa chỉ trừ tới lúc lệnh đến. Người đã đi kịp giờ không bị mất giờ vì Host chậm.
-- **Đồng hồ khi Host tắt:** dừng. Đội A đã đồng ý cho ván local và ván với máy ở v1; chơi online sau này cần quy ước riêng. Tắt bình thường giữ đúng giờ đã dùng. Tắt đột ngột thì chạy tiếp từ lần ghi cuối, trả lại tối đa khoảng 5 giây kể cả khi Host bận, cộng thời gian một lệnh của ván đó đã nằm chờ. Ván chỉ chạy đồng hồ khi đã được mở lại sau restart.
+- **Lệnh đang chờ xử lý:** nếu một lệnh làm dừng đồng hồ đang chạy (hoặc nước của máy) đã đến và Host sẽ nhận, giờ lưu xuống đĩa chỉ trừ tới lúc lệnh đến. Người đã đi kịp giờ không bị mất giờ vì Host chậm. Lệnh mà Host sẽ từ chối (sai revision, sai ghế, của người lạ) không giữ giờ lại được.
+- **Đồng hồ khi Host tắt:** dừng. Đội A đã đồng ý cho ván local và ván với máy ở v1; chơi online sau này cần quy ước riêng. Tắt bình thường giữ đúng giờ đã dùng tới lúc bắt đầu tắt; thời gian Host xử lý nốt hàng đợi không tính cho ai. Tắt đột ngột thì chạy tiếp từ lần ghi cuối, trả lại tối đa khoảng 5 giây kể cả khi Host bận, cộng thời gian một lệnh sẽ được nhận của ván đó đã nằm chờ. Ván chỉ chạy đồng hồ khi đã được mở lại sau restart.
 - **Undo** đưa đồng hồ về lúc lượt đó bắt đầu. Undo và pause ván local cần giữ cả hai ghế.
 - **Receipt** không lưu nguyên văn mà dựng lại từ event, gồm cả clock sample cũ và ghế lúc đó. Receipt không bao giờ bị sửa lại. Người đã mất một ghế có trong receipt thì nhận `forbidden` khi phát lại; UI bỏ receipt cũ và gọi `get_snapshot` theo quyền hiện tại (Đội A đã chốt).
 - **`sample_seq`** cấp theo khối 1024 đã ghi trước xuống đĩa, nên vẫn tăng sau khi bị tắt đột ngột.
-- **Máy:** kết quả search chỉ được dùng khi đúng lượt đã hỏi còn trên bàn, và được kiểm luật lại. Đề nghị hòa không làm máy nghĩ lại từ đầu. Máy từ chối mọi đề nghị hòa bằng một event riêng. Search hỏng ba lần trong một lượt thì Host thôi thử tới lượt khác hoặc khi mở lại ván.
+- **Máy:** kết quả search chỉ được dùng khi đúng lượt đã hỏi còn trên bàn, và được kiểm luật lại. Đề nghị hòa không làm máy nghĩ lại từ đầu. Máy từ chối mọi đề nghị hòa bằng một event riêng. Search hỏng ba lần trong một lượt thì Host thôi thử tới lượt khác hoặc khi mở lại ván. Không ghi được nước máy, hoặc chưa mở được search, thì mỗi giây thử lại và không tính là hỏng. Tối đa 64 ván cùng nghĩ, ván khác chờ tới lượt.
 - **Hint:** mỗi người một hint mỗi ván, tối đa 4 search cùng lúc, quá thì `busy`.
 
 Mã lỗi ở những chỗ giao ước để ngỏ:
@@ -63,7 +63,7 @@ Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Lu�
 | A1-14 | Đủ | | |
 | A1-15 | Đủ | | |
 | A1-16 | Phía Host | | UI không lùi rev (Đội A) |
-| A1-17 | `tk-host` local trên Windows/Linux trong CI | | 2 màu × 3 cấp cần B3; máy thật cần Đội A |
+| A1-17 | `tk-host` local trên Windows/Linux trong CI | | 2 màu × 5 mức (`easy`, `medium`, `hard`, `sovereign`, `auto`) cần B3; máy thật cần Đội A |
 
 ## Chưa có
 - **Cờ thế:** contract riêng theo quyết định ngày 30/12/2026.

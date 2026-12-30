@@ -1,7 +1,7 @@
 //! One match in memory: rules, clock, pause and undo. No storage, no threads.
 use std::time::Duration;
 
-use tk_protocol::{Clock, FinishReason, Move, Outcome, Side, START_FEN};
+use tk_protocol::{Clock, FinishReason, Move, Outcome, Ruleset, Side, START_FEN};
 use tk_rules::{opponent, Applied, Game, GameClock, GameRecord, Position, RuleError};
 
 use crate::{
@@ -233,6 +233,43 @@ impl Match {
         }
     }
 
+    /// Whether this command, sent now, would be accepted and stop the clock
+    /// that is running. Cheaper than trying it on a copy.
+    pub fn ends_turn(&self, side: Side, command: &Command) -> bool {
+        use tk_protocol::Command as Rules;
+        if self.finished() {
+            return false;
+        }
+        let policy = self.settings.policy;
+        let position = self.game.position();
+        let on_turn = !self.paused && side == position.side_to_move();
+        match command {
+            Command::Pause => policy.pause && !self.paused,
+            Command::Resume => false,
+            Command::Undo => policy.undo && self.kept_after_undo().is_some(),
+            Command::Rules(Rules::Resign) => true,
+            Command::Rules(Rules::OfferDraw | Rules::AnswerDraw { accept: false }) => false,
+            Command::Rules(Rules::AnswerDraw { accept: true }) => {
+                self.game.draw_offer() == Some(opponent(side))
+            }
+            Command::Rules(Rules::Play(mv)) => on_turn && position.is_legal(*mv),
+            Command::Rules(Rules::ClaimDraw { reason, intended }) => {
+                let holds = self.game.claim_holds(*reason, *intended);
+                let binds = policy.ruleset == Ruleset::Fide2023 && intended.is_some();
+                on_turn && (holds == Ok(true) || holds == Ok(false) && binds)
+            }
+        }
+    }
+
+    /// How many moves an undo leaves, if there is enough to take back.
+    fn kept_after_undo(&self) -> Option<usize> {
+        let undone = match self.machine_side() {
+            Some(machine) if machine != self.game.position().side_to_move() => 2,
+            _ => 1,
+        };
+        self.game.moves().len().checked_sub(undone)
+    }
+
     fn apply_rules(
         &mut self,
         side: Side,
@@ -292,16 +329,8 @@ impl Match {
         if !self.settings.policy.undo {
             return Err(ErrorCode::Forbidden);
         }
-        let undone = match self.machine_side() {
-            Some(machine) if machine != self.game.position().side_to_move() => 2,
-            _ => 1,
-        };
-        let kept = self
-            .game
-            .moves()
-            .len()
-            .checked_sub(undone)
-            .ok_or(ErrorCode::NotApplicable)?;
+        let kept = self.kept_after_undo().ok_or(ErrorCode::NotApplicable)?;
+        let undone = self.game.moves().len() - kept;
         let mut record = self.game.record();
         record.moves.truncate(kept);
         record.draw_offer = None;

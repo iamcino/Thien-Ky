@@ -5,7 +5,9 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{params, Connection, ErrorCode as Sqlite, OptionalExtension, Row, Transaction};
+use rusqlite::{
+    params, Connection, ErrorCode as Sqlite, OpenFlags, OptionalExtension, Row, Transaction,
+};
 use tk_protocol::{Clock, Move, Outcome, Side};
 
 use crate::{
@@ -64,6 +66,8 @@ pub enum StoreError {
     NotOurs,
     /// Written by a newer version of the Host.
     TooNew(usize),
+    /// SQLite would keep this "file" in memory or delete it on closing.
+    NotAFile,
     /// The machine's seat cannot be given to anyone.
     MachineSeat,
     /// SQLite reports damage, or a stored match cannot be replayed.
@@ -77,6 +81,7 @@ impl fmt::Display for StoreError {
             Self::InUse => f.write_str("another Host has this database open"),
             Self::NotOurs => f.write_str("this file is not a Thiên Kỳ database"),
             Self::TooNew(v) => write!(f, "database version {v} needs a newer Host"),
+            Self::NotAFile => f.write_str("the database needs a file name"),
             Self::MachineSeat => f.write_str("this seat belongs to the machine"),
             Self::Damaged(what) => write!(f, "damaged data: {what}"),
         }
@@ -158,7 +163,10 @@ impl Store {
                 connect(&trial).and_then(|mut db| migrate(&mut db, version, migrations));
             remove(&trial)?;
             rehearsal?;
-            copy(&db, &free_backup_name(path, version))?;
+            // Under its real name only once it is whole.
+            copy(&db, &trial)?;
+            std::fs::rename(&trial, free_backup_name(path, version))
+                .map_err(|e| StoreError::Damaged(format!("no backup: {e}")))?;
         }
         if version < migrations.len() {
             migrate(&mut db, version, migrations)?;
@@ -233,17 +241,24 @@ impl Store {
     }
 
     /// Time used so far and sample numbers handed out, without a revision.
-    pub fn checkpoint(&mut self, id: &str, clock: Clock, seq_reserved: u64) -> Result<()> {
-        self.0.execute(
-            "UPDATE matches SET white_ms = ?2, black_ms = ?3, seq_reserved = ?4 WHERE id = ?1",
-            params![
-                id,
-                int(clock.white_ms),
-                int(clock.black_ms),
-                int(seq_reserved)
-            ],
-        )?;
-        Ok(())
+    /// One transaction for all, because each one waits for the disk.
+    pub fn checkpoint(&mut self, clocks: &[(&str, Clock, u64)]) -> Result<()> {
+        if clocks.is_empty() {
+            return Ok(());
+        }
+        let tx = self.0.transaction()?;
+        for (id, left, seq_reserved) in clocks {
+            tx.execute(
+                "UPDATE matches SET white_ms = ?2, black_ms = ?3, seq_reserved = ?4 WHERE id = ?1",
+                params![
+                    id,
+                    int(left.white_ms),
+                    int(left.black_ms),
+                    int(*seq_reserved)
+                ],
+            )?;
+        }
+        Ok(tx.commit()?)
     }
 
     pub fn load(&self, id: &str) -> Result<Option<MatchRow>> {
@@ -390,7 +405,14 @@ impl Store {
 }
 
 fn connect(path: &Path) -> Result<Connection> {
-    let db = Connection::open(path)?;
+    if path.as_os_str().is_empty() || path.as_os_str() == ":memory:" {
+        return Err(StoreError::NotAFile);
+    }
+    // Without URI names, which could also ask for a database in memory.
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(path, flags)?;
     db.busy_timeout(Duration::ZERO)?;
     // Exclusive before WAL: the first write then keeps every other process out.
     db.execute_batch("PRAGMA locking_mode = EXCLUSIVE; PRAGMA foreign_keys = ON;")?;
@@ -843,6 +865,10 @@ pub(crate) mod tests {
         db.execute_batch("CREATE TABLE theirs (x)").unwrap();
         drop(db);
         assert!(matches!(Store::open(&other), Err(StoreError::NotOurs)));
+        for path in ["", ":memory:"] {
+            let result = Store::open(Path::new(path));
+            assert!(matches!(result, Err(StoreError::NotAFile)), "{path:?}");
+        }
         let text = folder.0.join("notes.txt");
         std::fs::write(&text, START_FEN.repeat(100)).unwrap();
         assert!(matches!(Store::open(&text), Err(StoreError::NotOurs)));

@@ -2,7 +2,7 @@
 //!
 //! Import checks every move and the result. Comments, numeric glyphs, `!`/`?`
 //! marks and variations are skipped and counted in [`Skipped`], not kept.
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 use tk_protocol::{Move, Outcome, Side, START_FEN};
 
@@ -255,13 +255,14 @@ pub fn parse(text: &str) -> Result<Pgn, PgnError> {
     };
     let mut skipped = Skipped::default();
     let mut tags: Vec<(String, String)> = Vec::new();
+    let mut names = HashSet::new();
     loop {
         r.filler(&mut skipped)?;
         if !r.eat("[") {
             break;
         }
         let tag = r.tag()?;
-        if tags.iter().any(|(name, _)| *name == tag.0) {
+        if !names.insert(tag.0.clone()) {
             return Err(r.error(PgnErrorKind::Tag));
         }
         tags.push(tag);

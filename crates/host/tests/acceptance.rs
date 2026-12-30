@@ -40,8 +40,12 @@ fn a1_01_create_is_idempotent_and_starts_from_the_standard_board() {
 #[test]
 fn a1_01_a_machine_game_without_an_engine_is_unavailable() {
     let rig = Rig::new();
-    let answer = rig.ask(ME, create(machine("black", "hard"), relaxed(), Value::Null));
-    assert_eq!(answer["code"], "unavailable");
+    for level in ["easy", "medium", "hard", "auto", "sovereign"] {
+        for human in ["white", "black"] {
+            let answer = rig.ask(ME, create(machine(human, level), relaxed(), Value::Null));
+            assert_eq!(answer["code"], "unavailable");
+        }
+    }
 }
 
 #[test]
@@ -806,6 +810,66 @@ fn a1_15_losing_one_seat_ends_the_receipts_that_showed_it() {
     assert_eq!(rig.call(ME, &black), reply);
     assert_eq!(rig.call(ME, &white), played);
     assert_eq!(rig.call(ME, &create_message), created);
+}
+
+/// Whatever the caller's own code does with an answer.
+#[test]
+fn a_reply_cannot_take_the_host_down() {
+    let rig = Rig::new();
+    let m = rig.local(plain(), minutes(5, 0));
+    let call = || {
+        let message =
+            json!({"version": 1, "type": "get_study", "request_id": "x", "study_id": "s"});
+        tk_host::wire::decode(message.to_string().as_bytes()).unwrap()
+    };
+    rig.host()
+        .submit(ME, call(), Box::new(|_| panic!("on purpose")));
+    assert_eq!(rig.snapshot(&m)["rev"], 0);
+
+    // The last reference to a Host may be dropped on its own thread.
+    let folder = Folder::new();
+    let host = Arc::new(tk_host::Host::open(&folder.db(), None).unwrap());
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let last = host.clone();
+    host.submit(
+        ME,
+        call(),
+        Box::new(move |_| {
+            let _ = wait.recv();
+            drop(last);
+        }),
+    );
+    drop(host);
+    go.send(()).unwrap();
+    // It lets go of the file, so it has ended and not just stopped.
+    let free = (0..400).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tk_host::Host::open(&folder.db(), None).is_ok()
+    });
+    assert!(free);
+}
+
+#[test]
+fn a_huge_import_does_not_hold_up_the_host() {
+    let letters: Vec<char> = ('a'..='z').chain('A'..='Z').collect();
+    let mut pgn = String::new();
+    'full: for a in &letters {
+        for b in &letters {
+            for c in &letters {
+                if pgn.len() > 262_100 {
+                    break 'full;
+                }
+                pgn += &format!("[{a}{b}{c}\"\"]");
+            }
+        }
+    }
+    pgn += "*";
+    let rig = Rig::new();
+    let start = std::time::Instant::now();
+    let answer = rig.ask(ME, json!({"type": "import_pgn", "pgn": pgn}));
+    assert_eq!(answer["type"], "imported_study");
+    // Well under a second. It was eight when each tag was compared with all.
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
 }
 
 /// Rust callers do not pass through the JSON decoder.
