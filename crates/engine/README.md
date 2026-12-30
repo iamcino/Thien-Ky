@@ -11,7 +11,7 @@ Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy
 | `Options`, `Tune` | Bật tắt từng phần và các con số, để đo |
 
 ## Quy ước
-- **Điểm** nhìn từ bên đến lượt. `MATE - n` là chiếu hết sau `n` ply.
+- **Điểm** nhìn từ bên đến lượt. `MATE - n` là chiếu hết sau `n` ply. `n` luôn vừa trước mốc hòa 50 nước, nhưng có thể dài hơn đường ngắn nhất.
 - **`MateIn`** qua `tk-search-api` đếm số nước của bên chiếu: 1 là chiếu hết ngay nước này, số âm là mình bị chiếu hết, 0 là đã bị chiếu hết.
 - **Ván đã xong** trả `best: None`. Nước bắt buộc sau claim sai (`must_play`) là nước duy nhất được xét.
 - **Hủy:** token đã hủy trước khi tìm thì trả `Cancelled`. Hủy giữa chừng thì trả nước tốt nhất đang có, kèm `stopped: true`. Hết ngân sách không tính là `stopped`.
@@ -35,7 +35,7 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 | `bin/uci.rs` | `crates/uci` | Viết lại cho đủ giao thức: `stop`, `ponder`, `searchmoves`, thế hỏng |
 | `bin/bench.rs` | `examples/bench.rs`, `crates/uci/examples/arena.rs` | Viết lại; đấu qua UCI để so hai bản dựng |
 | `eval.rs` | `eval.rs` | Viết mới cho cờ vua |
-| `attack.rs` | `exchange.rs` | Viết mới. Hàm `wins` bên đó có cách viết rất giống hàm cùng việc của Stockfish (GPL), nên không mang sang |
+| `attack.rs` | `exchange.rs` | Viết mới cho cờ vua |
 | `trap.rs`, `weave.rs`, `path.rs` | chưa có | PR sau: phong cách chơi |
 | `gentle.rs`, `level.rs` | chưa có | PR sau: mức chơi |
 | `review.rs`, `scoring.rs` | chưa có | Sau |

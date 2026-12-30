@@ -735,8 +735,8 @@ mod tests {
         let score = |fen: &str| evaluate_position(&Position::from_fen(fen).unwrap());
         for (better, worse, what) in [
             (
-                "6k1/5ppp/8/7Q/8/8/8/4K2R w - - 0 1",
-                "1k6/ppp5/8/7Q/8/8/8/4K2R w - - 0 1",
+                "6k1/5ppp/8/6NQ/r6r/3B4/P6P/R3K2R w - - 0 1",
+                "1k6/ppp5/8/6NQ/r6r/3B4/P6P/R3K2R w - - 0 1",
                 "two pieces at the king",
             ),
             (
