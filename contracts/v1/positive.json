@@ -1611,5 +1611,53 @@
       ],
       "claimable_intended_draws": []
     }
+  },
+  "outcome_draw_resignation": {
+    "version": 1,
+    "type": "receipt",
+    "request_id": "r-001",
+    "snapshot": {
+      "match_id": "m-001",
+      "rev": 2,
+      "settings": {
+        "mode": {
+          "type": "machine",
+          "human_side": "black",
+          "level": "auto"
+        },
+        "policy": {
+          "ruleset": "casual_v1",
+          "allow_undo": true,
+          "allow_pause": true,
+          "allow_hint": true
+        },
+        "time_control": null
+      },
+      "initial_fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+      "history": [
+        {
+          "ply": 1,
+          "uci": "e2e4",
+          "san": "e4",
+          "fen_after": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+        }
+      ],
+      "side_to_move": "black",
+      "legal_moves": [],
+      "clock": null,
+      "paused": false,
+      "outcome": {
+        "type": "draw",
+        "reason": "resignation"
+      },
+      "draw_offer": null,
+      "claimable_draws": [],
+      "controlled_sides": [
+        "black"
+      ],
+      "claimable_intended_draws": []
+    },
+    "claim_result": null
   }
 }

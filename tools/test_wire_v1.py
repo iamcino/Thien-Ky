@@ -117,10 +117,12 @@ class WireV1(unittest.TestCase):
 
     def test_all_finish_reasons_and_error_codes_have_positive_fixtures(self):
         fixtures = read("positive.json").values()
-        outcomes = {x["snapshot"]["outcome"]["reason"] for x in fixtures
-                    if x.get("snapshot", {}).get("outcome")}
+        outcomes = {
+            (x["snapshot"]["outcome"]["type"], x["snapshot"]["outcome"]["reason"])
+            for x in fixtures if x.get("snapshot", {}).get("outcome")
+        }
         errors = {x["code"] for x in fixtures if x["type"] == "error"}
-        reasons = {reason for v in self.schema["$defs"]["outcome"]["oneOf"]
+        reasons = {(v["properties"]["type"]["const"], reason) for v in self.schema["$defs"]["outcome"]["oneOf"]
                    for reason in v["properties"]["reason"]["enum"]}
         self.assertEqual(outcomes, reasons)
         self.assertEqual(errors, set(self.schema["$defs"]["error_code"]["enum"]))

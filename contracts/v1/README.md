@@ -118,8 +118,10 @@ duy nhất. JSON Schema kiểm cấu trúc, không chứng minh nước hợp l�
   cả ba. Undo machine về lượt người trước nước vừa chơi; người Black
   giữ nước mở màn máy White. Clock khôi phục giá trị trước nước bị undo
   (cặp nước nếu machine); không sửa terminal. Review study riêng.
-  Pause/resume do Host và clock authoritative; không tự pause khi đóng
-  cửa sổ. Local cùng owner hai ghế khi đã opt-in; không áp cho remote.
+  Pause/resume do Host và clock authoritative; khi pause dừng cả hai
+  đồng hồ, khi resume tiếp tục từ giá trị còn lại. Không tự pause khi
+  đóng cửa sổ. Local cùng owner: cả hai ghế được pause/resume khi đã
+  opt-in; không áp cho remote.
   Paused giữ legal list để xem, nhưng Host từ chối play/claim, không
   cho claimable list hoặc intended claims. Không pause nếu policy tắt.
 - Claim ba lần/50 nước riêng từ auto năm lần/75 nước. Host cung cấp
@@ -152,9 +154,12 @@ duy nhất. JSON Schema kiểm cấu trúc, không chứng minh nước hợp l�
 - Finish reason tách win (checkmate, resignation, timeout) và draw
   (stalemate, dead_position, timeout_no_possible_mate, agreement,
   threefold_claim, fifty_move_claim, fivefold_repetition,
-  seventy_five_move_rule). Host xét khả năng mate và ưu tiên mate ở
-  nước thứ 75. Không timeout khi không có clock, kể cả draw; terminal
-  không legal_moves/claim/offer, clock dừng, paused=false.
+  seventy_five_move_rule, resignation). Theo FIDE §5.1.2, resignation
+  thường là win nhưng là draw nếu đối phương không thể chiếu hết qua
+  bất kỳ chuỗi nước hợp lệ nào. Cùng reason, khác outcome.type, như
+  `tk-rules` B1. Host xét khả năng mate và ưu tiên mate ở nước thứ 75.
+  Không timeout khi không có clock, kể cả draw; terminal không
+  legal_moves/claim/offer, clock dừng, paused=false.
   Schema chặn các trường hợp policy/terminal có thể kiểm cấu trúc; Host
   kiểm history/rev, side, clocks, offer window, claim và outcome.
 
@@ -170,8 +175,8 @@ cargo test --locked --workspace
   snapshot rút gọn danh sách nước, **không phải** output Host hoặc
   bài kiểm luật. Không bỏ fixture cũ khi thay schema; thay phiên bản
   nếu làm mất tương thích sau chốt. Test kiểm request/response không
-  nhập nhằng, đủ mọi error_code/finish reason, token số nguyên và
-  byte UTF-8 của PGN. Wire CI workflow độc lập chỉ trigger khi
+  nhập nhằng, đủ mọi error_code và từng cặp outcome.type/finish reason,
+  token số nguyên và byte UTF-8 của PGN. Wire CI workflow độc lập chỉ trigger khi
   contracts/v1/**, tools/test_wire_v1.py hoặc workflow đó đổi; có
   manual dispatch. Rust CI giữ gate riêng, không phụ thuộc wire job.
 - `host-acceptance.md` là cửa nghiệm thu semantic cùng đội B. Chưa
