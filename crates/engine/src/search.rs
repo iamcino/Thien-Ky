@@ -34,6 +34,9 @@ const CLOCK_PERIOD: u64 = 64;
 const TALLY: u64 = 1_024;
 /// Longest run of captures after the main depth. Evasions are not limited.
 const MAX_CAPTURES: usize = 16;
+/// From here on only the piece that moved last may be taken. A board with many
+/// queens would otherwise never come to rest.
+const RETAKE: usize = 6;
 /// Plenty for [`MAX_PLY`], also in a debug build, which needs well under 1 MB.
 pub const STACK: usize = 4 << 20;
 /// Rounds that must confirm a mate before the search ends early.
@@ -1426,7 +1429,11 @@ impl<'a> Run<'a> {
 
     /// The moves worth trying at a leaf that is not in check.
     fn rank_leaf(&self, hint: Option<Move>, run: usize, moves: &mut Vec<(i32, Move)>) {
+        let last = self.top().moved.filter(|_| run >= RETAKE);
         for &mv in &self.position.legal_captures() {
+            if last.is_some_and(|slot| slot % 64 != usize::from(mv.to.index())) {
+                continue;
+            }
             let rank = self.capture_rank(mv, hint);
             if rank >= 0 {
                 moves.push((rank, mv));

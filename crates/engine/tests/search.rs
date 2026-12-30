@@ -3,7 +3,6 @@ use std::time::{Duration, Instant};
 
 use tk_engine::{
     evaluate_position, mate_distance, Finish, Limits, Line, Options, Report, Searcher, MATE,
-    MAX_PLY,
 };
 use tk_protocol::{Move, Side};
 use tk_rules::{Kind, Position};
@@ -725,4 +724,26 @@ fn a_small_stack_is_enough() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn a_board_full_of_queens_does_not_drown_the_captures() {
+    let line = line("qqqqkqqq/q6q/8/8/8/8/Q6Q/QQQQKQQQ w - - 0 1");
+    let limits = Limits {
+        depth: 1,
+        nodes: 3_000_000,
+        ..Limits::default()
+    };
+    let Finish::Best { report, .. } = Searcher::new(1 << 20).search(
+        &line,
+        None,
+        limits,
+        Options::default(),
+        &StopToken::default(),
+        |_| {},
+    ) else {
+        panic!("a move was expected");
+    };
+    assert!(report.nodes < 200_000, "{} nodes", report.nodes);
+    assert_eq!(report.depth, 1);
 }
