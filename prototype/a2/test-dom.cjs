@@ -21,4 +21,20 @@ check("light/dark switch only shell, not board selection",()=>{const board=$("bo
 check("choose four promotion choices, underpromotion and cancel",()=>{Object.defineProperty($("scene"),"value",{value:"promotion",configurable:true,writable:true});$("scene").onchange();click(sq("a7"));click(sq("a8"));assert($("promotion").open);assert.equal($("promotionChoices").querySelectorAll("button").length,4);click($("promotionChoices").querySelectorAll("button")[3]);assert.match($("selection").textContent,/a7a8n/);assert(!$("promotion").open);click(sq("a7"));click(sq("a8"));click($("cancelPromotion"));assert(!$("promotion").open)});
 check("result seal explicitly sample; close and reopen dialogs",()=>{click($("resultDemo"));assert($("resultDialog").open);click($("closeResult"));assert(!$("resultDialog").open);click($("info"));assert($("ruleDialog").open);click($("closeRules"));assert(!$("ruleDialog").open)});
 check("menu has exactly six items and no game quick-play action",()=>{assert.equal($("menuGrid").querySelectorAll("button").length,6);assert(!document.querySelector("#match .menu-card"));location.hash="#menu";vm.runInContext("route()",context);assert($("match").hidden);click($("menuGrid").querySelectorAll("button")[1]);assert($("setupDialog").open);click($("cancelSetup"));assert(!$("setupDialog").open)});
+check("five machine levels, exact Sovereign wire and localized menu",()=>{
+ const inputs=[...document.querySelectorAll('#levelField input[name="level"]')];
+ assert.deepEqual(inputs.map(i=>i.getAttribute("value")),["easy","medium","hard","auto","sovereign"]);
+ assert.equal(document.querySelector('[data-i="sovereign"]').textContent,"Thiên Vương");
+ assert.match($("sovereignNote").textContent,/không nhường/);
+ click($("language"));
+ assert.equal(document.querySelector('[data-i="sovereign"]').textContent,"Sovereign");
+ assert.match($("sovereignNote").textContent,/Celestial Sovereign/);
+ click($("language"));
+ for(const i of inputs)i.removeAttribute("checked");inputs[4].setAttribute("checked","");
+ Object.defineProperty($("clock"),"value",{value:"5 + 3",configurable:true,writable:true});
+ vm.runInContext('state.setupMode="machine"',context);
+ $("setupForm").onsubmit({preventDefault(){},currentTarget:$("setupForm")});
+ assert.match($("matchMode").textContent,/Thiên Vương/);
+ assert.equal(vm.runInContext("state.level",context),"sovereign");
+});
 console.log(count+" DOM emulation checks passed.");

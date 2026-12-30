@@ -62,3 +62,5 @@ native), sau đó nối Host B2 qua giao ước v1; renderer Windows đối chi�
 Ngày 30/12 Cino đồng ý thử Bevy riêng vì ưu tiên native mỗi nền tảng.
 Art và sprite này không phụ thuộc kết quả pilot. Không mở public intake
 hoặc đưa agent API vào phạm vi A2.
+
+- 31/12: menu đấu máy có 5 mức Easy/Medium/Hard/Auto/Sovereign; Thiên Vương (EN menu Sovereign; full Celestial Sovereign), wire sovereign. Chơi hết sức, không nhường/không adaptive. Chỉ fixture setup cho tới khi Đội B cập nhật Host/engine.
