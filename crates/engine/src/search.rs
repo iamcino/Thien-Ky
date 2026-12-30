@@ -1249,13 +1249,7 @@ impl<'a> Run<'a> {
     fn probe(&mut self, depth: i32, high: i32, guess: i32, ply: usize, cut: bool) -> Option<Value> {
         let mut moves = mem::take(&mut self.plies[ply].moves);
         moves.clear();
-        let legal = self.position.legal_moves();
-        let takes: Vec<Move> = legal
-            .iter()
-            .copied()
-            .filter(|&mv| is_noisy(&self.position, mv))
-            .collect();
-        self.rank(&takes, None, ply, &mut moves);
+        self.rank(&self.position.legal_captures(), None, ply, &mut moves);
         let mut found = None;
         for index in 0..moves.len() {
             pull_best(&mut moves[index..]);
@@ -1320,40 +1314,30 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        let legal = self.position.legal_moves();
-        if legal.is_empty() {
-            return Value::board(if check { ply as i32 - MATE } else { 0 });
-        }
-        let mut moves = mem::take(&mut self.plies[ply].moves);
-        moves.clear();
         let hint = known.and_then(|known| known.mv());
         let mut best = -INFINITY;
         let mut stand = 0;
+        let mut moves = mem::take(&mut self.plies[ply].moves);
+        moves.clear();
         if check {
+            let legal = self.position.legal_moves();
             self.rank(&legal, hint, ply, &mut moves);
-        } else {
+            if moves.is_empty() {
+                best = ply as i32 - MATE;
+            }
+        } else if self.position.has_legal_move() {
             stand = self.fixed_score();
             best = known.map_or(stand, |known| closer(&known, stand, ply));
-            if best >= beta || run >= MAX_CAPTURES {
-                self.plies[ply].moves = moves;
-                return Value::board(best);
-            }
             alpha = alpha.max(best);
-            let quiet_checks = tune.checks > 0 && run == 0;
-            for &mv in &legal {
-                if is_noisy(&self.position, mv) {
-                    let rank = self.capture_rank(mv, hint);
-                    if rank >= 0 {
-                        moves.push((rank, mv));
-                    }
-                } else if quiet_checks
-                    && mv.promotion.is_none()
-                    && may_check(&self.position, mv)
-                    && gain(&self.position, mv) >= 0
-                {
-                    moves.push((0, mv));
-                }
+            if best < beta && run < MAX_CAPTURES {
+                self.rank_leaf(hint, run, &mut moves);
             }
+        } else {
+            best = 0;
+        }
+        if moves.is_empty() {
+            self.plies[ply].moves = moves;
+            return Value::board(best);
         }
         let mut historic = false;
         let mut best_move = None;
@@ -1404,6 +1388,27 @@ impl<'a> Run<'a> {
         Value {
             score: best,
             historic,
+        }
+    }
+
+    /// The moves worth trying at a leaf that is not in check.
+    fn rank_leaf(&self, hint: Option<Move>, run: usize, moves: &mut Vec<(i32, Move)>) {
+        for &mv in &self.position.legal_captures() {
+            let rank = self.capture_rank(mv, hint);
+            if rank >= 0 {
+                moves.push((rank, mv));
+            }
+        }
+        if self.options.tune.checks > 0 && run == 0 {
+            for &mv in &self.position.legal_moves() {
+                if !is_noisy(&self.position, mv)
+                    && mv.promotion.is_none()
+                    && may_check(&self.position, mv)
+                    && gain(&self.position, mv) >= 0
+                {
+                    moves.push((0, mv));
+                }
+            }
         }
     }
 
