@@ -1,0 +1,176 @@
+//! The `tk-host` program itself: standard input and output, sudden death, and
+//! two processes on one file.
+mod common;
+
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    time::Duration,
+};
+
+use common::*;
+use serde_json::{json, Value};
+
+struct Program {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: Receiver<Value>,
+}
+
+impl Program {
+    fn start(db: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tk-host"))
+            .arg("--db")
+            .arg(db)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (sender, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                let _ = sender.send(serde_json::from_str(&line).unwrap());
+            }
+        });
+        Self {
+            input: child.stdin.take(),
+            child,
+            output,
+        }
+    }
+
+    fn write(&mut self, line: &str) {
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn read(&self) -> Value {
+        let answer = self.output.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(Schema::wire().response(&answer), "{answer}");
+        answer
+    }
+
+    fn call(&mut self, message: &Value) -> Value {
+        self.write(&message.to_string());
+        self.read()
+    }
+
+    fn kill(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+}
+
+fn message(id: &str, mut body: Value) -> Value {
+    body["version"] = json!(1);
+    body["request_id"] = json!(id);
+    body
+}
+
+fn new_match(id: &str) -> Value {
+    message(
+        id,
+        create(json!({"type": "local"}), plain(), minutes(60, 1)),
+    )
+}
+
+#[test]
+fn a_killed_host_loses_no_commit_and_repeats_none() {
+    let folder = Folder::new();
+    let mut program = Program::start(&folder.db());
+    let m = id(&program.call(&new_match("c")));
+    let mut receipts = Vec::new();
+    let moves = quiet_game(20);
+    for (n, uci) in moves.split(' ').enumerate() {
+        let side = ["white", "black"][n % 2];
+        let command = message(
+            &format!("p{n}"),
+            command_body(&m, n as u64, side, play(uci)),
+        );
+        // Killed at some point before, during or after the commit.
+        program.write(&command.to_string());
+        std::thread::sleep(Duration::from_micros(n as u64 * 250));
+        program.kill();
+        program = Program::start(&folder.db());
+        let receipt = program.call(&command);
+        assert_eq!(receipt["snapshot"]["rev"], n as u64 + 1, "{receipt}");
+        assert_eq!(
+            receipt["snapshot"]["history"].as_array().unwrap().len(),
+            n + 1
+        );
+        receipts.push((command, receipt));
+    }
+    let numbers: Vec<u64> = receipts
+        .iter()
+        .map(|(_, r)| r["snapshot"]["clock"]["sample_seq"].as_u64().unwrap())
+        .collect();
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]));
+    for (command, receipt) in &receipts {
+        assert_eq!(&program.call(command), receipt);
+    }
+    program.kill();
+}
+
+#[test]
+fn skips_what_it_cannot_answer_and_closes_cleanly() {
+    let folder = Folder::new();
+    let mut program = Program::start(&folder.db());
+    program.write("hello");
+    program.write(&"x".repeat(5_000_000));
+    program.write(r#"{"version":3,"type":"nothing","request_id":"bad"}"#);
+    assert_eq!(program.read()["code"], "invalid_request");
+    let machine = message("m", create(machine("white", "auto"), plain(), Value::Null));
+    assert_eq!(program.call(&machine)["code"], "unavailable");
+
+    // Input may end right after the last request.
+    for n in 0..20 {
+        program.write(&new_match(&format!("c{n}")).to_string());
+    }
+    drop(program.input.take());
+    for _ in 0..20 {
+        assert_eq!(program.read()["type"], "receipt");
+    }
+    assert!(program.child.wait().unwrap().success());
+    let mut errors = String::new();
+    let mut stderr = program.child.stderr.take().unwrap();
+    stderr.read_to_string(&mut errors).unwrap();
+    assert_eq!(errors.lines().count(), 2, "{errors}");
+}
+
+#[test]
+fn one_process_per_database() {
+    let folder = Folder::new();
+    let mut first = Program::start(&folder.db());
+    first.call(&new_match("c"));
+    let mut second = Program::start(&folder.db());
+    assert_eq!(second.child.wait().unwrap().code(), Some(2));
+    first.kill();
+    let mut third = Program::start(&folder.db());
+    assert_eq!(third.call(&new_match("c"))["type"], "receipt");
+    third.kill();
+}
+
+#[test]
+fn a_flag_falls_without_anyone_asking() {
+    let folder = Folder::new();
+    let mut program = Program::start(&folder.db());
+    let body = create(
+        json!({"type": "local"}),
+        plain(),
+        json!({"initial_ms": 60, "increment_ms": 0}),
+    );
+    let m = id(&program.call(&message("c", body)));
+    std::thread::sleep(Duration::from_millis(400));
+    program.kill(); // No request came after the flag, so only the Host can have written it.
+    let mut program = Program::start(&folder.db());
+    let read = message("g", json!({"type": "get_snapshot", "match_id": m}));
+    let s = program.call(&read)["snapshot"].clone();
+    assert_eq!(
+        (&s["rev"], &s["outcome"]["reason"]),
+        (&json!(1), &json!("timeout"))
+    );
+    program.kill();
+}

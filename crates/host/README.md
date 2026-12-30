@@ -1,0 +1,86 @@
+# tk-host: Host của Thiên Kỳ
+
+Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../contracts/v1/README.md), hỏi `tk-rules` mọi câu về luật và ghi từng revision vào SQLite trước khi trả lời. Chưa có engine: ván với máy và hint trả `unavailable`.
+
+| Phần | Việc |
+|---|---|
+| `wire` | Đọc request nghiêm ngặt (key trùng, `1.0`, `-0`, thuộc tính lạ đều bị từ chối), ghi response |
+| `game` | Một ván trong bộ nhớ: luật, đồng hồ, pause, undo; dựng lại ván và receipt từ event |
+| `store` | SQLite: event, trạng thái, đồng hồ và receipt trong một transaction; migration |
+| `service` | Một luồng giữ mọi ván; quyền theo ghế, idempotency, hint, lượt máy |
+| `search` | Chỗ cắm engine (`Engines`), dành cho B3 |
+
+## Dùng
+Trong cùng tiến trình: `Host::open(path, None)`, rồi `handle` (kiểu Rust) hoặc `submit_wire` (JSON). `actor` do transport xác định, không bao giờ lấy từ message.
+
+Ngoài tiến trình: `tk-host --db FILE`, mỗi dòng một message JSON qua stdin/stdout. Ai mở tiến trình là chủ duy nhất. Dòng không trả lời được trên wire thì báo ở stderr. Mỗi file DB chỉ một Host mở được.
+
+Wire v1 không có lệnh xóa ván hay chia quyền xem, nên hai việc đó là hàm Rust: `set_seats`, `delete_match`, `delete_study`.
+
+## Quy ước
+- **Thời điểm nhận lệnh:** request được đóng dấu giờ và xếp hàng dưới cùng một khóa. Lệnh đến trước lúc hết giờ luôn được xét trước cờ rơi, dù Host xử lý muộn hơn.
+- **Đồng hồ khi Host tắt:** không chạy. Tắt bình thường giữ đúng giờ đã dùng; bị tắt đột ngột thì trả lại tối đa khoảng 5 giây. Ván chỉ chạy đồng hồ khi đã được mở lại sau restart.
+- **Undo** đưa đồng hồ về lúc lượt đó bắt đầu. Undo và pause ván local cần giữ cả hai ghế.
+- **Receipt** không lưu nguyên văn mà dựng lại từ event, gồm cả clock sample cũ và ghế lúc đó.
+- **`sample_seq`** cấp theo khối 1024 đã ghi trước xuống đĩa, nên vẫn tăng sau khi bị tắt đột ngột.
+- **Máy:** kết quả search chỉ được dùng khi đúng lượt đã hỏi còn trên bàn, và được kiểm luật lại. Đề nghị hòa không làm máy nghĩ lại từ đầu. Máy từ chối mọi đề nghị hòa bằng một event riêng. Search hỏng ba lần trong một lượt thì Host thôi thử tới lượt khác hoặc khi mở lại ván.
+- **Hint:** mỗi người một hint mỗi ván, tối đa 4 search cùng lúc, quá thì `busy`.
+
+Mã lỗi ở những chỗ giao ước để ngỏ:
+
+| Tình huống | Mã |
+|---|---|
+| Không có quyền xem ván | `not_found`, `current_rev` null |
+| Xem được nhưng không giữ ghế; policy tắt undo, pause, hint | `forbidden` |
+| Đi khi chưa tới lượt | `illegal_move` |
+| Claim hoặc hint sai lượt; đi, claim hoặc hint khi đang pause; ply ngoài range | `not_applicable` |
+| Lệnh tới sau khi hết giờ | `stale_revision`, vì Host đã ghi kết quả hết giờ |
+
+## Lưu trữ và rollback
+`events` là lịch sử chỉ thêm; `matches` giữ trạng thái hiện tại. WAL, `synchronous = FULL`. Khi nâng version, Host chạy thử trên bản sao, replay lại mọi ván, giữ bản gốc ở `<file>.v<N>.bak`, rồi mới nâng file thật trong một transaction. Quay lại: đóng Host và đặt file `.bak` về tên cũ. Host cũ từ chối file của Host mới hơn.
+
+## Nghiệm thu A1
+Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Luồng máy" là `tests/engine_seam.rs`: test tự tay trả nước thay engine, chỉ kiểm cách Host xử lý search, **không** tính là nghiệm thu.
+
+| Mục | Host thật | Luồng máy | Còn thiếu |
+|---|---|---|---|
+| A1-01 | Local | Có | Máy thật (B3) |
+| A1-02 | Đủ | | |
+| A1-03 | Đủ | | |
+| A1-04 | Lệnh và lần đọc cũ | Kết quả search cũ | Máy thật (B3) |
+| A1-05 | Đủ cho local, gồm tắt đột ngột | Máy không đi hai lần | Máy thật (B3) |
+| A1-06 | Đủ | | |
+| A1-07 | Đủ | | |
+| A1-08 | Hai người | Máy từ chối hòa | Máy thật (B3) |
+| A1-09 | Đủ, trừ thế khóa | Máy hết giờ | Thế khóa còn quân mà `tk-rules` chưa chứng minh được: hết giờ vẫn tính thua |
+| A1-10 | Local | Undo với máy | Máy thật (B3) |
+| A1-11 | Đủ | | |
+| A1-12 | Đủ | | |
+| A1-13 | Chỉ các mã lỗi | Có | Engine thật (B3) |
+| A1-14 | Đủ | | |
+| A1-15 | Đủ | | |
+| A1-16 | Phía Host | | UI không lùi rev (Đội A) |
+| A1-17 | `tk-host` local trên Windows/Linux trong CI | | 2 màu × 3 cấp cần B3; máy thật cần Đội A |
+
+## Chưa có
+- **Cờ thế:** contract riêng theo quyết định ngày 30/12/2026.
+- **UCI:** đi cùng engine ở B3, vì chưa có gì để trả `bestmove`.
+- **Thử thật:** ngủ/thức máy (đồng hồ hệ thống có thể tính hoặc không tính lúc ngủ tùy hệ điều hành), mất điện, đĩa đầy trên phần cứng thật.
+
+## Thư viện ngoài
+Chọn bản có giấy phép cho phép phân phối đóng, khóa trong `Cargo.lock`.
+
+| Trong chương trình | Giấy phép |
+|---|---|
+| `rusqlite` 0.44.0, `libsqlite3-sys` 0.41.0 | MIT |
+| SQLite 3.55.0 (kèm trong `libsqlite3-sys`) | Public domain |
+| `serde_json` 1.0.157, `serde_core` 1.0.230, `itoa` 1.0.19, `bitflags` 2.13.3, `smallvec` 1.16.7, `fallible-iterator` 0.3.0, `fallible-streaming-iterator` 0.1.9 | MIT hoặc Apache-2.0 |
+| `zmij` 1.0.23 | MIT |
+| `memchr` 2.8.4 | MIT hoặc Unlicense |
+
+Chỉ khi build: `cc`, `find-msvc-tools`, `shlex`, `pkg-config`, `vcpkg` (MIT hoặc Apache-2.0). `Cargo.lock` còn ghi `serde`, `serde_derive`, `syn`, `quote`, `proc-macro2`, `unicode-ident` nhưng không gói nào được build. Khi phát hành cần kèm các thông báo giấy phép MIT.
+
+## Kiểm
+```sh
+cargo test --locked -p tk-host
+```
