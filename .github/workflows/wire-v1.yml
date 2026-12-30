@@ -1,0 +1,28 @@
+name: Wire v1 compatibility
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'contracts/v1/**'
+      - 'tools/test_wire_v1.py'
+      - '.github/workflows/wire-v1.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'contracts/v1/**'
+      - 'tools/test_wire_v1.py'
+      - '.github/workflows/wire-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wire-v1:
+    name: Wire v1 compatibility fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install -r contracts/v1/requirements.txt
+      - run: python3 tools/test_wire_v1.py -v
