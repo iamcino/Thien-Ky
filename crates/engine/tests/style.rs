@@ -148,6 +148,7 @@ fn a_changed_move_costs_no_more_than_the_budget() {
     // Bolder than any setting in use, so that there is something to see.
     let mut bold = cunning();
     (bold.tune.style, bold.tune.pace, bold.tune.trap) = (45, 60, 20);
+    bold.tune.guess = 1_024;
     let mut changed = 0;
     for seed in 0..2 {
         game(seed, 50, 120_000, bold, |line, report, advice| {

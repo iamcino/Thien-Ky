@@ -113,8 +113,10 @@ tune! {
 }
 
 impl Tune {
-    /// The numbers of Kỳ Tiên in Dịch Trận, for playing against people. Never for
-    /// hints, reviews or puzzles, which need the best move.
+    /// For playing against people, never for hints, reviews or puzzles, which need
+    /// the best move. The numbers of Kỳ Tiên in Dịch Trận, but `guess` stays 0:
+    /// everybody counts as steady until they show otherwise. Starting from careless
+    /// cost points against an equal and gained none against a weaker machine.
     #[must_use]
     pub const fn cunning(self) -> Self {
         Self {
@@ -124,7 +126,6 @@ impl Tune {
             pace: 10,
             bold: 60,
             desperate: 120,
-            guess: 1_024,
             elements: 1,
             ..self
         }
