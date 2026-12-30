@@ -6,7 +6,7 @@ use tk_rules::{opponent, Applied, Game, GameClock, GameRecord, Position, RuleErr
 
 use crate::{
     store::{Event, MatchRow, Seats},
-    wire::{ClaimResult, ClockSample, Command, ErrorCode, Mode, MoveRecord, Settings, Snapshot},
+    wire::{ClaimResult, ClockSample, Command, ErrorCode, MoveRecord, Settings, Snapshot},
 };
 
 /// Article 9.5.3: extra time for the opponent after a wrong claim.
@@ -146,12 +146,8 @@ impl Match {
         self.game.outcome().is_some()
     }
 
-    /// The side the machine plays, if any.
     pub fn machine_side(&self) -> Option<Side> {
-        match self.settings.mode {
-            Mode::Local => None,
-            Mode::Machine { human, .. } => Some(opponent(human)),
-        }
+        self.settings.machine_side()
     }
 
     pub fn machine_to_move(&self) -> bool {
@@ -191,6 +187,12 @@ impl Match {
         }
     }
 
+    /// The flag has fallen, but no event says so yet. Until one is stored
+    /// nobody may change the match.
+    pub fn time_is_up(&self, now: Duration) -> bool {
+        self.flag_at().is_some_and(|at| at <= now)
+    }
+
     /// The running side ran out of time.
     pub fn flag(&mut self) -> Option<Outcome> {
         let c = self.clock.as_mut()?;
@@ -199,11 +201,19 @@ impl Match {
         self.game.flag_fall(side).ok()
     }
 
-    /// Time and revision are already checked, and `side` belongs to the actor.
+    /// The revision is already checked, `side` belongs to the actor and the
+    /// clock is charged. `unavailable` if that left the running side no time.
     /// On an error the caller drops this copy.
     pub fn apply(&mut self, side: Side, command: &Command) -> Result<Change, ErrorCode> {
         if self.finished() {
             return Err(ErrorCode::Finished);
+        }
+        if self
+            .clock
+            .as_ref()
+            .is_some_and(|c| self.time_is_up(c.since))
+        {
+            return Err(ErrorCode::Unavailable);
         }
         match command {
             Command::Undo => self.undo(),
@@ -264,8 +274,8 @@ impl Match {
         if let Some(c) = &mut self.clock {
             if self.game.outcome().is_some() {
                 c.clock.pause();
-            } else if change.mv.is_some() {
-                c.clock.press();
+            } else if change.mv.is_some() && !c.clock.press() {
+                return Err(ErrorCode::Unavailable);
             }
         }
         self.paused &= self.game.outcome().is_none();

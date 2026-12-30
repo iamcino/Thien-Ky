@@ -13,15 +13,15 @@ Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../cont
 ## Dùng
 Trong cùng tiến trình: `Host::open(path, None)`, rồi `handle` (kiểu Rust) hoặc `submit_wire` (JSON). `actor` do transport xác định, không bao giờ lấy từ message.
 
-Ngoài tiến trình: `tk-host --db FILE`, mỗi dòng một message JSON qua stdin/stdout. Ai mở tiến trình là chủ duy nhất. Dòng không trả lời được trên wire thì báo ở stderr. Mỗi file DB chỉ một Host mở được.
+Ngoài tiến trình: `tk-host --db FILE`, mỗi dòng một message JSON qua stdin/stdout. Ai mở tiến trình là chủ duy nhất. Dòng không trả lời được trên wire thì báo ở stderr. Request kiểu Rust chịu đúng các giới hạn của wire, sai thì trả `invalid_request`. Mỗi file DB chỉ một Host mở được.
 
-Wire v1 không có lệnh xóa ván hay chia quyền xem, nên hai việc đó là hàm Rust: `set_seats`, `delete_match`, `delete_study`.
+Wire v1 không có lệnh xóa ván hay chia quyền xem, nên hai việc đó là hàm Rust: `set_seats`, `delete_match`, `delete_study`. Ghế của máy thuộc Host: `set_seats` từ chối cấp, và quyền ghi nhầm trong DB cũng không có tác dụng.
 
 ## Quy ước
-- **Thời điểm nhận lệnh:** request được đóng dấu giờ và xếp hàng dưới cùng một khóa. Lệnh đến trước lúc hết giờ luôn được xét trước cờ rơi, dù Host xử lý muộn hơn.
-- **Đồng hồ khi Host tắt:** không chạy. Tắt bình thường giữ đúng giờ đã dùng; bị tắt đột ngột thì trả lại tối đa khoảng 5 giây. Ván chỉ chạy đồng hồ khi đã được mở lại sau restart.
+- **Thời điểm nhận lệnh:** request được đóng dấu giờ và xếp hàng dưới cùng một khóa. Lệnh đến trước lúc hết giờ luôn được xét trước cờ rơi, dù Host xử lý muộn hơn. Nếu kết quả hết giờ chưa ghi được xuống đĩa, ván đứng yên: mọi lệnh, hint và lần đọc trạng thái trả `unavailable`, máy cũng không đi, cho tới khi ghi xong.
+- **Đồng hồ khi Host tắt:** không chạy. Tắt bình thường giữ đúng giờ đã dùng; bị tắt đột ngột thì trả lại tối đa khoảng 5 giây, kể cả khi Host đang bận liên tục. Ván chỉ chạy đồng hồ khi đã được mở lại sau restart.
 - **Undo** đưa đồng hồ về lúc lượt đó bắt đầu. Undo và pause ván local cần giữ cả hai ghế.
-- **Receipt** không lưu nguyên văn mà dựng lại từ event, gồm cả clock sample cũ và ghế lúc đó.
+- **Receipt** không lưu nguyên văn mà dựng lại từ event, gồm cả clock sample cũ và ghế lúc đó. Người đã mất một ghế có trong receipt thì không được phát lại receipt đó (`forbidden`), vì nội dung phải giữ nguyên mà ghế ghi trong đó không còn đúng.
 - **`sample_seq`** cấp theo khối 1024 đã ghi trước xuống đĩa, nên vẫn tăng sau khi bị tắt đột ngột.
 - **Máy:** kết quả search chỉ được dùng khi đúng lượt đã hỏi còn trên bàn, và được kiểm luật lại. Đề nghị hòa không làm máy nghĩ lại từ đầu. Máy từ chối mọi đề nghị hòa bằng một event riêng. Search hỏng ba lần trong một lượt thì Host thôi thử tới lượt khác hoặc khi mở lại ván.
 - **Hint:** mỗi người một hint mỗi ván, tối đa 4 search cùng lúc, quá thì `busy`.
@@ -31,10 +31,11 @@ Mã lỗi ở những chỗ giao ước để ngỏ:
 | Tình huống | Mã |
 |---|---|
 | Không có quyền xem ván | `not_found`, `current_rev` null |
-| Xem được nhưng không giữ ghế; policy tắt undo, pause, hint | `forbidden` |
+| Xem được nhưng không giữ ghế, hoặc đã mất ghế ghi trong receipt; policy tắt undo, pause, hint | `forbidden` |
 | Đi khi chưa tới lượt | `illegal_move` |
 | Claim hoặc hint sai lượt; đi, claim hoặc hint khi đang pause; ply ngoài range | `not_applicable` |
 | Lệnh tới sau khi hết giờ | `stale_revision`, vì Host đã ghi kết quả hết giờ |
+| Đã hết giờ nhưng chưa ghi được kết quả | `unavailable` |
 
 ## Lưu trữ và rollback
 `events` là lịch sử chỉ thêm; `matches` giữ trạng thái hiện tại. WAL, `synchronous = FULL`. Khi nâng version, Host chạy thử trên bản sao, replay lại mọi ván, giữ bản gốc ở `<file>.v<N>.bak`, rồi mới nâng file thật trong một transaction. Quay lại: đóng Host và đặt file `.bak` về tên cũ. Host cũ từ chối file của Host mới hơn.

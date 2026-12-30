@@ -34,6 +34,19 @@ impl Seats {
         }
     }
 
+    /// All of these seats except `side`.
+    pub(crate) fn without(self, side: Option<Side>) -> Self {
+        Self {
+            white: self.white && side != Some(Side::White),
+            black: self.black && side != Some(Side::Black),
+        }
+    }
+
+    /// Whether `other` holds no seat that `self` does not hold.
+    pub(crate) fn covers(self, other: Self) -> bool {
+        (self.white || !other.white) && (self.black || !other.black)
+    }
+
     pub fn holds(self, side: Side) -> bool {
         match side {
             Side::White => self.white,
@@ -51,6 +64,8 @@ pub enum StoreError {
     NotOurs,
     /// Written by a newer version of the Host.
     TooNew(usize),
+    /// The machine's seat cannot be given to anyone.
+    MachineSeat,
     /// SQLite reports damage, or a stored match cannot be replayed.
     Damaged(String),
 }
@@ -62,6 +77,7 @@ impl fmt::Display for StoreError {
             Self::InUse => f.write_str("another Host has this database open"),
             Self::NotOurs => f.write_str("this file is not a Thiên Kỳ database"),
             Self::TooNew(v) => write!(f, "database version {v} needs a newer Host"),
+            Self::MachineSeat => f.write_str("this seat belongs to the machine"),
             Self::Damaged(what) => write!(f, "damaged data: {what}"),
         }
     }
@@ -243,19 +259,25 @@ impl Store {
         events(&self.0, id, rev)
     }
 
-    /// Revision and payload of an earlier command.
+    /// Revision, payload and seats shown of an earlier command.
     pub fn receipt(
         &self,
         id: &str,
         actor: &str,
         request_id: &str,
-    ) -> Result<Option<(u64, String)>> {
+    ) -> Result<Option<(u64, String, Seats)>> {
         self.0
             .query_row(
-                "SELECT rev, body FROM events
+                "SELECT rev, body, white_seat, black_seat FROM events
                  WHERE match_id = ?1 AND actor = ?2 AND request_id = ?3",
                 [id, actor, request_id],
-                |r| Ok((uint(r, 0)?, r.get(1)?)),
+                |r| {
+                    let seats = Seats {
+                        white: r.get(2)?,
+                        black: r.get(3)?,
+                    };
+                    Ok((uint(r, 0)?, r.get(1)?, seats))
+                },
             )
             .optional()
             .map_err(Into::into)
@@ -280,24 +302,23 @@ impl Store {
     /// `None` takes away even the right to look. Returns whether the match exists.
     pub fn set_seats(&mut self, id: &str, actor: &str, seats: Option<Seats>) -> Result<bool> {
         let tx = self.0.transaction()?;
-        let known: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM matches WHERE id = ?1)",
-            [id],
-            |r| r.get(0),
-        )?;
-        if known {
-            match seats {
-                Some(seats) => set_seats(&tx, id, actor, seats)?,
-                None => {
-                    tx.execute(
-                        "DELETE FROM access WHERE match_id = ?1 AND actor = ?2",
-                        [id, actor],
-                    )?;
-                }
+        let Some(row) = load(&tx, id)? else {
+            return Ok(false);
+        };
+        match seats {
+            Some(seats) if seats != seats.without(row.settings.machine_side()) => {
+                return Err(StoreError::MachineSeat);
+            }
+            Some(seats) => set_seats(&tx, id, actor, seats)?,
+            None => {
+                tx.execute(
+                    "DELETE FROM access WHERE match_id = ?1 AND actor = ?2",
+                    [id, actor],
+                )?;
             }
         }
         tx.commit()?;
-        Ok(known)
+        Ok(true)
     }
 
     /// Also forgets the receipts. Returns whether there was one.
@@ -609,7 +630,7 @@ fn opt_parsed<T>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use tk_protocol::{Ruleset, START_FEN};
 
     use super::*;
@@ -618,17 +639,17 @@ mod tests {
         wire::{Command, Mode, Policy, TimeControl},
     };
 
-    struct Folder(PathBuf);
+    pub(crate) struct Folder(PathBuf);
 
     impl Folder {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let name = format!("tk-host-store-{}-{name}", std::process::id());
             let path = std::env::temp_dir().join(name);
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
 
-        fn db(&self) -> PathBuf {
+        pub(crate) fn db(&self) -> PathBuf {
             self.0.join("a.sqlite")
         }
 
@@ -646,6 +667,13 @@ mod tests {
     impl Drop for Folder {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Store {
+        /// Lets a test break the database on purpose.
+        pub(crate) fn sql(&self, sql: &str) {
+            self.0.execute_batch(sql).unwrap();
         }
     }
 

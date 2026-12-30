@@ -16,7 +16,7 @@ use std::{
 use common::*;
 use serde_json::{json, Value};
 use tk_host::{wire::Level, Engine, Engines, Need, Purpose, Seats};
-use tk_protocol::Move;
+use tk_protocol::{Move, Side};
 use tk_rules::Game;
 use tk_search_api::{Budget, Report, SearchEngine, SearchError, StopToken};
 
@@ -232,6 +232,38 @@ fn the_machine_moves_once_per_turn() {
     t.rig.restart();
     assert_eq!(rev(&t.rig.snapshot(&m)), 1);
     t.no_search();
+}
+
+#[test]
+fn the_machines_seat_cannot_be_given_away() {
+    let t = Table::new();
+    let m = t
+        .rig
+        .create(machine("black", "hard"), relaxed(), Value::Null);
+    let search = t.search();
+    for actor in [ME, "guest"] {
+        for seats in [Seats::BOTH, Seats::only(Side::White)] {
+            assert!(t.rig.host().set_seats(&m, actor, Some(seats)).is_err());
+        }
+    }
+    let steal = t
+        .rig
+        .ask("guest", command_body(&m, 0, "white", play("e2e4")));
+    assert_eq!(steal["code"], "not_found");
+    let s = t.rig.snapshot(&m);
+    assert_eq!(
+        (&s["rev"], &s["controlled_sides"]),
+        (&json!(0), &json!(["black"]))
+    );
+    // The human's seat may be shared.
+    let human = Some(Seats::only(Side::Black));
+    assert!(t.rig.host().set_seats(&m, "guest", human).unwrap());
+    search.best("e2e4");
+    t.reach(&m, 1);
+    let answer = t
+        .rig
+        .ask("guest", command_body(&m, 1, "black", play("e7e5")));
+    assert_eq!(answer["type"], "receipt");
 }
 
 #[test]

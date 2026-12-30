@@ -119,18 +119,7 @@ impl Host {
             queue: Arc::new(Mutex::new(sender)),
             time,
         };
-        let worker = Worker {
-            store,
-            engines,
-            inbox: inbox.clone(),
-            matches: HashMap::new(),
-            turns: HashMap::new(),
-            hints: Vec::new(),
-            finished_hints: VecDeque::new(),
-            hint_threads: Vec::new(),
-            tickets: 0,
-            checkpoint_at: Duration::ZERO,
-        };
+        let worker = Worker::new(store, engines, inbox.clone());
         let worker = thread::Builder::new()
             .name("tk-host".to_owned())
             .spawn(move || worker.run(&jobs))
@@ -144,6 +133,9 @@ impl Host {
     /// Queues a request. `reply` runs on a Host thread, once, and must be quick.
     /// Hints answer later than requests queued after them.
     pub fn submit(&self, actor: &str, call: Call, reply: Reply) {
+        if !call.within_limits() {
+            return reply(refuse(ErrorCode::InvalidRequest, None).into());
+        }
         self.inbox.send(Job::Call {
             actor: actor.to_owned(),
             call,
@@ -189,7 +181,8 @@ impl Host {
     }
 
     /// Lets `actor` see a match and hold these seats; `None` takes everything
-    /// away, old receipts included. Returns whether the match exists.
+    /// away. Old receipts that show a lost seat are no longer repeated. The
+    /// machine's seat is refused. Returns whether the match exists.
     pub fn set_seats(
         &self,
         match_id: &str,
@@ -296,6 +289,21 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(store: Store, engines: Option<Arc<dyn Engines>>, inbox: Inbox) -> Self {
+        Self {
+            store,
+            engines,
+            inbox,
+            matches: HashMap::new(),
+            turns: HashMap::new(),
+            hints: Vec::new(),
+            finished_hints: VecDeque::new(),
+            hint_threads: Vec::new(),
+            tickets: 0,
+            checkpoint_at: Duration::ZERO,
+        }
+    }
+
     fn run(mut self, jobs: &Receiver<(Duration, Job)>) {
         loop {
             // Under the lock nobody is between taking a stamp and queueing, so
@@ -308,6 +316,7 @@ impl Worker {
                 Ok(job) => job,
                 Err(now) => {
                     self.flag_all(now);
+                    self.checkpoint_if_due(now);
                     let wait = self.idle(now);
                     match jobs.recv_timeout(wait) {
                         Ok(job) => job,
@@ -316,32 +325,45 @@ impl Worker {
                     }
                 }
             };
-            self.flag_all(now);
-            match job {
-                Job::Call { actor, call, reply } => self.call(&actor, call, reply, now),
-                Job::Searched { ticket, report } => self.searched(ticket, report, now),
-                Job::Admin(admin, done) => {
-                    let _ = done.send(self.admin(admin));
-                }
-                Job::Stop => return self.stop(now),
+            if matches!(job, Job::Stop) {
+                return self.stop(now);
             }
+            self.step(now, job);
         }
     }
 
-    /// Writes running clocks when due. Returns how long nothing else will be.
-    fn idle(&mut self, now: Duration) -> Duration {
+    fn step(&mut self, now: Duration, job: Job) {
+        self.flag_all(now);
+        // By the time it is, not when this job came in: a long queue must not
+        // hide time that has passed.
+        self.checkpoint_if_due(self.inbox.time.now());
+        match job {
+            Job::Call { actor, call, reply } => self.call(&actor, call, reply, now),
+            Job::Searched { ticket, report } => self.searched(ticket, report, now),
+            Job::Admin(admin, done) => {
+                let _ = done.send(self.admin(admin));
+            }
+            Job::Stop => {}
+        }
+    }
+
+    /// How long until a flag or a checkpoint is due.
+    fn idle(&self, now: Duration) -> Duration {
         let Some(flag) = self.matches.values().filter_map(Match::flag_at).min() else {
             return Duration::from_secs(3600);
         };
-        if now >= self.checkpoint_at {
-            self.checkpoint(now);
-            self.checkpoint_at = now + CHECKPOINT;
-        }
         if flag <= now {
             // Its commit has just failed. Try again, but not in a tight loop.
             return Duration::from_secs(1);
         }
-        flag.min(self.checkpoint_at) - now
+        flag.min(self.checkpoint_at).saturating_sub(now)
+    }
+
+    fn checkpoint_if_due(&mut self, now: Duration) {
+        if now >= self.checkpoint_at {
+            self.checkpoint(now);
+            self.checkpoint_at = now + CHECKPOINT;
+        }
     }
 
     fn checkpoint(&mut self, now: Duration) {
@@ -355,6 +377,7 @@ impl Worker {
     }
 
     fn stop(mut self, now: Duration) {
+        self.flag_all(now);
         self.checkpoint(now);
         for turn in self.turns.values() {
             if let Some((_, stop)) = &turn.running {
@@ -372,18 +395,23 @@ impl Worker {
         let due: Vec<String> = self
             .matches
             .values()
-            .filter(|m| m.flag_at().is_some_and(|at| at <= now))
+            .filter(|m| m.time_is_up(now))
             .map(|m| m.id.clone())
             .collect();
         for id in due {
-            let mut next = self.matches[&id].clone();
-            next.charge(now);
-            if next.flag().is_some() {
-                let body = json!({"type": "flag_fall"}).to_string();
-                if let Err(e) = self.commit_as_host(next, body, Change::default()) {
-                    // The clock stays at zero, so the next job tries again.
-                    report(&e);
-                }
+            self.flag(&id, now);
+        }
+    }
+
+    /// If this cannot be stored, time stays up and nothing else can happen in
+    /// the match. The next job, or a second later the Host itself, tries again.
+    fn flag(&mut self, id: &str, now: Duration) {
+        let mut next = self.matches[id].clone();
+        next.charge(now);
+        if next.flag().is_some() {
+            let body = json!({"type": "flag_fall"}).to_string();
+            if let Err(e) = self.commit_as_host(next, body, Change::default()) {
+                report(&e);
             }
         }
     }
@@ -507,7 +535,10 @@ impl Worker {
             let hint = self.hints.swap_remove(i);
             let (id, rev, _) = &hint.asked;
             let legal = self.matches.get(id).zip(best).filter(|(m, mv)| {
-                m.rev == *rev && !m.finished() && m.game().position().is_legal(*mv)
+                m.rev == *rev
+                    && !m.finished()
+                    && !m.time_is_up(now)
+                    && m.game().position().is_legal(*mv)
             });
             let response = match legal {
                 Some((_, mv)) => Response::Hint {
@@ -685,13 +716,18 @@ impl Worker {
             let row = self.store.load(id)?.ok_or_else(damaged)?;
             let events = self.store.events(id, row.rev)?;
             let m = Match::restore(id, &row, &events, now).ok_or_else(damaged)?;
+            let time_is_up = m.time_is_up(now);
             self.matches.insert(id.to_owned(), m);
+            if time_is_up {
+                self.flag(id, now);
+            }
             self.advance(id, now);
         }
-        Ok(seats)
+        Ok(seats.without(self.matches[id].machine_side()))
     }
 
-    /// [`Worker::enter`], and the match still stands at `expected_rev`.
+    /// [`Worker::enter`], and the match still stands at `expected_rev` with
+    /// time on its clock.
     fn enter_at(
         &mut self,
         actor: &str,
@@ -704,6 +740,9 @@ impl Worker {
         if m.rev != expected_rev {
             return Err(refuse(ErrorCode::StaleRevision, Some(m.rev)));
         }
+        if m.time_is_up(now) {
+            return Err(refuse(ErrorCode::Unavailable, Some(m.rev)));
+        }
         Ok(m)
     }
 
@@ -715,27 +754,24 @@ impl Worker {
         now: Duration,
     ) -> Result<(String, Response), Refusal> {
         if let Some(id) = self.store.created(actor, request_id)? {
-            if self.store.seats(&id, actor)?.is_none() {
+            let Some(held) = self.store.seats(&id, actor)? else {
                 return Err(refuse(ErrorCode::Forbidden, None));
+            };
+            self.enter(actor, &id, now)?;
+            let (rev, stored) = (self.matches[&id].rev, self.matches[&id].settings);
+            if !held.covers(first_seats(&stored)) {
+                return Err(refuse(ErrorCode::Forbidden, Some(rev)));
             }
-            let same = self
-                .store
-                .load(&id)?
-                .is_some_and(|row| row.settings == settings);
-            if !same {
+            if stored != settings {
                 return Err(refuse(ErrorCode::RequestConflict, None));
             }
             let response = self.replay(&id, 0)?;
-            self.enter(actor, &id, now)?;
             return Ok((id, response));
         }
-        let seats = match settings.mode {
-            Mode::Local => Seats::BOTH,
-            Mode::Machine { .. } if self.engines.is_none() => {
-                return Err(refuse(ErrorCode::Unavailable, None));
-            }
-            Mode::Machine { human, .. } => Seats::only(human),
-        };
+        if settings.machine_side().is_some() && self.engines.is_none() {
+            return Err(refuse(ErrorCode::Unavailable, None));
+        }
+        let seats = first_seats(&settings);
         let id = self.store.new_id("m")?;
         let mut m = Match::new(id.clone(), settings, now);
         let cause = Cause {
@@ -781,7 +817,10 @@ impl Worker {
             return Err(refuse(ErrorCode::Forbidden, Some(rev)));
         }
         let body = command_payload(expected_rev, side, command).to_string();
-        if let Some((at, earlier)) = self.store.receipt(id, actor, request_id)? {
+        if let Some((at, earlier, shown)) = self.store.receipt(id, actor, request_id)? {
+            if !seats.covers(shown) {
+                return Err(refuse(ErrorCode::Forbidden, Some(rev)));
+            }
             if earlier != body {
                 return Err(refuse(ErrorCode::RequestConflict, Some(rev)));
             }
@@ -813,6 +852,9 @@ impl Worker {
     fn snapshot(&mut self, actor: &str, id: &str, now: Duration) -> Result<Response, Refusal> {
         let seats = self.enter(actor, id, now)?;
         let mut m = self.matches[id].clone();
+        if m.time_is_up(now) {
+            return Err(refuse(ErrorCode::Unavailable, Some(m.rev)));
+        }
         m.charge(now);
         let reserved = m.seq_reserved();
         let sample = m.sample();
@@ -1004,6 +1046,11 @@ impl Worker {
     }
 }
 
+/// The seats of whoever creates a match.
+fn first_seats(settings: &Settings) -> Seats {
+    Seats::BOTH.without(settings.machine_side())
+}
+
 fn study(row: StudyRow) -> Result<Study, StoreError> {
     let damaged = || StoreError::Damaged(format!("{} cannot be replayed", row.id));
     let start = Position::from_fen(&row.start_fen).map_err(|_| damaged())?;
@@ -1018,4 +1065,300 @@ fn study(row: StudyRow) -> Result<Study, StoreError> {
         variations_ignored: row.variations,
         study_id: row.id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use serde_json::Value;
+    use tk_search_api::{Budget, SearchEngine, SearchError};
+
+    use super::*;
+    use crate::{store::tests::Folder, Engine};
+
+    /// The Host's own thread, stepped by hand. Its database can be made to
+    /// refuse a write, and it can be dropped the way a crash would end it.
+    struct Bench {
+        worker: Worker,
+        time: Arc<Clock>,
+        requests: u32,
+        _jobs: Receiver<(Duration, Job)>,
+    }
+
+    #[derive(Default)]
+    struct Clock(AtomicU64);
+
+    impl Time for Clock {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.load(Ordering::Relaxed))
+        }
+    }
+
+    /// Finds nothing. The tests hand in the machine's move themselves.
+    struct Silent;
+
+    impl SearchEngine for Silent {
+        type Position = tk_rules::Game;
+        type Move = Move;
+
+        fn search(
+            &mut self,
+            _: &tk_rules::Game,
+            _: Budget,
+            _: &StopToken,
+        ) -> Result<Report<Move>, SearchError> {
+            Err(SearchError::Unavailable)
+        }
+    }
+
+    struct Silence;
+
+    impl Engines for Silence {
+        fn open(&self, _: Need) -> Option<(Engine, Budget)> {
+            Some((Box::new(Silent), Budget::Nodes(1.try_into().unwrap())))
+        }
+    }
+
+    impl Bench {
+        fn new(folder: &Folder) -> Self {
+            let (sender, jobs) = mpsc::channel();
+            let time = Arc::new(Clock::default());
+            let inbox = Inbox {
+                queue: Arc::new(Mutex::new(sender)),
+                time: time.clone(),
+            };
+            let store = Store::open(&folder.db()).unwrap();
+            Self {
+                worker: Worker::new(store, Some(Arc::new(Silence)), inbox),
+                time,
+                requests: 0,
+                _jobs: jobs,
+            }
+        }
+
+        fn pass(&self, ms: u64) {
+            self.time.0.fetch_add(ms, Ordering::Relaxed);
+        }
+
+        fn step(&mut self, job: Job) {
+            self.worker.step(self.time.now(), job);
+        }
+
+        fn ask(&mut self, mut message: Value) -> Value {
+            self.requests += 1;
+            message["version"] = json!(1);
+            message["request_id"] = json!(format!("r{}", self.requests));
+            let call = wire::decode(message.to_string().as_bytes()).unwrap();
+            let (sender, answer) = mpsc::channel();
+            self.step(Job::Call {
+                actor: "me".to_owned(),
+                call,
+                reply: Box::new(move |response| sender.send(response).unwrap()),
+            });
+            // Everything these tests ask is answered at once.
+            let answer = answer.try_recv().expect("an answer");
+            serde_json::from_str(&wire::encode("r", &answer)).unwrap()
+        }
+
+        fn create(&mut self, mode: Value) -> String {
+            let answer = self.ask(json!({"type": "create_match", "settings": {
+                "mode": mode,
+                "policy": {"ruleset": "casual_v1", "allow_undo": true,
+                           "allow_pause": true, "allow_hint": true},
+                "time_control": {"initial_ms": 60_000, "increment_ms": 1000},
+            }}));
+            answer["snapshot"]["match_id"].as_str().unwrap().to_owned()
+        }
+
+        fn command(&mut self, id: &str, rev: u64, side: &str, command: Value) -> Value {
+            self.ask(
+                json!({"type": "command", "match_id": id, "expected_rev": rev,
+                            "as_side": side, "command": command}),
+            )
+        }
+
+        fn searched(&mut self, uci: &str) {
+            let ticket = self.worker.tickets;
+            let report = Report {
+                best: uci.parse().ok(),
+                pv: Vec::new(),
+                score: None,
+                nodes: 1,
+                depth: 1,
+                stopped: false,
+                model_id: "test".to_owned(),
+            };
+            self.step(Job::Searched {
+                ticket,
+                report: Some(report),
+            });
+        }
+
+        /// From now on events that match `when` cannot be stored.
+        fn refuse_events(&self, when: &str) {
+            self.worker.store.sql(&format!(
+                "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.events WHEN {when}
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+            ));
+        }
+
+        fn accept_events(&self) {
+            self.worker.store.sql("DROP TRIGGER refuse");
+        }
+
+        fn stored_rev(&self, id: &str) -> u64 {
+            self.worker.store.load(id).unwrap().unwrap().rev
+        }
+    }
+
+    const FLAG: &str = "NEW.reason = 'timeout'";
+
+    #[test]
+    fn nothing_happens_between_a_fallen_flag_and_its_event() {
+        let folder = Folder::new("late-flag");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        for (rev, side, uci) in [(0, "white", "e2e4"), (1, "black", "e7e5")] {
+            let play = json!({"type": "play", "uci": uci});
+            assert_eq!(b.command(&m, rev, side, play)["type"], "receipt");
+        }
+        b.refuse_events(FLAG);
+        b.pass(61_000);
+        for (side, command) in [
+            ("white", json!({"type": "play", "uci": "g1f3"})),
+            (
+                "white",
+                json!({"type": "claim_draw", "reason": "threefold", "intended": null}),
+            ),
+            ("white", json!({"type": "offer_draw"})),
+            ("white", json!({"type": "undo"})),
+            ("white", json!({"type": "pause"})),
+            ("black", json!({"type": "resign"})),
+        ] {
+            let answer = b.command(&m, 2, side, command.clone());
+            assert_eq!(answer["code"], "unavailable", "{command}");
+            assert_eq!(b.stored_rev(&m), 2);
+        }
+        // Nor does the Host show a game that runs on with no time left.
+        for body in [
+            json!({"type": "get_snapshot", "match_id": m}),
+            json!({"type": "hint", "match_id": m, "expected_rev": 2, "as_side": "white"}),
+            json!({"type": "export_pgn", "match_id": m, "expected_rev": 2}),
+        ] {
+            assert_eq!(b.ask(body.clone())["code"], "unavailable", "{body}");
+        }
+        b.accept_events();
+        let s = b.ask(json!({"type": "get_snapshot", "match_id": m}))["snapshot"].clone();
+        assert_eq!(
+            (&s["rev"], &s["outcome"]["reason"]),
+            (&json!(3), &json!("timeout"))
+        );
+        assert_eq!(s["clock"]["white_ms"], 0);
+    }
+
+    #[test]
+    fn a_hint_found_after_time_is_up_is_not_given() {
+        let folder = Folder::new("late-hint");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        let (sender, answer) = mpsc::channel();
+        b.step(Job::Call {
+            actor: "me".to_owned(),
+            call: Call {
+                request_id: "hint".to_owned(),
+                request: Request::Hint {
+                    match_id: m,
+                    expected_rev: 0,
+                    as_side: tk_protocol::Side::White,
+                },
+            },
+            reply: Box::new(move |response| sender.send(response).unwrap()),
+        });
+        b.refuse_events(FLAG);
+        b.pass(61_000);
+        b.searched("e2e4");
+        let expected = refuse(ErrorCode::Unavailable, Some(0)).into();
+        assert_eq!(answer.try_recv(), Ok(expected));
+    }
+
+    #[test]
+    fn the_machine_does_nothing_then_either() {
+        let folder = Folder::new("late-machine");
+        let mut b = Bench::new(&folder);
+        let machine = json!({"type": "machine", "human_side": "black", "level": "easy"});
+        let m = b.create(machine.clone());
+        b.refuse_events(FLAG);
+        b.pass(61_000);
+        b.searched("e2e4");
+        assert_eq!(b.stored_rev(&m), 0);
+        b.accept_events();
+
+        // Its refusal of a draw could not be stored, and then time ran out.
+        let m = b.create(machine);
+        b.searched("e2e4");
+        let play = json!({"type": "play", "uci": "e7e5"});
+        assert_eq!(b.command(&m, 1, "black", play)["type"], "receipt");
+        b.refuse_events("NEW.body LIKE '%machine_declines_draw%'");
+        let offer = json!({"type": "offer_draw"});
+        assert_eq!(b.command(&m, 2, "black", offer.clone())["type"], "receipt");
+        b.accept_events();
+        b.refuse_events(FLAG);
+        b.pass(61_000);
+        assert_eq!(b.command(&m, 3, "black", offer)["code"], "unavailable");
+        assert_eq!(b.stored_rev(&m), 3);
+    }
+
+    #[test]
+    fn a_flag_that_was_never_stored_falls_when_the_match_is_opened() {
+        let folder = Folder::new("reopened-flag");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        b.refuse_events(FLAG);
+        b.pass(61_000);
+        b.worker.checkpoint(b.time.now());
+        drop(b);
+        let mut b = Bench::new(&folder);
+        let play = json!({"type": "play", "uci": "e2e4"});
+        assert_eq!(b.command(&m, 0, "white", play)["code"], "stale_revision");
+        let s = b.ask(json!({"type": "get_snapshot", "match_id": m}))["snapshot"].clone();
+        assert_eq!(s["outcome"]["reason"], "timeout");
+    }
+
+    #[test]
+    fn a_busy_host_still_writes_its_clocks() {
+        let folder = Folder::new("busy");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        let left = |b: &Bench, m: &str| b.worker.store.load(m).unwrap().unwrap().left.unwrap().0;
+        // The queue never runs empty: no other work gets a turn.
+        for used in 1..40 {
+            b.pass(1000);
+            b.ask(json!({"type": "get_study", "study_id": "none"}));
+            assert!(
+                left(&b, &m) <= 60_000 - used * 1000 + 5000,
+                "after {used} s"
+            );
+        }
+        // Requests that have waited long must not hide the time that passed.
+        let queued = b.time.now();
+        b.pass(10_000);
+        b.worker.step(
+            queued,
+            Job::Admin(Admin::DeleteStudy("none".to_owned()), mpsc::channel().0),
+        );
+        assert_eq!(left(&b, &m), 60_000 - 49_000);
+    }
+
+    #[test]
+    fn the_machines_seat_is_nobodys_even_if_the_database_says_so() {
+        let folder = Folder::new("machine-seat");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "machine", "human_side": "black", "level": "easy"}));
+        b.worker.store.sql("UPDATE access SET white = 1");
+        let play = json!({"type": "play", "uci": "e2e4"});
+        assert_eq!(b.command(&m, 0, "white", play)["code"], "forbidden");
+        let s = b.ask(json!({"type": "get_snapshot", "match_id": m}))["snapshot"].clone();
+        assert_eq!(s["controlled_sides"], json!(["black"]));
+    }
 }

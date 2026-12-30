@@ -11,6 +11,7 @@ use serde_json::{
     Value,
 };
 use tk_protocol::{Clock, DrawClaim, FinishReason, Move, Outcome, Ruleset, Side};
+use tk_rules::opponent;
 
 pub const VERSION: u64 = 1;
 pub const PGN_MAX_BYTES: usize = 262_144;
@@ -143,6 +144,64 @@ pub fn decode(message: &[u8]) -> Result<Call, DecodeError> {
         }),
         None => Err(DecodeError::Invalid { request_id }),
     }
+}
+
+impl Call {
+    /// What the decoder guarantees, checked again for calls built in Rust.
+    pub(crate) fn within_limits(&self) -> bool {
+        let safe = |n: &u64| *n <= MAX_SAFE;
+        is_id(&self.request_id)
+            && match &self.request {
+                Request::CreateMatch { settings } => settings.within_limits(),
+                Request::GetSnapshot { match_id } => is_id(match_id),
+                Request::Command {
+                    match_id,
+                    expected_rev,
+                    ..
+                }
+                | Request::Hint {
+                    match_id,
+                    expected_rev,
+                    ..
+                }
+                | Request::ExportPgn {
+                    match_id,
+                    expected_rev,
+                } => is_id(match_id) && safe(expected_rev),
+                Request::Review {
+                    match_id,
+                    expected_rev,
+                    ply,
+                } => is_id(match_id) && safe(expected_rev) && safe(ply),
+                Request::CancelHint { match_id, target } => is_id(match_id) && is_id(target),
+                Request::ImportPgn { pgn } => pgn_fits(pgn),
+                Request::GetStudy { study_id } => is_id(study_id),
+            }
+    }
+}
+
+impl Settings {
+    /// The side the machine plays, if any.
+    pub fn machine_side(&self) -> Option<Side> {
+        match self.mode {
+            Mode::Local => None,
+            Mode::Machine { human, .. } => Some(opponent(human)),
+        }
+    }
+
+    /// Clock ranges, and nothing relaxed under tournament rules.
+    fn within_limits(&self) -> bool {
+        let p = self.policy;
+        let relaxed = p.undo || p.pause || p.hint;
+        (p.ruleset == Ruleset::CasualV1 || !relaxed)
+            && self.time.is_none_or(|t| {
+                (1..=86_400_000).contains(&t.initial_ms) && t.increment_ms <= 3_600_000
+            })
+    }
+}
+
+fn pgn_fits(pgn: &str) -> bool {
+    (1..=PGN_MAX_BYTES).contains(&pgn.len())
 }
 
 /// JSON values without repeated keys and with unsigned integers only.
@@ -301,9 +360,7 @@ fn request(mut f: Fields) -> Option<Request> {
             expected_rev: f.uint("expected_rev", MAX_SAFE)?,
         },
         "import_pgn" => Request::ImportPgn {
-            pgn: f
-                .text("pgn")
-                .filter(|p| (1..=PGN_MAX_BYTES).contains(&p.len()))?,
+            pgn: f.text("pgn").filter(|p| pgn_fits(p))?,
         },
         "get_study" => Request::GetStudy {
             study_id: f.id("study_id")?,
@@ -379,8 +436,8 @@ pub(crate) fn settings_from(value: Value) -> Option<Settings> {
             other => {
                 let mut time = Fields::of(other)?;
                 let control = TimeControl {
-                    initial_ms: time.uint("initial_ms", 86_400_000).filter(|&n| n > 0)?,
-                    increment_ms: time.uint("increment_ms", 3_600_000)?,
+                    initial_ms: time.uint("initial_ms", MAX_SAFE)?,
+                    increment_ms: time.uint("increment_ms", MAX_SAFE)?,
                 };
                 time.end()?;
                 Some(control)
@@ -390,9 +447,7 @@ pub(crate) fn settings_from(value: Value) -> Option<Settings> {
     mode.end()?;
     policy.end()?;
     f.end()?;
-    let p = settings.policy;
-    let relaxed = p.undo || p.pause || p.hint;
-    (p.ruleset == Ruleset::CasualV1 || !relaxed).then_some(settings)
+    settings.within_limits().then_some(settings)
 }
 
 pub(crate) fn settings(s: &Settings) -> Value {

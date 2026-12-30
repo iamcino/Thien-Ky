@@ -771,6 +771,116 @@ fn a1_15_receipts_need_the_right_to_see_them() {
 }
 
 #[test]
+fn a1_15_losing_one_seat_ends_the_receipts_that_showed_it() {
+    let mut rig = Rig::new();
+    let create_message = rig.message(create(json!({"type": "local"}), relaxed(), minutes(5, 0)));
+    let created = rig.call(ME, &create_message);
+    let m = id(&created);
+    let white = rig.message(command_body(&m, 0, "white", play("e2e4")));
+    let played = rig.call(ME, &white);
+    assert_eq!(
+        played["snapshot"]["controlled_sides"],
+        json!(["white", "black"])
+    );
+
+    for seats in [Seats::only(Side::White), Seats::default()] {
+        rig.host().set_seats(&m, ME, Some(seats)).unwrap();
+        for _ in 0..2 {
+            for old in [&create_message, &white] {
+                let answer = rig.call(ME, old);
+                assert_eq!(answer["code"], "forbidden", "{answer}");
+                assert_eq!(answer["current_rev"], 1);
+            }
+            rig.restart();
+        }
+    }
+    // A receipt that shows no more than the actor still holds is repeated.
+    rig.host()
+        .set_seats(&m, ME, Some(Seats::only(Side::Black)))
+        .unwrap();
+    let black = rig.message(command_body(&m, 1, "black", play("e7e5")));
+    let reply = rig.call(ME, &black);
+    assert_eq!(reply["snapshot"]["controlled_sides"], json!(["black"]));
+    assert_eq!(rig.call(ME, &black), reply);
+    rig.host().set_seats(&m, ME, Some(Seats::BOTH)).unwrap();
+    assert_eq!(rig.call(ME, &black), reply);
+    assert_eq!(rig.call(ME, &white), played);
+    assert_eq!(rig.call(ME, &create_message), created);
+}
+
+/// Rust callers do not pass through the JSON decoder.
+#[test]
+fn typed_requests_meet_the_same_limits() {
+    use tk_host::wire::{Call, ErrorCode, Mode, Policy, Request, Response, Settings, TimeControl};
+    use tk_protocol::Ruleset;
+
+    let mut rig = Rig::new();
+    let good = Settings {
+        mode: Mode::Local,
+        policy: Policy {
+            ruleset: Ruleset::Fide2023,
+            undo: false,
+            pause: false,
+            hint: false,
+        },
+        time: Some(TimeControl {
+            initial_ms: 86_400_000,
+            increment_ms: 3_600_000,
+        }),
+    };
+    let mut bad = Vec::new();
+    for change in [
+        |s: &mut Settings| s.policy.undo = true,
+        |s: &mut Settings| s.policy.pause = true,
+        |s: &mut Settings| s.policy.hint = true,
+        |s: &mut Settings| s.time.as_mut().unwrap().initial_ms = 0,
+        |s: &mut Settings| s.time.as_mut().unwrap().initial_ms = 86_400_001,
+        |s: &mut Settings| s.time.as_mut().unwrap().initial_ms = u64::MAX,
+        |s: &mut Settings| s.time.as_mut().unwrap().increment_ms = 3_600_001,
+        |s: &mut Settings| s.time.as_mut().unwrap().increment_ms = u64::MAX,
+    ] {
+        let mut settings = good;
+        change(&mut settings);
+        bad.push(("r".to_owned(), Request::CreateMatch { settings }));
+    }
+    for id in ["", "a b", &"a".repeat(129)] {
+        bad.push((id.to_owned(), Request::CreateMatch { settings: good }));
+    }
+    for pgn in [String::new(), "1. e4 *".to_owned() + &" ".repeat(262_144)] {
+        bad.push(("r".to_owned(), Request::ImportPgn { pgn }));
+    }
+    let review = |ply| Request::Review {
+        match_id: "m".to_owned(),
+        expected_rev: 0,
+        ply,
+    };
+    bad.push(("r".to_owned(), review(1 << 53)));
+    for (request_id, request) in bad {
+        let shown = format!("{request:.200?}");
+        let answer = rig.host().handle(
+            ME,
+            Call {
+                request_id,
+                request,
+            },
+        );
+        let Response::Error { code, .. } = answer else {
+            panic!("accepted {shown}");
+        };
+        assert_eq!(code, ErrorCode::InvalidRequest, "{shown}");
+    }
+
+    let call = Call {
+        request_id: "r".to_owned(),
+        request: Request::CreateMatch { settings: good },
+    };
+    let first = rig.host().handle(ME, call.clone());
+    assert!(matches!(first, Response::Receipt { .. }), "{first:?}");
+    rig.restart();
+    assert_eq!(rig.host().handle(ME, call), first);
+}
+
+#[test]
 fn a1_16_clock_samples_only_go_up() {
     let mut rig = Rig::new();
     let m = rig.local(plain(), minutes(5, 0));
