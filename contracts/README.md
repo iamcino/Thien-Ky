@@ -16,3 +16,9 @@ Nguồn thực thi hiện tại: `crates/protocol/src/lib.rs`, `crates/search-ap
 
 ## Cổng nghiệm thu
 Cross-platform fmt/clippy/test/build, ngăn illegal/stale/duplicate, restart/migration, race giữa lệnh và poll/search, clocks, checkmate/stalemate/draw. Không quảng cáo native FPS hoặc mức chơi khi mới CI.
+
+## Đề xuất wire v1 (chờ A/B review)
+
+Đội A đề xuất schema duy nhất ở [v1](v1/README.md), kèm JSON fixtures và
+tiêu chí Host. Rust seam v0 ở trên vẫn nguyên; không gọi v1/Host đã khóa
+trước sign-off và nghiệm thu.

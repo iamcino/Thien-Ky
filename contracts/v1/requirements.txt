@@ -1,0 +1,2 @@
+# Test-only JSON Schema Draft 2020-12 validator; no product runtime dependency.
+jsonschema==4.26.0
