@@ -767,7 +767,7 @@ fn a_board_full_of_queens_does_not_drown_the_captures() {
 #[test]
 fn a_mate_from_the_table_still_fits_before_the_draw() {
     let mut claims = 0;
-    for seed in [5] {
+    for seed in [5, 8] {
         let mut random = Random(seed);
         let mut line = line("8/8/8/3k4/8/8/8/KR6 w - - 0 1");
         let mut searcher = Searcher::new(4 << 20);
@@ -810,7 +810,7 @@ fn a_mate_from_the_table_still_fits_before_the_draw() {
             seen.push(line.position().repetition_key());
         }
     }
-    assert!(claims > 5, "{claims}");
+    assert!(claims > 5, "{claims} mates");
 }
 
 /// Once a round has found a better move, more time in the same round must not
