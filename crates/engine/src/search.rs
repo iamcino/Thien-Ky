@@ -80,7 +80,10 @@ impl Default for Limits {
 impl Limits {
     /// `percent` of the nodes and the time.
     fn part(self, percent: u32) -> Self {
-        let part = |time: Duration| time * percent / 100;
+        if percent == 100 {
+            return self;
+        }
+        let part = |time: Duration| time / 100 * percent;
         Self {
             nodes: match self.nodes {
                 u64::MAX => u64::MAX,
@@ -629,7 +632,7 @@ impl<'a> Run<'a> {
     fn reopen(&mut self, whole: Limits, share: u32) {
         let spent = self.started.elapsed();
         // The part of the time that belongs to what was really used.
-        let fair = spent * 100 / (100 - share).max(10);
+        let fair = spent.saturating_mul(100) / (100 - share).max(10);
         self.limits = Limits {
             time: match (whole.time, whole.aim) {
                 (Some(time), Some(_)) => Some(time.min(fair)),

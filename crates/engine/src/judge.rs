@@ -3,6 +3,8 @@
 //! Everything here follows from the moves of the game alone. So the same game
 //! always gives the same reading, also after a move was taken back or the
 //! program was started again.
+use std::time::{Duration, Instant};
+
 use tk_protocol::Side;
 use tk_search_api::StopToken;
 
@@ -15,7 +17,7 @@ use crate::{
 /// Nodes of each of the two searches a move is judged with.
 const NODES: u64 = 6_000;
 /// No move counts as costing more than this, so that one blunder is one blunder.
-pub(crate) const MOST: i32 = 200;
+pub(crate) const MOST: i32 = 100;
 /// Beyond this lead the rest of the game says little about either side.
 const DECIDED: i32 = 700;
 
@@ -24,7 +26,7 @@ const DECIDED: i32 = 700;
 pub struct Slip {
     /// Score before the move.
     pub before: i32,
-    /// What the move cost against the best one, from 0 to 200.
+    /// What the move cost against the best one, from 0 to 100.
     pub lost: i32,
 }
 
@@ -52,9 +54,16 @@ impl Judge {
         }
     }
 
-    /// Every telling move of `side` in the game so far. `None` when `stop` came
-    /// first.
-    pub fn read(&mut self, line: &Line, side: Side, stop: &StopToken) -> Option<Vec<Slip>> {
+    /// Reads the moves of `side` in the game so far. `false` when `time` or `stop`
+    /// ended it early; the next call goes on from there.
+    pub fn read(
+        &mut self,
+        line: &Line,
+        side: Side,
+        time: Option<Duration>,
+        stop: &StopToken,
+    ) -> bool {
+        let started = Instant::now();
         let mut at = Line::new(line.start().clone());
         let known = match self.read.take() {
             Some((last, watched)) if watched == side && last.start() == line.start() => {
@@ -68,21 +77,32 @@ impl Judge {
             if at.position().side_to_move() == side {
                 if ply >= known {
                     self.slips.truncate(own);
-                    let slip = self.weigh(&at, mv, stop);
-                    if stop.cancelled() {
-                        // What is there stays usable up to this move.
+                    let late = time.is_some_and(|time| started.elapsed() >= time);
+                    let slip = if late || stop.cancelled() {
+                        None
+                    } else {
+                        Some(self.weigh(&at, mv, stop))
+                    };
+                    let Some(slip) = slip.filter(|_| !stop.cancelled()) else {
                         self.read = Some((at, side));
-                        return None;
-                    }
+                        return false;
+                    };
                     self.slips.push(slip);
                 }
                 own += 1;
             }
-            at.play(mv).ok()?;
+            if at.play(mv).is_err() {
+                return false;
+            }
         }
         self.slips.truncate(own);
         self.read = Some((at, side));
-        Some(self.slips.iter().flatten().copied().collect())
+        true
+    }
+
+    /// Every telling move among those read so far.
+    pub fn slips(&self) -> Vec<Slip> {
+        self.slips.iter().flatten().copied().collect()
     }
 
     fn weigh(&mut self, line: &Line, played: tk_protocol::Move, stop: &StopToken) -> Option<Slip> {

@@ -6,7 +6,7 @@
 //! spend one common budget: how much a move may be worse than the best. A move
 //! is changed only when at least two vote for it, nobody forbids it, and what
 //! it promises is worth more than it costs against the best reply. The move
-//! chosen is then searched once more, a ply deeper than the main search went.
+//! chosen is then searched once more, as deep as the main search went.
 //!
 //! - **Trap**: replies that look natural lose something. Tried on people who look
 //!   one to six plies ahead.
@@ -136,6 +136,7 @@ impl Mood {
     /// Takes note of their last move, from our score before and after it.
     fn watch(&mut self, before: i32, value: i32, bite: i32) {
         self.heat = (self.heat - 1).max(0);
+        self.daring = None;
         let baited = std::mem::take(&mut self.baited);
         let backers = std::mem::take(&mut self.backers);
         if before.abs() >= MATE_BOUND || value.abs() >= MATE_BOUND {
@@ -201,16 +202,24 @@ impl Mood {
     }
 }
 
+/// What is remembered of one game.
+#[derive(Clone, Default)]
+struct Known {
+    /// Our last position and its score.
+    last: Option<(Line, i32)>,
+    mood: Mood,
+    /// Moves of theirs that somebody looking so many plies ahead would have played.
+    alike: [i32; GLANCES],
+    moves: i32,
+}
+
 /// The skills and what they remember of the game.
 pub struct Style {
     naive: Searcher,
     striker: Searcher,
-    /// Our last position and its score.
-    last: Option<(Line, i32)>,
-    mood: Mood,
-    /// Plies of theirs that were like those of somebody looking so far ahead.
-    alike: [i32; GLANCES],
-    moves: i32,
+    now: Known,
+    /// As it was before the last search, for when that one is asked again.
+    then: Known,
 }
 
 /// What came of asking the skills, for tools and tests.
@@ -235,19 +244,16 @@ impl Style {
         Self {
             naive: Searcher::new(1 << 18),
             striker: Searcher::new(4 << 20),
-            last: None,
-            mood: Mood::default(),
-            alike: [0; GLANCES],
-            moves: 0,
+            now: Known::default(),
+            then: Known::default(),
         }
     }
 
     /// Forgets the game before.
     pub fn new_game(&mut self) {
-        self.last = None;
         self.striker.new_game();
-        self.mood = Mood::default();
-        (self.alike, self.moves) = ([0; GLANCES], 0);
+        self.now = Known::default();
+        self.then = Known::default();
     }
 
     /// Searches with `searcher`, then lets the skills choose. With `style` at 0
@@ -268,29 +274,33 @@ impl Style {
             let finish = searcher.search(line, only, limits, options, stop, on_depth);
             return (finish, advice);
         }
-        let going = self.last.as_ref().is_some_and(|(last, _)| {
-            line.continues(last) && line.moves().len() == last.moves().len() + 2
-        });
-        if !going {
+        let same = |known: &Known| known.last.as_ref().is_some_and(|(last, _)| last == line);
+        if same(&self.now) {
+            self.now = self.then.clone();
+        }
+        let going = |known: &Known| {
+            known.last.as_ref().is_some_and(|(last, _)| {
+                line.continues(last) && line.moves().len() == last.moves().len() + 2
+            })
+        };
+        if self.now.last.is_some() && !going(&self.now) {
             self.new_game();
         }
-        self.mood.guess = options.tune.guess;
+        self.then = self.now.clone();
+        self.now.mood.guess = options.tune.guess;
         let us = line.position().side_to_move();
         let tune = &mut options.tune;
         // Against a steady hand nearly everything goes to the main search.
-        let skills = self.mood.scaled(tune.style).clamp(2, 45) as u32;
+        let skills = self.now.mood.scaled(tune.style).clamp(2, 45) as u32;
         let strike = if ripe(line.position(), us) {
-            self.mood.scaled(tune.strike).clamp(1, 45) as u32
+            self.now.mood.scaled(tune.strike).clamp(1, 45) as u32
         } else {
             0
         };
-        let before = self.last.as_ref().map(|&(_, value)| value);
-        tune.dislike_draw = match before.unwrap_or(0) {
-            ..=-50 => 0,
-            50.. => tune.dislike_draw,
-            _ => self.mood.scaled(tune.dislike_draw),
-        };
+        let before = self.now.last.as_ref().map_or(0, |&(_, value)| value);
+        tune.dislike_draw = dislike(tune.dislike_draw, before);
         let mut value = 0;
+        let mut asked = None;
         let finish = searcher.search_then(
             line,
             only,
@@ -307,34 +317,46 @@ impl Style {
                 if value.abs() < MATE_BOUND && report.depth >= LEAST_DEPTH {
                     if strike > 0 && self.strike(run, line, only, strike, report) {
                         value = report.value;
+                        advice.changed = true;
                         return true;
                     }
                     self.vote(run, line, report, &mut advice);
+                    asked = report.pv.first().copied();
                 }
-                advice.careless = self.mood.careless();
+                advice.careless = self.now.mood.careless();
                 advice.changed
             },
         );
-        if let Finish::Best { mv, report, .. } = &finish {
-            // The search went on and may have found better.
-            if !advice.changed && report.value.abs() < MATE_BOUND {
-                value = report.value;
-                self.mood.pressed = presses(line.position(), *mv);
-            }
-        }
-        self.last = match &finish {
+        self.now.last = match &finish {
             Finish::Best { .. } => Some((line.clone(), value)),
             Finish::NoMove => None,
         };
+        if let Finish::Best { mv, report, .. } = &finish {
+            // The search went on and may have found better.
+            if !advice.changed && Some(*mv) != asked && report.value.abs() < MATE_BOUND {
+                self.played(line, *mv, report.value);
+                advice.fooled = 0;
+            }
+        }
         (finish, advice)
+    }
+
+    /// Tells that `mv` was played after the last search and not the move chosen
+    /// there, with the score of the position when it is played.
+    pub(crate) fn played(&mut self, line: &Line, mv: Move, value: i32) {
+        let mood = &mut self.now.mood;
+        mood.baited = false;
+        mood.backers = [false; VOTERS];
+        mood.pressed = presses(line.position(), mv);
+        self.now.last = Some((line.clone(), value));
     }
 
     /// Reads the move the other side has just played. Returns the nodes that took.
     fn note(&mut self, line: &Line, value: i32, bite: i32, most: u64) -> u64 {
-        let Some((last, before)) = self.last.take() else {
+        let Some((last, before)) = self.now.last.take() else {
             return 0;
         };
-        self.mood.watch(before, value, bite);
+        self.now.mood.watch(before, value, bite);
         let (ours, theirs) = (
             line.moves()[last.moves().len()],
             line.moves()[last.moves().len() + 1],
@@ -344,10 +366,10 @@ impl Style {
             return 0;
         }
         let (replies, nodes) = self.naive_replies(&back, most);
-        for (alike, mv) in self.alike.iter_mut().zip(replies) {
+        for (alike, mv) in self.now.alike.iter_mut().zip(replies) {
             *alike += i32::from(mv == Some(theirs));
         }
-        self.moves += 1;
+        self.now.moves += 1;
         nodes
     }
 
@@ -383,7 +405,7 @@ impl Style {
     /// The share of their moves that somebody looking `index + 1` plies ahead would
     /// also have played, in 1024ths.
     fn share(&self, index: usize) -> i32 {
-        (self.alike[index] + 3) * 1_024 / (self.moves + 18)
+        (self.now.alike[index] + 3) * 1_024 / (self.now.moves + 18)
     }
 
     /// Looks for a mate without minding sacrifices. `true` when there is one and
@@ -398,7 +420,8 @@ impl Style {
     ) -> bool {
         let (left, stop) = run.left();
         // The skills keep their part of what is left.
-        let part = u64::from(share) * 100 / u64::from(share + self.mood.scaled(25) as u32).max(1);
+        let part = u64::from(share) * 100
+            / u64::from(share + self.now.mood.scaled(run.options().tune.style) as u32).max(1);
         let limits = Limits {
             nodes: match left.nodes {
                 u64::MAX => u64::MAX,
@@ -422,7 +445,7 @@ impl Style {
             report.value = found.value;
             return true;
         }
-        self.mood.near_miss(&found, report.value);
+        self.now.mood.near_miss(&found, report.value);
         false
     }
 
@@ -433,23 +456,17 @@ impl Style {
         let position = run.board().clone();
         let us = position.side_to_move();
         let (best, value, depth) = (report.pv[0], report.value, report.depth as i32);
-        self.mood.weak.look_over(&position);
+        self.now.mood.weak.look_over(&position);
         for mv in report.pv.iter().step_by(2).skip(1).take(3) {
-            self.mood.weak.expose(mv.to, 15, by::SEARCH);
+            self.now.mood.weak.expose(mv.to, 15, by::SEARCH);
         }
-        let mood = self.mood;
+        let mood = self.now.mood;
         let small = mood.scaled(tune.pace);
-        let mut budget = small + tune.bold * mood.careless() / 1_024;
-        if value < LOSING {
-            // Lost anyway, so the more it is lost the more may be risked.
-            budget += (LOSING - value).min(tune.desperate);
-        } else {
-            // Nothing is worth a game that is not yet lost.
-            budget = budget.min(value - LOSING);
-        }
-        let floor = value - budget;
+        let budget = small + tune.bold * mood.careless() / 1_024;
+        let floor = value - allowed(budget, value, tune.desperate);
         let ply = run.played();
         let aim = mood.weak.aim(&position, us);
+        let space = room(&position, us);
         // Stretches of five moves, by no rule that could be seen through.
         let wave = mix(u64::from(tune.luck as u32) ^ mix(ply as u64 / 10)).is_multiple_of(2);
         let patient = mood.heat == 0 && value.abs() < 300;
@@ -498,7 +515,7 @@ impl Style {
                 marks[STRIKE] = 20;
             }
             if patient && !pressing {
-                marks[PATIENCE] = room(after, us);
+                marks[PATIENCE] = room(after, us) - space;
             }
             seen.push(Seen {
                 mv,
@@ -536,7 +553,7 @@ impl Style {
         seen[1..].sort_by_key(|other| -promise(&other.marks, &plain_marks).0);
         // The marks of the best move, which all others are held against.
         let mut base: Option<[i32; VOTERS]> = None;
-        let mut plain: Option<i32> = None;
+        let mut plain: Option<Vec<i32>> = None;
         let start = run.left().0;
         for Seen {
             mv,
@@ -578,15 +595,17 @@ impl Style {
                 if plain.is_none() {
                     let mut other = line.clone();
                     if other.play(best).is_ok() {
-                        plain = self.second_look(run, &other);
+                        plain = Some(self.second_look(run, &other));
                     }
                 }
-                if let (Some(plain), Some(second)) = (plain, self.second_look(run, &next)) {
+                let second = self.second_look(run, &next);
+                // Two depths would be compared otherwise.
+                let both = plain.iter().flatten().zip(&second).last();
+                if let Some((plain, second)) = both {
                     votes[SECOND] = ((second - plain) * VOTE / SIZE[SECOND]).clamp(-VOTE, VOTE);
                 }
             }
-            let agreed = votes.iter().filter(|&&vote| vote >= FOR).count();
-            if agreed < 2 || votes[SECOND] <= -VOTE || votes[RULES] <= -VOTE {
+            if !approved(&votes) {
                 continue;
             }
             let Some(price) = price(run, mv, depth - 4, value, floor) else {
@@ -613,11 +632,11 @@ impl Style {
                 _ => chosen = own,
             }
         }
-        self.mood.baited = chosen.fooled > 0;
-        self.mood.pressed = chosen.pressing;
-        self.mood.backers = chosen.backers;
+        self.now.mood.baited = chosen.fooled > 0;
+        self.now.mood.pressed = chosen.pressing;
+        self.now.mood.backers = chosen.backers;
         if let Some(lure) = chosen.lure {
-            self.mood.weak.expose(lure, 20, by::TRAP);
+            self.now.mood.weak.expose(lure, 20, by::TRAP);
         }
         advice.fooled = chosen.fooled;
         if chosen.mv != best {
@@ -640,7 +659,7 @@ impl Style {
                 Some(&(_, gain)) => gain,
                 None => {
                     let score =
-                        run.after(&[mv, reply], depth - 3, value + least - 1, value + PRIZE);
+                        run.after(&[mv, reply], depth - 6, value + least - 1, value + PRIZE);
                     let gain = score.map_or(0, |score| (score - value).min(PRIZE));
                     let gain = if gain >= least { gain } else { 0 };
                     known.push((reply, gain));
@@ -658,9 +677,9 @@ impl Style {
         bait
     }
 
-    /// Our score after a move of ours by the engine at its simplest, to check the
-    /// main search by quite another way of looking.
-    fn second_look(&mut self, run: &mut Run, next: &Line) -> Option<i32> {
+    /// Our score after a move of ours by the engine at its simplest, ply by ply, to
+    /// check the main search by quite another way of looking.
+    fn second_look(&mut self, run: &mut Run, next: &Line) -> Vec<i32> {
         let limits = Limits {
             depth: 5,
             nodes: run.left().0.nodes.min(10_000),
@@ -668,17 +687,40 @@ impl Style {
         };
         self.naive.new_game();
         let stop = StopToken::default();
-        match self
+        let mut rounds = Vec::new();
+        let finish = self
             .naive
-            .search(next, None, limits, Options::PLAIN, &stop, |_| {})
-        {
-            Finish::Best { report, .. } => {
-                run.spend(report.nodes);
-                (report.depth > 0).then_some(-report.value)
-            }
-            Finish::NoMove => None,
+            .search(next, None, limits, Options::PLAIN, &stop, |report| {
+                rounds.push(-report.value);
+            });
+        if let Finish::Best { report, .. } = finish {
+            run.spend(report.nodes);
         }
+        rounds
     }
+}
+
+/// How much worse than `value` a move may be. Lost, the more it is lost the more
+/// may be risked, up to `desperate`. Nothing is worth bringing down a game that is
+/// not yet lost.
+fn allowed(budget: i32, value: i32, desperate: i32) -> i32 {
+    if value < LOSING {
+        budget + (LOSING - value).min(desperate)
+    } else {
+        budget.min(value - LOSING)
+    }
+}
+
+/// Draws are disliked in full from half a pawn ahead, not at all from half a pawn
+/// behind.
+fn dislike(most: i32, value: i32) -> i32 {
+    most * (value.clamp(-50, 50) + 50) / 100
+}
+
+/// At least two for it, and neither the second look nor the rules forbid it.
+fn approved(votes: &[i32; VOTERS]) -> bool {
+    let agreed = votes.iter().filter(|&&vote| vote >= FOR).count();
+    agreed >= 2 && votes[SECOND] > -VOTE && votes[RULES] > -VOTE
 }
 
 /// A move and what the skills see at a glance.
@@ -741,5 +783,136 @@ fn rules(run: &mut Run, position: &Position, mv: Move, value: i32) -> i32 {
         0
     } else {
         -value.min(100) * i32::from(quiet - 50).min(50) / 50
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The other side plays `moves` moves that lose `loss` each.
+    fn after(mood: &mut Mood, moves: usize, loss: i32) {
+        for _ in 0..moves {
+            mood.watch(0, loss, 80);
+        }
+    }
+
+    #[test]
+    fn boldness_follows_what_the_other_side_shows() {
+        let mut mood = Mood::default();
+        assert_eq!(mood.careless(), 0);
+        after(&mut mood, 10, 20);
+        assert_eq!(mood.careless(), 0, "small differences are noise");
+        after(&mut mood, 10, 100);
+        let bold = mood.careless();
+        assert!(bold > 500, "{bold}");
+        // Weak at first, then steady: may have been pretending.
+        after(&mut mood, 20, 0);
+        assert!(mood.careless() < bold / 2);
+    }
+
+    #[test]
+    fn who_steps_around_traps_is_not_careless() {
+        let (mut honest, mut sly) = (Mood::default(), Mood::default());
+        for (mood, step) in [(&mut honest, 100), (&mut sly, 50)] {
+            for turn in 0..16 {
+                mood.baited = turn % 2 == 0;
+                mood.watch(0, step, 80);
+            }
+        }
+        assert!(honest.bite() > sly.bite());
+        assert!(honest.careless() > 2 * sly.careless());
+    }
+
+    #[test]
+    fn a_daring_move_is_for_one_turn() {
+        let mut mood = Mood {
+            daring: "e2e4".parse().ok(),
+            ..Mood::default()
+        };
+        mood.watch(0, 0, 80);
+        assert_eq!(mood.daring, None);
+    }
+
+    #[test]
+    fn every_element_keeps_a_voice() {
+        for lead in 0..5 {
+            assert!((0..5).all(|element| strength(lead, element) >= 512));
+            assert_eq!(strength(lead, lead), 1_536);
+            // Fed by the leader against held down by it.
+            assert_eq!(strength(lead, (lead + 1) % 5), 1_229);
+            assert_eq!(strength(lead, (lead + 2) % 5), 512);
+            assert_eq!(strength(lead, (lead + 3) % 5), 768);
+            assert_eq!(strength(lead, (lead + 4) % 5), 1_024);
+        }
+        let mood = Mood::default();
+        assert_eq!(leader(&Position::start(), 0, 0, &mood), WOOD);
+        assert_eq!(leader(&Position::start(), 30, 0, &mood), WATER);
+        assert_eq!(leader(&Position::start(), 0, 200, &mood), EARTH);
+        let ending = Position::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 0 1").unwrap();
+        assert_eq!(leader(&ending, 90, 0, &mood), METAL);
+    }
+
+    #[test]
+    fn what_a_move_may_cost() {
+        assert_eq!(allowed(70, 0, 120), 70);
+        assert_eq!(allowed(70, -80, 120), 40, "never below the line");
+        assert_eq!(allowed(70, -120, 120), 0);
+        assert_eq!(allowed(10, -150, 120), 40, "more when lost");
+        assert_eq!(allowed(10, -900, 120), 130, "but not without end");
+    }
+
+    #[test]
+    fn two_votes_and_no_veto() {
+        let votes = |pairs: &[(usize, i32)]| {
+            let mut votes = [0; VOTERS];
+            for &(voter, vote) in pairs {
+                votes[voter] = vote;
+            }
+            approved(&votes)
+        };
+        assert!(!votes(&[(TRAP, VOTE)]));
+        assert!(!votes(&[(TRAP, VOTE), (TEMPO, FOR - 1)]));
+        assert!(votes(&[(TRAP, VOTE), (TEMPO, FOR)]));
+        assert!(votes(&[(TRAP, VOTE), (TEMPO, FOR), (SECOND, 1 - VOTE)]));
+        assert!(!votes(&[(TRAP, VOTE), (TEMPO, FOR), (SECOND, -VOTE)]));
+        assert!(!votes(&[(TRAP, VOTE), (TEMPO, FOR), (RULES, -VOTE)]));
+    }
+
+    #[test]
+    fn draws_are_welcome_when_worse() {
+        let all = [-200, -50, 0, 50, 900].map(|value| dislike(30, value));
+        assert_eq!(all, [0, 0, 15, 30, 30]);
+    }
+
+    /// Asking again, as after a cancel, reads the same game and not a new one.
+    #[test]
+    fn asking_twice_changes_nothing() {
+        let mut options = Options::default();
+        options.tune = options.tune.cunning();
+        let limits = Limits {
+            nodes: 20_000,
+            ..Limits::default()
+        };
+        let stop = StopToken::default();
+        let mut line = Line::new(Position::start());
+        let (mut style, mut searcher) = (Style::new(), Searcher::new(1 << 20));
+        for mv in ["e2e4", "f7f6", "d2d4", "g7g5"] {
+            if line.moves().len().is_multiple_of(2) {
+                style.search(&mut searcher, &line, None, limits, options, &stop, |_| {});
+            }
+            line.play(mv.parse().unwrap()).unwrap();
+        }
+        let ask = |style: &mut Style, searcher: &mut Searcher| {
+            searcher.new_game();
+            style
+                .search(searcher, &line, None, limits, options, &stop, |_| {})
+                .1
+        };
+        let first = ask(&mut style, &mut searcher);
+        let moves = style.now.moves;
+        assert!(moves > 0);
+        assert_eq!(ask(&mut style, &mut searcher), first);
+        assert_eq!(style.now.moves, moves);
     }
 }

@@ -67,8 +67,8 @@ fn game(strength: Strength, seed: u64) -> Vec<tk_engine::Slip> {
     let mut judge = Judge::new();
     let mut slips = Vec::new();
     for side in [Side::White, Side::Black] {
-        let read = judge.read(&line, side, &stop).unwrap_or_default();
-        slips.extend(read.into_iter().skip(3));
+        judge.read(&line, side, None, &stop);
+        slips.extend(judge.slips().into_iter().skip(3));
     }
     slips
 }

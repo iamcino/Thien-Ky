@@ -11,7 +11,7 @@
 //! The scheme and the shape of these numbers come from `gentle.rs` and `level.rs`
 //! of Dịch Trận (d11c2b2). The scale is measured anew for chess, the limits on a
 //! glanced move are tighter, and [`Auto`] adjusting during a game is new.
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tk_protocol::Move;
 use tk_search_api::StopToken;
@@ -72,13 +72,17 @@ pub struct Manner {
 /// Below this notch the machine is for people who have just learnt the moves.
 const LOW: u32 = 400;
 /// Less than a knight or a bishop, so that no glance gives a piece away.
-const MOST_SLACK: i32 = 250;
+const MOST_SLACK: i32 = 220;
 /// From here on a game counts as won,
 const WON: i32 = 150;
 /// and a glanced move must keep at least this much of it.
 const KEPT: i32 = 60;
-/// Nodes to check a glanced move with, at least.
-const CHECK: u64 = 2_000;
+/// Nodes to check a move with, at least.
+const CHECK: u64 = 4_000;
+/// Nodes of one glance at most.
+const GLANCE: u64 = 20_000;
+/// From this many nodes on the search gets deep enough for style.
+const STYLED: u64 = 16_000;
 
 impl Manner {
     /// The manner at a notch, in hundredths. From notch 400 on every hundred
@@ -92,7 +96,7 @@ impl Manner {
             glance: 100 + x / 3,
             trades: (x * 5 / 3).min(1_000),
             whim: low * 2,
-            slack: (MOST_SLACK - x as i32 * 3 / 20).max(80),
+            slack: (MOST_SLACK - x as i32 / 8).max(80),
         }
     }
 }
@@ -139,16 +143,24 @@ impl Rival {
         let Some(manner) = strength.manner() else {
             return self.think(line, only, limits, options, stop, on_depth);
         };
+        let mut options = options;
+        if manner.nodes < STYLED {
+            // Style needs a deep search first and would only take nodes from it.
+            options.tune.style = 0;
+            options.tune.dislike_draw = 0;
+        }
         let started = Instant::now();
-        let whole = limits.time;
-        // What is left of the time, for all that comes after the search.
-        let rest = || whole.map(|time| time.saturating_sub(started.elapsed()));
-        let limits = Limits {
-            nodes: limits.nodes.min(manner.nodes),
+        let mut spent = 0;
+        // What is left for all that comes after the search.
+        let rest = |spent: u64, most: u64| Limits {
+            nodes: limits.nodes.saturating_sub(spent).min(most),
+            time: limits
+                .time
+                .map(|time| time.saturating_sub(started.elapsed())),
             threads: 1,
             ..limits
         };
-        let finish = self.think(line, only, limits, options, stop, on_depth);
+        let finish = self.think(line, only, rest(0, manner.nodes), options, stop, on_depth);
         let Finish::Best {
             mv,
             report,
@@ -157,56 +169,71 @@ impl Rival {
         else {
             return finish;
         };
+        let first = *mv;
+        spent += report.nodes;
         let luck = Luck::new(seed, line);
-        if luck.part(0, 1_000) >= manner.lapse || mate_distance(report.value).is_some() {
+        let glances = luck.part(0, 1_000) < manner.lapse;
+        if mate_distance(report.value).is_some() || !glances && manner.nodes >= CHECK {
             return finish;
         }
-        let Some(glanced) = self.glance(line, only, manner, luck, rest(), stop) else {
-            return finish;
-        };
-        if glanced == *mv {
-            return finish;
+        let mut wanted = first;
+        if glances {
+            let look = rest(spent, GLANCE);
+            let (glanced, nodes) = self.glance(line, only, manner, luck, look, stop);
+            spent += nodes;
+            wanted = glanced.unwrap_or(first);
+            if wanted == first && manner.nodes >= CHECK {
+                return with_nodes(finish, spent, stop);
+            }
         }
-        let check = Limits {
-            nodes: manner.nodes.max(CHECK),
-            ..limits
-        };
-        let mut least = report.value - manner.slack;
-        if report.value >= WON {
-            least = least.max(KEPT);
-        }
-        let (mv, nodes) = (*mv, report.nodes);
-        // Weighed with the same care, or two depths would be compared.
+        // The best move and the one wanted, both weighed with the same care. A few
+        // nodes find a poor move often enough, so that one is checked as well.
         let mut plain = options;
         plain.tune.style = 0;
-        let mut weigh = |mv| {
+        let check = manner.nodes.max(CHECK);
+        let mut weigh = |only: Option<&[Move]>, spent: &mut u64| {
             self.glancer.new_game();
-            let check = Limits {
-                time: rest(),
-                ..check
-            };
-            self.glancer
-                .search(line, Some(&[mv]), check, plain, stop, |_| {})
-        };
-        let best = weigh(mv);
-        match (weigh(glanced), best) {
-            (
+            let look = rest(*spent, check);
+            match self.glancer.search(line, only, look, plain, stop, |_| {}) {
                 Finish::Best {
-                    report: after,
-                    cancelled: false,
-                    ..
-                },
-                Finish::Best { report: best, .. },
-            ) if after.value >= least.max(best.value - manner.slack) => Finish::Best {
-                mv: glanced,
-                report: Report {
-                    nodes: nodes + after.nodes + best.nodes,
-                    ..after
-                },
-                cancelled: false,
-            },
-            _ => finish,
+                    mv,
+                    report,
+                    cancelled,
+                } => {
+                    *spent += report.nodes;
+                    // Without a finished round there is nothing to go by.
+                    (report.depth > 0 && !cancelled).then_some((mv, report))
+                }
+                Finish::NoMove => None,
+            }
+        };
+        let Some((best, top)) = weigh(only, &mut spent) else {
+            return with_nodes(finish, spent, stop);
+        };
+        let mut chosen = (best, top.clone());
+        if wanted != best {
+            let least = top.value - manner.slack;
+            let least = if top.value >= WON {
+                least.max(KEPT)
+            } else {
+                least
+            };
+            match weigh(Some(&[wanted]), &mut spent) {
+                Some((_, after)) if after.value >= least => chosen = (wanted, after),
+                Some(_) => {}
+                None => return with_nodes(finish, spent, stop),
+            }
         }
+        let (mv, report) = chosen;
+        if mv != first && options.tune.style > 0 {
+            self.style.played(line, mv, top.value);
+        }
+        let finish = Finish::Best {
+            mv,
+            report,
+            cancelled: false,
+        };
+        with_nodes(finish, spent, stop)
     }
 
     fn think(
@@ -231,27 +258,25 @@ impl Rival {
             .0
     }
 
-    /// The move that comes to mind first.
+    /// The move that comes to mind first, and the nodes it took.
     fn glance(
         &mut self,
         line: &Line,
         only: Option<&[Move]>,
         manner: Manner,
         luck: Luck,
-        time: Option<Duration>,
+        limits: Limits,
         stop: &StopToken,
-    ) -> Option<Move> {
+    ) -> (Option<Move>, u64) {
         if luck.part(1, 1_000) < manner.whim {
             let mut moves = line.position().legal_moves().to_vec();
             moves.retain(|mv| only.is_none_or(|only| only.contains(mv)));
             let place = luck.part(2, moves.len().max(1) as u32);
-            return moves.get(place as usize).copied();
+            return (moves.get(place as usize).copied(), 0);
         }
         let look = Limits {
             depth: 1 + luck.part(3, manner.glance) / 100,
-            nodes: 20_000,
-            time,
-            ..Limits::default()
+            ..limits
         };
         let options = Options {
             quiescence: luck.part(4, 1_000) < manner.trades,
@@ -259,9 +284,21 @@ impl Rival {
         };
         self.glancer.new_game();
         match self.glancer.search(line, only, look, options, stop, |_| {}) {
-            Finish::Best { mv, .. } => Some(mv),
-            Finish::NoMove => None,
+            Finish::Best { mv, report, .. } => (Some(mv), report.nodes),
+            Finish::NoMove => (None, 0),
         }
+    }
+}
+
+/// The result of several searches together.
+fn with_nodes(finish: Finish, nodes: u64, stop: &StopToken) -> Finish {
+    match finish {
+        Finish::Best { mv, report, .. } => Finish::Best {
+            mv,
+            report: Report { nodes, ..report },
+            cancelled: stop.cancelled(),
+        },
+        Finish::NoMove => Finish::NoMove,
     }
 }
 

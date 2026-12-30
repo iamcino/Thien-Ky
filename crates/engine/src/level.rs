@@ -84,32 +84,32 @@ impl Level {
         for slip in slips {
             lost = lost * FADE + f64::from(slip.lost.clamp(0, MOST));
             weight = weight * FADE + 1.0;
-            let shown = points + shown_by(lost / weight) - shown_by(usual);
+            let shown = points + TRUST * worth(points) * (usual - lost / weight);
             let goal = f64::from(self.against(shown, rating.points()).points());
-            let goal = goal.clamp(
-                f64::from(start.points()) - LOWER,
-                f64::from(start.points()) + HIGHER,
-            );
             // Somebody who gives points away and is still not worse needs no help.
-            let least = if slip.before - slip.lost >= 0 {
+            let help = if slip.before - slip.lost >= 0 {
                 0.0
             } else {
-                -DOWN
+                LOWER
             };
-            now += (goal - now).clamp(least, UP);
+            let start = f64::from(start.points());
+            let goal = goal.clamp(start - help, start + HIGHER);
+            now += (goal - now).clamp(-PACE, PACE);
         }
         Strength::new(now.round() as i32)
     }
 }
 
-/// The usual loss counts like this many moves before the first one is seen.
-const PRIOR: f64 = 8.0;
+/// The usual loss counts like this many moves before the first one is seen, or
+/// a single blunder would say too much.
+const PRIOR: f64 = 12.0;
 /// Each move counts this much less with every later one.
-const FADE: f64 = 11.0 / 12.0;
-/// Auto moves up or down by at most this much per move. Down is slower, so that
-/// losing on purpose does not pay.
-const UP: f64 = 40.0;
-const DOWN: f64 = 20.0;
+const FADE: f64 = 0.98;
+/// One game says only so much: losses vary far more from move to move than they
+/// do from player to player.
+const TRUST: f64 = 0.6;
+/// Auto moves up or down by at most this much per move.
+const PACE: f64 = 30.0;
 /// And never further than this from where the game began.
 const HIGHER: f64 = 600.0;
 const LOWER: f64 = 200.0;
@@ -129,12 +129,18 @@ fn usual_loss(points: f64) -> f64 {
     along(LOSSES.iter().copied(), points)
 }
 
-/// The strength that such a loss per move speaks for.
-fn shown_by(loss: f64) -> f64 {
-    along(
-        LOSSES.iter().rev().map(|&(points, loss)| (loss, points)),
-        loss,
-    )
+/// By how many points somebody at `points` is stronger for each centipawn less
+/// lost per move.
+fn worth(points: f64) -> f64 {
+    let pairs = LOSSES.windows(2);
+    let last = pairs.len() - 1;
+    let found = LOSSES
+        .windows(2)
+        .enumerate()
+        .find(|(index, pair)| points < pair[1].0 || *index == last);
+    found.map_or(0.0, |(_, pair)| {
+        ((pair[1].0 - pair[0].0) / (pair[0].1 - pair[1].1)).min(40.0)
+    })
 }
 
 /// Reads `x` off a line through `knots`, which ascend. Flat beyond both ends.
@@ -186,12 +192,36 @@ impl Rating {
         }
     }
 
+    /// From what [`Self::exact`], [`Self::games`] and [`Self::streak`] gave. All
+    /// three decide how far the next game moves the points.
+    pub fn restore(exact: f64, games: u32, streak: i32) -> Self {
+        let points = if exact.is_nan() {
+            f64::from(START)
+        } else {
+            exact
+        };
+        Self {
+            points: points.clamp(RANGE.0, RANGE.1),
+            games,
+            streak,
+        }
+    }
+
     pub fn points(self) -> i32 {
         self.points.round() as i32
     }
 
+    pub fn exact(self) -> f64 {
+        self.points
+    }
+
     pub fn games(self) -> u32 {
         self.games
+    }
+
+    /// Games won in a row, or lost in a row when negative.
+    pub fn streak(self) -> i32 {
+        self.streak
     }
 
     /// After a game against a machine of strength `rival`, for Auto the mean of
@@ -204,12 +234,12 @@ impl Rating {
         let half = half.min(2);
         let expected = share(self.points - f64::from(rival.points()));
         let streak = match half {
-            2 => self.streak.max(0) + 1,
-            0 => self.streak.min(0) - 1,
+            2 => self.streak.max(0).saturating_add(1),
+            0 => self.streak.min(0).saturating_sub(1),
             _ => 0,
         };
         let likely = if streak > 0 { expected } else { 1.0 - expected };
-        let hurry = match likely.powi(streak.abs()) {
+        let hurry = match likely.powi(streak.saturating_abs()) {
             ..0.03 => 4.0,
             ..0.1 => 2.0,
             _ => 1.0,
@@ -287,7 +317,7 @@ mod tests {
                 let lost = if turn / 10 % 2 == 0 { 0 } else { MOST };
                 game.push(Slip { before: -200, lost });
                 let now = auto(points, &game);
-                assert!((now - last).abs() <= UP as i32 + 1, "{last} to {now}");
+                assert!((now - last).abs() <= PACE as i32 + 1, "{last} to {now}");
                 assert!(now >= start - LOWER as i32 - 1 && now <= start + HIGHER as i32 + 1);
                 last = now;
             }
@@ -303,15 +333,61 @@ mod tests {
         }
     }
 
+    /// Real moves mostly lose nothing and now and then much. That alone must not
+    /// carry Auto away from where it began.
+    #[test]
+    fn auto_is_not_carried_away_by_luck() {
+        for before in [-300, 0, 300] {
+            for points in [300, 700, 1_100] {
+                let usual = usual_loss(f64::from(points));
+                let (mut seed, mut sum) = (9u64, 0);
+                for _ in 0..200 {
+                    let mut game = Vec::new();
+                    for _ in 0..40 {
+                        seed = seed.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(11);
+                        let x = ((seed >> 40) % 1_000) as f64 / 1_000.0;
+                        // From 30 to 90, so often that the mean is the usual.
+                        let often = usual / 60.0;
+                        let lost = if x < often {
+                            30.0 + 60.0 * x / often
+                        } else {
+                            0.0
+                        };
+                        let lost = lost.round() as i32;
+                        game.push(Slip { before, lost });
+                    }
+                    sum += auto(points, &game) - auto(points, &[]);
+                }
+                let mean = sum / 200;
+                assert!(mean.abs() < 60, "{points} points from {before}: {mean}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rating_can_be_stored() {
+        let mut rating = Rating::default();
+        for half in [2, 2, 0, 1, 2, 2, 2] {
+            rating = rating.after(Strength::new(700), half);
+            let back = Rating::restore(rating.exact(), rating.games(), rating.streak());
+            assert_eq!(back, rating);
+        }
+        let odd = Rating::restore(f64::NAN, 3, 0);
+        assert_eq!(odd.points(), START);
+        assert_eq!(Rating::restore(1e300, 3, 0).points(), 3_000);
+    }
+
     #[test]
     fn losing_on_purpose_does_not_pay() {
         // Throwing points away while still ahead changes nothing.
         assert_eq!(auto(1_200, &slips(10, 400, 150)), auto(1_200, &[]));
-        // Blunders at first, then play far above the points: soon above the start.
+        // Blunders at first, then perfect play: most of the help is gone soon.
         let mut game = slips(6, -100, MOST);
         assert!(auto(1_200, &game) < auto(1_200, &[]));
+        let low = auto(1_200, &game);
         game.extend(slips(25, -300, 0));
-        assert!(auto(1_200, &game) >= auto(1_200, &[]));
+        let (late, start) = (auto(1_200, &game), auto(1_200, &[]));
+        assert!(late > low + 50, "{start} {low} {late}");
         // One blunder is one blunder, however large.
         let one = |lost| auto(1_200, &[Slip { before: -900, lost }]);
         assert_eq!(one(MOST), one(5_000));
@@ -344,7 +420,10 @@ mod tests {
         assert_eq!(usual_loss(-500.0), 57.0);
         assert_eq!(usual_loss(750.0), 26.0);
         assert_eq!(usual_loss(5_000.0), 6.0);
-        assert_eq!(shown_by(26.0), 750.0);
-        assert_eq!((shown_by(0.0), shown_by(500.0)), (1_500.0, 0.0));
+        assert_eq!(
+            (worth(-9.0), worth(100.0), worth(700.0)),
+            (24.0, 24.0, 25.0)
+        );
+        assert_eq!((worth(1_300.0), worth(9_000.0)), (40.0, 40.0));
     }
 }

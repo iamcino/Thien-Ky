@@ -50,7 +50,7 @@ Máy giữ cho người chơi một phần điểm, thắng tính 100%, hòa 50%
 | `Auto` | 68% khi mới chơi, xuống 54% khi đã giỏi | Đổi từng nước theo ván đang đánh |
 | `Sovereign` (Thiên Vương) | Không giữ tỉ lệ | Hết sức, không nhìn điểm của ai |
 
-Nhường bằng cách nghĩ ít hơn và thỉnh thoảng nhìn vội. Nước nhìn vội được kiểm lại, không mất quá 250 điểm (chưa tới một quân nhẹ), và ván đang thắng rõ thì phải còn hơn. Tỉ lệ trên là đích tính từ thang sức đo bằng máy tự đấu, **chưa đo với người thật**.
+Nhường bằng cách nghĩ ít hơn và thỉnh thoảng nhìn vội. Nước nhìn vội được kiểm lại, không mất quá 220 điểm theo cách kiểm đó (chưa tới một quân nhẹ), và ván đang thắng rõ thì phải còn hơn. Tỉ lệ trên là đích tính từ thang sức đo bằng máy tự đấu, **chưa đo với người thật**.
 
 **Auto trong ván:** `Judge` tìm hai lần cho mỗi nước của người chơi, bằng số nút cố định, để biết nước đó mất bao nhiêu điểm. Mất ít hơn thường lệ thì máy lên tối đa 40 điểm sức mỗi nước, nhiều hơn thì xuống tối đa 20, và chỉ xuống khi người chơi đang kém. Cả ván không lên quá 600 hay xuống quá 200 so với lúc đầu, nên Auto có thể mạnh hơn Khó với người chơi giỏi, còn cố tình đi dở thì không lợi. `Judge` không phân biệt được những người mạnh hơn chính nó, nên với người rất mạnh Auto gần như giữ nguyên sức ban đầu.
 

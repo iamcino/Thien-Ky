@@ -79,9 +79,10 @@ impl SearchEngine for Player {
 /// Plays against a person: at the strength of its level, with style, and as Auto
 /// following the player through the game.
 ///
-/// Everything it does follows from the game, the level, the rating and the seed.
-/// So a new `Machine` made for every move plays the same strengths as one that
-/// was kept, only its style then knows less about the other side.
+/// Keep one for each game. Its strength follows from the game, the level, the
+/// rating and the seed, so a new one made later goes on with the same strength,
+/// if it gets the time to read the game. Its style then has to get to know the
+/// other side again.
 pub struct Machine {
     rival: Rival,
     judge: Judge,
@@ -126,6 +127,7 @@ impl SearchEngine for Machine {
     type Move = Move;
 
     /// As [`Player`]. The strength may end the search long before the budget does.
+    /// Nodes spent on reading the player do not count against a budget in nodes.
     fn search(
         &mut self,
         game: &Game,
@@ -136,27 +138,32 @@ impl SearchEngine for Machine {
             return Err(SearchError::Cancelled);
         }
         let started = Instant::now();
+        let mut limits = limits(budget, self.threads);
         let line = Line::from(game);
-        let us = line.position().side_to_move();
-        let strength = if self.level == Level::Auto {
-            let slips = self
-                .judge
-                .read(&line, opponent(us), stop)
-                .ok_or(SearchError::Cancelled)?;
-            self.level.next(self.rating, &slips)
-        } else {
-            self.level.strength(self.rating)
-        };
+        let roots = game.legal_moves();
+        if roots.is_empty() {
+            return Ok(report(game, Finish::NoMove));
+        }
+        let mut strength = self.level.strength(self.rating);
+        if self.level == Level::Auto {
+            let player = opponent(line.position().side_to_move());
+            // A long game that is new to this machine takes a while to read. Most of
+            // the time belongs to the move.
+            let time = limits.time.map(|time| time / 3);
+            let whole = self.judge.read(&line, player, time, stop);
+            strength = match self.used {
+                Some(used) if !whole => used,
+                _ => self.level.next(self.rating, &self.judge.slips()),
+            };
+        }
         self.used = Some(strength);
         let mut options = Options::default();
         options.tune = options.tune.cunning();
         options.tune.luck = (mix(self.seed) % 1_000_000) as i32;
-        let mut limits = limits(budget, self.threads);
         // Reading the player also took time from this move.
         limits.time = limits
             .time
             .map(|time| time.saturating_sub(started.elapsed()));
-        let roots = game.legal_moves();
         let finish = self.rival.choose(
             &line,
             Some(&roots),

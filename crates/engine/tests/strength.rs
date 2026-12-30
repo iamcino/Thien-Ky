@@ -1,5 +1,8 @@
 //! Playing below full strength, reading a player, and the machine as a whole.
-use std::num::NonZeroU64;
+use std::{
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
 
 use tk_engine::{
     Finish, Judge, Level, Limits, Line, Machine, Options, Rating, Rival, Searcher, Strength,
@@ -85,8 +88,8 @@ fn even_the_weakest_gives_no_piece_for_nothing() {
             let best = value(&at, None);
             if best.abs() < 600 {
                 let lost = best - value(&at, Some(mv));
-                // 250 by its own shallow count.
-                assert!(lost < 420, "{}: {mv} loses {lost}", at.position());
+                // 220 by its own shallow count, and two searches never agree.
+                assert!(lost < 400, "{}: {mv} loses {lost}", at.position());
                 moved += i32::from(lost > 60);
             }
             at.play(mv).unwrap();
@@ -162,37 +165,48 @@ fn manners_grow_with_strength() {
 fn reading_goes_on_where_it_stopped() {
     let game = record(Strength::new(600), 5, 40);
     let stop = StopToken::default();
-    let fresh = |line: &Line| Judge::new().read(line, Side::Black, &stop).unwrap();
+    let read = |judge: &mut Judge, line: &Line, side| {
+        assert!(judge.read(line, side, None, &stop));
+        judge.slips()
+    };
+    let fresh = |line: &Line| read(&mut Judge::new(), line, Side::Black);
     let mut kept = Judge::new();
     let mut at = Line::new(Position::start());
     for (ply, &mv) in game.moves().iter().enumerate() {
         at.play(mv).unwrap();
         if ply % 9 == 0 {
-            assert_eq!(kept.read(&at, Side::Black, &stop).unwrap(), fresh(&at));
+            assert_eq!(read(&mut kept, &at, Side::Black), fresh(&at));
         }
     }
-    let all = kept.read(&game, Side::Black, &stop).unwrap();
+    let all = read(&mut kept, &game, Side::Black);
     assert_eq!(all, fresh(&game));
     assert!(all.iter().any(|slip| slip.lost > 0));
-    assert!(all.iter().all(|slip| (0..=200).contains(&slip.lost)));
+    assert!(all.iter().all(|slip| (0..=100).contains(&slip.lost)));
     // Moves taken back, another move played instead, then the other side read.
     let mut back = Line::new(Position::start());
     for &mv in &game.moves()[..21] {
         back.play(mv).unwrap();
     }
-    assert_eq!(kept.read(&back, Side::Black, &stop).unwrap(), fresh(&back));
+    assert_eq!(read(&mut kept, &back, Side::Black), fresh(&back));
     let other = back.position().legal_moves()[0];
     back.play(other).unwrap();
-    assert_eq!(kept.read(&back, Side::Black, &stop).unwrap(), fresh(&back));
+    assert_eq!(read(&mut kept, &back, Side::Black), fresh(&back));
     assert_eq!(
-        kept.read(&back, Side::White, &stop).unwrap(),
-        Judge::new().read(&back, Side::White, &stop).unwrap()
+        read(&mut kept, &back, Side::White),
+        read(&mut Judge::new(), &back, Side::White)
     );
     // Stopped halfway, it finishes later with the same result.
     let halt = StopToken::default();
     halt.cancel();
-    assert_eq!(kept.read(&game, Side::Black, &halt), None);
-    assert_eq!(kept.read(&game, Side::Black, &stop).unwrap(), all);
+    assert!(!kept.read(&game, Side::Black, None, &halt));
+    let little = Some(Duration::from_millis(3));
+    let mut parts = 0;
+    while !kept.read(&game, Side::Black, little, &stop) {
+        assert!(all.starts_with(&kept.slips()) && parts < 1_000);
+        parts += 1;
+    }
+    assert!(parts > 0);
+    assert_eq!(read(&mut kept, &game, Side::Black), all);
 }
 
 #[test]
@@ -220,7 +234,7 @@ fn auto_can_be_worked_out_again() {
         };
         game.play(mv).unwrap();
     }
-    assert!(all.windows(2).all(|pair| (pair[0] - pair[1]).abs() <= 41));
+    assert!(all.windows(2).all(|pair| (pair[0] - pair[1]).abs() <= 31));
     assert!(all.last() > all.first(), "{all:?}");
 }
 
@@ -231,7 +245,7 @@ fn the_machine_keeps_the_rules_of_the_seam() {
         let mut machine = Machine::new(1 << 20, level, Rating::default(), 1);
         let mut game = Game::new(Ruleset::Fide2023);
         let report = machine.search(&game, budget(30_000), &stop).unwrap();
-        assert!(report.nodes <= 60_000 && report.best.is_some());
+        assert!(report.nodes <= 30_000 && report.best.is_some());
         let odd: Move = "a2a3".parse().unwrap();
         game.claim_draw(Side::White, DrawClaim::Threefold, Some(odd))
             .unwrap();
@@ -246,5 +260,123 @@ fn the_machine_keeps_the_rules_of_the_seam() {
         game.resign(Side::White).unwrap();
         let over = machine.search(&game, budget(5_000), &stop).unwrap();
         assert_eq!(over.best, None);
+    }
+}
+
+#[test]
+fn budgets_hold_at_every_strength() {
+    let line = line("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5");
+    let stop = StopToken::default();
+    let mut options = Options::default();
+    options.tune = options.tune.cunning();
+    let mut rival = Rival::new(1 << 20);
+    for points in (0..=Strength::FULL.points()).step_by(150) {
+        for budget in [1, 300, 2_500, 9_000, 40_000] {
+            for seed in 0..6 {
+                rival.new_game();
+                let finish = rival.choose(
+                    &line,
+                    None,
+                    Strength::new(points),
+                    seed,
+                    nodes(budget),
+                    options,
+                    &stop,
+                    |_| {},
+                );
+                let Finish::Best { report, .. } = finish else {
+                    panic!("no move");
+                };
+                assert!(report.nodes <= budget, "{points}: {}", report.nodes);
+            }
+        }
+    }
+}
+
+/// Without time for the check, no glance is played.
+#[test]
+fn a_glance_that_cannot_be_checked_is_not_played() {
+    let line = line("r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 0 3");
+    let stop = StopToken::default();
+    let none = Limits {
+        time: Some(Duration::ZERO),
+        ..Limits::default()
+    };
+    let mut rival = Rival::new(1 << 20);
+    let mut moves: Vec<Move> = (0..50)
+        .map(|seed| {
+            rival.new_game();
+            match rival.choose(
+                &line,
+                None,
+                Strength::new(0),
+                seed,
+                none,
+                Options::default(),
+                &stop,
+                |_| {},
+            ) {
+                Finish::Best { mv, .. } => mv,
+                Finish::NoMove => panic!("no move"),
+            }
+        })
+        .collect();
+    moves.dedup();
+    assert_eq!(moves.len(), 1);
+}
+
+#[test]
+fn a_new_machine_reads_a_long_game_within_its_time() {
+    let long = record(Strength::new(900), 2, 160);
+    let mut game = Game::new(Ruleset::CasualV1);
+    for &mv in long.moves() {
+        if game.legal_moves().is_empty() {
+            break;
+        }
+        let before = game.clone();
+        game.play(mv).unwrap();
+        if game.legal_moves().is_empty() {
+            game = before;
+            break;
+        }
+    }
+    assert!(game.moves().len() > 40);
+    let stop = StopToken::default();
+    let mut machine = Machine::new(1 << 20, Level::Auto, Rating::from_points(2_000), 7);
+    let millis = Budget::Millis(NonZeroU64::new(120).unwrap());
+    let started = Instant::now();
+    let report = machine.search(&game, millis, &stop).unwrap();
+    let spent = started.elapsed();
+    assert!(report.depth > 0 && report.nodes > 0, "{report:?}");
+    assert!(spent < Duration::from_millis(400), "{spent:?}");
+}
+
+#[test]
+fn a_cancel_on_the_way_brings_the_best_move_so_far() {
+    let long = record(Strength::new(900), 3, 60);
+    let mut game = Game::new(Ruleset::CasualV1);
+    for &mv in &long.moves()[..30] {
+        game.play(mv).unwrap();
+    }
+    for level in Level::ALL {
+        for wait in [0, 3, 15] {
+            let stop = StopToken::default();
+            let mut machine = Machine::new(1 << 20, level, Rating::from_points(2_600), 7);
+            let token = stop.clone();
+            let other = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(wait));
+                token.cancel();
+            });
+            match machine.search(&game, budget(u64::MAX), &stop) {
+                Ok(report) => {
+                    let done = report.nodes > 0 && !report.stopped;
+                    // Below full strength it may have been faster than the cancel.
+                    assert!(report.stopped || done && level != Level::Sovereign);
+                    assert!(game.legal_moves().contains(&report.best.unwrap()));
+                }
+                Err(error) => assert_eq!((error, wait), (SearchError::Cancelled, 0)),
+            }
+            other.join().unwrap();
+        }
     }
 }
