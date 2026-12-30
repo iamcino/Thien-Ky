@@ -2233,5 +2233,49 @@
       "claimable_intended_draws": []
     },
     "claim_result": "rejected"
+  },
+  "invalid_level_sovereign_case": {
+    "version": 1,
+    "type": "create_match",
+    "request_id": "r-001",
+    "settings": {
+      "mode": {
+        "type": "machine",
+        "human_side": "black",
+        "level": "Sovereign"
+      },
+      "policy": {
+        "ruleset": "casual_v1",
+        "allow_undo": true,
+        "allow_pause": true,
+        "allow_hint": true
+      },
+      "time_control": {
+        "initial_ms": 300000,
+        "increment_ms": 3000
+      }
+    }
+  },
+  "invalid_level_sovereign_display_name": {
+    "version": 1,
+    "type": "create_match",
+    "request_id": "r-001",
+    "settings": {
+      "mode": {
+        "type": "machine",
+        "human_side": "black",
+        "level": "Celestial Sovereign"
+      },
+      "policy": {
+        "ruleset": "casual_v1",
+        "allow_undo": true,
+        "allow_pause": true,
+        "allow_hint": true
+      },
+      "time_control": {
+        "initial_ms": 300000,
+        "increment_ms": 3000
+      }
+    }
   }
 }
