@@ -27,82 +27,66 @@ macro_rules! tune {
 
 tune! {
     /// Correct the static score by what it missed with the same pawns, in 1024ths.
-    fix_pawns = 440;
+    fix_pawns = 395;
     /// The same by the other pieces of each side.
-    fix_sides = 440;
+    fix_sides = 442;
     /// The same by the last move.
-    fix_follow = 440;
+    fix_follow = 543;
     /// History of captures, in 1024ths.
-    taken = 692;
+    taken = 650;
     /// Skip a capture that loses more than this per depth.
-    swap_take = 110;
+    swap_take = 127;
     /// Skip a quiet move that hangs more than this times depth squared.
-    swap_quiet = 25;
-    /// Search one ply less from this depth when the table knows no move.
-    no_hint = 0;
-    /// Extend a table move that beats all others, from this depth.
-    single = 0;
-    /// Its lead over the others per depth, in 16ths.
-    single_gap = 32;
-    /// Extend twice when the lead is this much larger still.
-    single_twice = 0;
+    swap_quiet = 16;
     /// Reductions, all in 1024ths of a ply: fixed part, factor of log times log,
-    late_base = 256;
-    late_slope = 460;
+    late_base = 344;
+    late_slope = 403;
     /// more when the position is not improving,
-    late_worse = 700;
+    late_worse = 707;
     /// less on the main line,
-    late_main = 900;
+    late_main = 1_134;
     /// more where a cut is expected,
-    late_cut = 1100;
+    late_cut = 1_144;
     /// more when the table move is a capture,
-    late_take = 300;
+    late_take = 100;
     /// more when most replies have refuted earlier moves,
-    late_hopeless = 300;
+    late_hopeless = 263;
     /// and by history: this much is worth one ply.
-    late_history = 13_747;
-    /// Captures are reduced by this share of a quiet move.
-    late_captures = 0;
+    late_history = 14_132;
     /// Give up on a node this far above the window, per depth,
-    margin = 80;
+    margin = 76;
     /// up to this depth,
     margin_depth = 6;
     /// and by this much less when improving.
-    margin_better = 60;
+    margin_better = 33;
     /// Skip quiet moves this far below the window: fixed part and per depth,
-    quiet_base = 120;
-    quiet_slope = 110;
+    quiet_base = 85;
+    quiet_slope = 75;
     /// up to this depth,
     quiet_depth = 8;
     /// and those after this many, in 16ths of depth squared.
-    quiet_count = 22;
+    quiet_count = 24;
     /// Drop to captures at once when this far below the window, per depth.
-    razor = 0;
-    /// Try captures against a window raised by this much, from depth 5.
-    probe = 0;
+    razor = 292;
     /// Passing: fixed reduction, divisor of depth, divisor of the lead.
     pass_base = 3;
-    pass_slope = 3;
-    pass_score = 200;
+    pass_slope = 2;
+    pass_score = 191;
     /// Captures at the leaves must come within this of the window.
-    take_margin = 150;
+    take_margin = 115;
     /// Reward for history per depth and at most.
-    praise = 300;
-    praise_most = 1_748;
+    praise = 349;
+    praise_most = 1_479;
     /// Reward the last quiet move when nothing refutes it, in 1024ths.
-    blame = 1_024;
+    blame = 1_170;
     /// History by the move four plies back, in 1024ths.
-    follow_far = 176;
+    follow_far = 160;
     /// Reward or punish a reduced move by its second search, in 1024ths.
-    praise_late = 1_024;
-    /// Reward the last quiet move by the gain in static score, in 16ths.
-    praise_gain = 0;
-    /// Search one ply deeper when a reduced move beats the best by this much.
-    deeper = 0;
+    praise_late = 1_039;
     /// Half the first window of each round.
-    window = 25;
+    window = 20;
     /// Try quiet checks at the first leaf ply.
-    checks = 0;
+    checks = 1;
 }
 
 impl Tune {

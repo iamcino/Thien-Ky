@@ -8,7 +8,7 @@ use tk_search_api::{Budget, Score, SearchEngine, SearchError, StopToken};
 use crate::{mate_distance, Finish, Limits, Line, Options, Searcher};
 
 /// Names the evaluation and search in every report. Change it with either.
-pub const MODEL: &str = "tk-classic-1";
+pub const MODEL: &str = "tk-classic-2";
 
 /// `MateIn` counts moves of the side that mates: 1 is mate with the next move.
 /// Negative when the side to move is the one being mated, and `MateIn(0)` when

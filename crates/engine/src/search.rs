@@ -437,12 +437,8 @@ struct Ply {
     killers: [Option<Move>; 2],
     /// Static score, to tell whether the position improves.
     calm: Option<i32>,
-    /// A move left out while asking whether the others are clearly worse.
-    without: Option<Move>,
     /// Cuts since the grandparent was last entered.
     cuts: u32,
-    /// Double extensions on the way here.
-    doubled: u8,
 }
 
 struct Run<'a> {
@@ -926,7 +922,7 @@ impl<'a> Run<'a> {
     #[allow(clippy::too_many_arguments)]
     fn inside(
         &mut self,
-        mut depth: i32,
+        depth: i32,
         mut alpha: i32,
         mut beta: i32,
         ply: usize,
@@ -944,8 +940,6 @@ impl<'a> Run<'a> {
         }
         let first_alpha = alpha;
         let narrow = beta - alpha == 1;
-        let without = self.plies[ply].without;
-        let whole = without.is_none();
         let key = self.table_key(depth);
         let known = if options.table {
             self.table.get(key)
@@ -955,31 +949,24 @@ impl<'a> Run<'a> {
         if let Some(known) = known {
             let deep = i32::from(known.depth) == depth
                 || i32::from(known.depth) > depth && !options.same_depth_only;
-            if ply > 0 && whole && deep && (narrow || !options.scout) {
+            if ply > 0 && deep && (narrow || !options.scout) {
                 if let Some(score) = self.usable(&known, alpha, beta, ply) {
                     return Value::board(score);
                 }
             }
         }
         self.plies[ply + 2].cuts = 0;
-        self.plies[ply + 1].doubled = self.plies[ply].doubled;
 
         let selective = options.null_move || options.reductions || options.futility;
         let calm = (selective && !check).then(|| self.fixed_score());
         self.plies[ply].calm = calm;
-        // The last quiet move made things better or worse for the other side.
-        if tune.praise_gain > 0 && ply >= 1 && whole && !self.top().noisy {
-            if let (Some(now), Some(before)) = (calm, self.plies[ply - 1].calm) {
-                self.credit_last((-(now + before) * tune.praise_gain / 16).clamp(-1_500, 1_500));
-            }
-        }
         let improving = calm.is_some_and(|now| {
             ply >= 2 && self.plies[ply - 2].calm.is_some_and(|before| now > before)
         });
         let guess = calm.map(|score| known.map_or(score, |known| closer(&known, score, ply)));
         let decided = beta.abs() >= MATE_BOUND;
 
-        if options.futility && narrow && whole && !decided && depth <= tune.margin_depth {
+        if options.futility && narrow && !decided && depth <= tune.margin_depth {
             if let Some(score) = guess {
                 let less = if improving { tune.margin_better } else { 0 };
                 if score - tune.margin * depth + less >= beta
@@ -993,7 +980,6 @@ impl<'a> Run<'a> {
 
         if tune.razor > 0
             && narrow
-            && whole
             && depth <= 3
             && alpha.abs() < MATE_BOUND
             && guess.is_some_and(|score| score + tune.razor * depth <= alpha)
@@ -1009,7 +995,6 @@ impl<'a> Run<'a> {
         let simple = self.position.pieces(us, Kind::Pawn) | self.position.pieces(us, Kind::King);
         if options.null_move
             && narrow
-            && whole
             && depth >= 3
             && ply > 0
             && !decided
@@ -1039,70 +1024,6 @@ impl<'a> Run<'a> {
 
         let hint = if ply == 0 { self.lead } else { None };
         let hint = hint.or_else(|| known?.mv());
-        if tune.no_hint > 0 && depth >= tune.no_hint && ply > 0 && whole && hint.is_none() {
-            depth -= 1;
-        }
-
-        if tune.probe > 0 && narrow && whole && depth >= 5 && !decided {
-            if let Some(guess) = guess {
-                let high = beta + tune.probe;
-                let hopeless = known.is_some_and(|known| {
-                    i32::from(known.depth) >= depth - 3
-                        && known.bound != Bound::Order
-                        && from_table(known.score, ply) < high
-                });
-                if !hopeless {
-                    if let Some(value) = self.probe(depth, high, guess, ply, cut) {
-                        return value;
-                    }
-                }
-            }
-        }
-
-        // A table move far better than all others deserves a closer look.
-        let mut extra = 0;
-        if let (Some(known), Some(hint)) = (known, hint) {
-            if tune.single > 0
-                && depth >= tune.single
-                && ply > 0
-                && whole
-                && ply < 2 * self.depth as usize
-                && matches!(known.bound, Bound::Lower | Bound::Exact)
-                && i32::from(known.depth) >= depth - 3
-                && self.position.is_legal(hint)
-            {
-                let score = from_table(known.score, ply);
-                if score.abs() < MATE_BOUND {
-                    let target = score - tune.single_gap * depth / 16;
-                    self.plies[ply].without = Some(hint);
-                    let value = self.inside((depth - 1) / 2, target - 1, target, ply, check, cut);
-                    self.plies[ply].without = None;
-                    self.plies[ply].pv.clear();
-                    if self.stopped {
-                        return Value::board(0);
-                    }
-                    if value.score < target {
-                        extra = 1;
-                        if tune.single_twice > 0
-                            && narrow
-                            && value.score < target - tune.single_twice
-                            && self.plies[ply].doubled < 8
-                        {
-                            extra = 2;
-                            self.plies[ply + 1].doubled = self.plies[ply].doubled + 1;
-                        }
-                    } else if narrow && target >= beta {
-                        return Value {
-                            score: target,
-                            ..value
-                        };
-                    } else if score >= beta {
-                        extra = -1;
-                    }
-                }
-            }
-        }
-
         let mut moves = mem::take(&mut self.plies[ply].moves);
         moves.clear();
         if ply == 0 {
@@ -1127,9 +1048,6 @@ impl<'a> Run<'a> {
                 pull_best(&mut moves[index..]);
             }
             let (rank, mv) = moves[index];
-            if Some(mv) == without {
-                continue;
-            }
             let quiet = !is_noisy(&self.position, mv);
             // Skipping is safe only while some move is known not to lose.
             if options.futility && narrow && !check && index > 0 && best > -MATE_BOUND {
@@ -1153,7 +1071,7 @@ impl<'a> Run<'a> {
                 }
             }
             self.make(mv);
-            let next = depth - 1 + if Some(mv) == hint { extra } else { 0 };
+            let next = depth - 1;
             let mut value;
             if index == 0 || !options.scout || best == -INFINITY {
                 value = self.child(next, alpha, beta, ply, narrow && !cut);
@@ -1175,8 +1093,7 @@ impl<'a> Run<'a> {
                 };
                 value = self.child(next - less, alpha, alpha + 1, ply, less > 0 || !cut);
                 if less > 0 && value.score > alpha && !self.stopped {
-                    let deeper = tune.deeper > 0 && value.score > best + tune.deeper;
-                    value = self.child(next + i32::from(deeper), alpha, alpha + 1, ply, !cut);
+                    value = self.child(next, alpha, alpha + 1, ply, !cut);
                     if tune.praise_late > 0 && quiet && !self.stopped {
                         let bonus = self.praise(depth) * tune.praise_late / 1_024;
                         self.credit_last(if value.score > alpha { bonus } else { -bonus });
@@ -1220,16 +1137,6 @@ impl<'a> Run<'a> {
         if self.stopped {
             return Value::board(0);
         }
-        if best == -INFINITY {
-            // Only the move left out was there.
-            return Value::board(alpha);
-        }
-        if !whole {
-            return Value {
-                score: best,
-                historic,
-            };
-        }
         // No move recovers, so the quiet move before was a good one.
         if tune.blame > 0 && best <= first_alpha && !self.top().noisy {
             self.credit_last(self.praise(depth) * tune.blame / 1_024);
@@ -1263,7 +1170,7 @@ impl<'a> Run<'a> {
     /// Plies to take off the search of a late move. It has been played already.
     fn lateness(&mut self, ply: usize, late: Late) -> i32 {
         let tune = self.options.tune;
-        if !late.quiet && tune.late_captures == 0 {
+        if !late.quiet {
             return 0;
         }
         let logs = log2(late.depth as usize) * log2(late.index) / 1_024;
@@ -1283,9 +1190,7 @@ impl<'a> Run<'a> {
         if self.plies[ply + 1].cuts > 2 {
             less += tune.late_hopeless;
         }
-        if !late.quiet {
-            less = less * tune.late_captures / 1_024;
-        } else if late.rank >= KILLER {
+        if late.rank >= KILLER {
             less -= 1_024;
         } else {
             less -= late.rank.clamp(-50_000, 50_000) * 1_024 / tune.late_history.max(1_000);
@@ -1294,44 +1199,6 @@ impl<'a> Run<'a> {
             less -= 1_024;
         }
         less / 1_024
-    }
-
-    /// If some capture beats the window by far even at low depth, this node will
-    /// almost surely be cut.
-    fn probe(&mut self, depth: i32, high: i32, guess: i32, ply: usize, cut: bool) -> Option<Value> {
-        let mut moves = mem::take(&mut self.plies[ply].moves);
-        moves.clear();
-        self.rank(&self.position.legal_captures(), None, ply, &mut moves);
-        let mut found = None;
-        for index in 0..moves.len() {
-            pull_best(&mut moves[index..]);
-            let (rank, mv) = moves[index];
-            if rank < 0 {
-                break;
-            }
-            if gain(&self.position, mv) < high - guess {
-                continue;
-            }
-            self.make(mv);
-            let value = match self.enter(ply + 1) {
-                Entered::Leaf(value) => value,
-                Entered::Inside { check } => self.captures(-high, 1 - high, ply + 1, 0, check),
-            };
-            let mut value = Value {
-                score: -value.score,
-                ..value
-            };
-            if value.score >= high && !self.stopped {
-                value = self.child(depth - 4, high - 1, high, ply, !cut);
-            }
-            self.unmake();
-            if self.stopped || value.score >= high {
-                found = Some(value);
-                break;
-            }
-        }
-        self.plies[ply].moves = moves;
-        found
     }
 
     fn child(&mut self, depth: i32, alpha: i32, beta: i32, ply: usize, cut: bool) -> Value {
