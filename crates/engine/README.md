@@ -86,7 +86,7 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 | `trap.rs`, `weave.rs` | `style.rs`, `sight.rs` | Mang cách làm và các con số ban đầu; phần nhìn bàn cờ viết mới. Hai kỹ năng ngồi sang ghế đối phương bên đó đang tắt nên chưa mang |
 | `path.rs` | chưa có | Bên đó đang tắt; để sau |
 | `gentle.rs`, `level.rs` | `strength.rs`, `level.rs`, `judge.rs` | Mang cách làm; thang sức đo lại, nước nhìn vội bị giới hạn chặt hơn, Auto trong ván viết mới |
-| `review.rs`, `scoring.rs` | chưa có | Sau |
+| `review.rs`, `scoring.rs` | chưa có | Ở PR riêng |
 | `puzzle/`, `known.rs`, `tactics.rs`, `bin/puzzle.rs` | chưa có | Sau; cờ thế chờ giao ước riêng. Kho thế cờ tướng không dùng được |
 | `plan.rs` | chưa có | Sau, kho khai cuộc tự dựng |
 | `shapes.rs` | chưa có | Sau, cần ván tự đấu để học |
