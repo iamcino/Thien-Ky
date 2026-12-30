@@ -1,0 +1,261 @@
+//! Playing at the strength of a person, and choosing that strength.
+//!
+//! A weaker machine is still the whole engine. It thinks less, and now and then
+//! it glances like a person does: a few plies, then it moves. A glanced move is
+//! checked again by the engine and may lose only so much, never a piece for
+//! nothing and never a game already won. So a person gets chances, not gifts.
+//!
+//! Strength is counted in practice points on this machine, measured by self-play.
+//! 400 points are about ten wins to one loss. They are not Elo.
+//!
+//! The scheme and the shape of these numbers come from `gentle.rs` and `level.rs`
+//! of Dịch Trận (d11c2b2). The scale is measured anew for chess, the limits on a
+//! glanced move are tighter, and [`Auto`] adjusting during a game is new.
+use std::time::{Duration, Instant};
+
+use tk_protocol::Move;
+use tk_search_api::StopToken;
+
+use crate::{
+    mate_distance,
+    search::{mix, Finish, Limits, Options, Report, Searcher},
+    Line,
+};
+
+/// How strong the machine plays, in practice points. [`Strength::FULL`] holds
+/// nothing back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Strength(u16);
+
+/// Practice points at notch 0, 200, 400 and so on, see [`Manner::at`].
+const KNOTS: [u16; 11] = [0, 300, 600, 900, 1200, 1500, 1800, 2050, 2300, 2500, 2700];
+const STEP: u32 = 200;
+
+impl Strength {
+    pub const FULL: Self = Self(KNOTS[KNOTS.len() - 1]);
+
+    /// The nearest strength there is.
+    pub fn new(points: i32) -> Self {
+        Self(points.clamp(0, i32::from(Self::FULL.0)) as u16)
+    }
+
+    pub fn points(self) -> i32 {
+        i32::from(self.0)
+    }
+
+    /// How to play at this strength, `None` with full strength.
+    pub fn manner(self) -> Option<Manner> {
+        let above = KNOTS.iter().position(|&knot| knot > self.0)?;
+        let low = above.saturating_sub(1);
+        let (from, to) = (u32::from(KNOTS[low]), u32::from(KNOTS[above]));
+        let part = u32::from(self.0).saturating_sub(from) * STEP / (to - from).max(1);
+        Some(Manner::at(low as u32 * STEP + part))
+    }
+}
+
+/// How the machine plays at one strength.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Manner {
+    pub nodes: u64,
+    /// Thousandths of the moves that are only glanced at.
+    pub lapse: u32,
+    /// A glance looks at most this many hundredths of a ply ahead, at least one ply.
+    pub glance: u32,
+    /// Thousandths of the glances that follow exchanges to their end.
+    pub trades: u32,
+    /// Thousandths of the glances that take any move that comes to mind.
+    pub whim: u32,
+    /// A glanced move may lose at most this many centipawns.
+    pub slack: i32,
+}
+
+/// Below this notch the machine is for people who have just learnt the moves.
+const LOW: u32 = 400;
+/// Less than a knight or a bishop, so that no glance gives a piece away.
+const MOST_SLACK: i32 = 250;
+/// From here on a game counts as won,
+const WON: i32 = 150;
+/// and a glanced move must keep at least this much of it.
+const KEPT: i32 = 60;
+/// Nodes to check a glanced move with, at least.
+const CHECK: u64 = 2_000;
+
+impl Manner {
+    /// The manner at a notch, in hundredths. From notch 400 on every hundred
+    /// doubles the nodes.
+    pub fn at(notch: u32) -> Self {
+        let (x, low) = (notch.saturating_sub(LOW), LOW.saturating_sub(notch));
+        let whole = 64u64 << (x / 100).min(20);
+        Self {
+            nodes: whole + whole * u64::from(x % 100) / 100,
+            lapse: 700u32.saturating_sub(x * 6 / 10) + low * 5 / 8,
+            glance: 100 + x / 3,
+            trades: (x * 5 / 3).min(1_000),
+            whim: low * 2,
+            slack: (MOST_SLACK - x as i32 * 3 / 20).max(80),
+        }
+    }
+}
+
+/// Plays moves at a given strength.
+pub struct Rival {
+    searcher: Searcher,
+    glancer: Searcher,
+}
+
+impl Rival {
+    /// `table_bytes` limits the transposition table of the main search.
+    pub fn new(table_bytes: usize) -> Self {
+        Self {
+            searcher: Searcher::new(table_bytes),
+            glancer: Searcher::new(1 << 20),
+        }
+    }
+
+    /// Forgets the game before.
+    pub fn new_game(&mut self) {
+        self.searcher.new_game();
+        self.glancer.new_game();
+    }
+
+    /// One move. `seed` belongs to the game and decides which moves are glanced
+    /// at, so the same game with the same seed and strengths repeats itself as
+    /// long as `limits` holds no time that runs out.
+    #[allow(clippy::too_many_arguments)]
+    pub fn choose(
+        &mut self,
+        line: &Line,
+        only: Option<&[Move]>,
+        strength: Strength,
+        seed: u64,
+        limits: Limits,
+        options: Options,
+        stop: &StopToken,
+        on_depth: impl FnMut(&Report),
+    ) -> Finish {
+        let Some(manner) = strength.manner() else {
+            return self
+                .searcher
+                .search(line, only, limits, options, stop, on_depth);
+        };
+        let started = Instant::now();
+        let whole = limits.time;
+        // What is left of the time, for all that comes after the search.
+        let rest = || whole.map(|time| time.saturating_sub(started.elapsed()));
+        let limits = Limits {
+            nodes: limits.nodes.min(manner.nodes),
+            threads: 1,
+            ..limits
+        };
+        let finish = self
+            .searcher
+            .search(line, only, limits, options, stop, on_depth);
+        let Finish::Best {
+            mv,
+            report,
+            cancelled: false,
+        } = &finish
+        else {
+            return finish;
+        };
+        let luck = Luck::new(seed, line);
+        if luck.part(0, 1_000) >= manner.lapse || mate_distance(report.value).is_some() {
+            return finish;
+        }
+        let Some(glanced) = self.glance(line, only, manner, luck, rest(), stop) else {
+            return finish;
+        };
+        if glanced == *mv {
+            return finish;
+        }
+        let check = Limits {
+            nodes: manner.nodes.max(CHECK),
+            ..limits
+        };
+        let mut least = report.value - manner.slack;
+        if report.value >= WON {
+            least = least.max(KEPT);
+        }
+        let (mv, nodes) = (*mv, report.nodes);
+        // Weighed with the same care, or two depths would be compared.
+        let mut weigh = |mv| {
+            self.glancer.new_game();
+            let check = Limits {
+                time: rest(),
+                ..check
+            };
+            self.glancer
+                .search(line, Some(&[mv]), check, options, stop, |_| {})
+        };
+        let best = weigh(mv);
+        match (weigh(glanced), best) {
+            (
+                Finish::Best {
+                    report: after,
+                    cancelled: false,
+                    ..
+                },
+                Finish::Best { report: best, .. },
+            ) if after.value >= least.max(best.value - manner.slack) => Finish::Best {
+                mv: glanced,
+                report: Report {
+                    nodes: nodes + after.nodes + best.nodes,
+                    ..after
+                },
+                cancelled: false,
+            },
+            _ => finish,
+        }
+    }
+
+    /// The move that comes to mind first.
+    fn glance(
+        &mut self,
+        line: &Line,
+        only: Option<&[Move]>,
+        manner: Manner,
+        luck: Luck,
+        time: Option<Duration>,
+        stop: &StopToken,
+    ) -> Option<Move> {
+        if luck.part(1, 1_000) < manner.whim {
+            let mut moves = line.position().legal_moves().to_vec();
+            moves.retain(|mv| only.is_none_or(|only| only.contains(mv)));
+            let place = luck.part(2, moves.len().max(1) as u32);
+            return moves.get(place as usize).copied();
+        }
+        let look = Limits {
+            depth: 1 + luck.part(3, manner.glance) / 100,
+            nodes: 20_000,
+            time,
+            ..Limits::default()
+        };
+        let options = Options {
+            quiescence: luck.part(4, 1_000) < manner.trades,
+            ..Options::PLAIN
+        };
+        self.glancer.new_game();
+        match self.glancer.search(line, only, look, options, stop, |_| {}) {
+            Finish::Best { mv, .. } => Some(mv),
+            Finish::NoMove => None,
+        }
+    }
+}
+
+/// Numbers that look random and are the same for the same game.
+#[derive(Clone, Copy)]
+struct Luck(u64);
+
+impl Luck {
+    fn new(seed: u64, line: &Line) -> Self {
+        Self(mix(mix(seed) ^ line.position().key()) ^ line.moves().len() as u64)
+    }
+
+    /// The number called `which`, from 0 to below `most`.
+    fn part(self, which: u64, most: u32) -> u32 {
+        (mix(self
+            .0
+            .wrapping_add(which.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+            % u64::from(most.max(1))) as u32
+    }
+}

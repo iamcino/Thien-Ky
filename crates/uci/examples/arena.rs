@@ -6,7 +6,8 @@
 //! ```
 //! `A` and `B` are programs. Give one of `nodes=`, `ms=` (per move) or
 //! `clock=8000+80` (milliseconds for the game and per move). `hash=` in MB, `a=`
-//! and `b=` set the `Tune` option of one side.
+//! and `b=` set numbers of the `Tune` option, or whole options such as
+//! `Strength=1200`, of one side.
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Write},
@@ -78,8 +79,17 @@ impl Engine {
         engine.say("uci")?;
         engine.wait_for("uciok")?;
         engine.say(&format!("setoption name Hash value {hash}"))?;
+        // Numbers with a capital letter are options of their own.
+        let (options, tune): (Vec<_>, Vec<_>) = tune
+            .split(',')
+            .filter(|pair| !pair.is_empty())
+            .partition(|pair| pair.starts_with(char::is_uppercase));
+        for pair in options {
+            let (name, value) = pair.split_once('=').ok_or("no value")?;
+            engine.say(&format!("setoption name {name} value {value}"))?;
+        }
         if !tune.is_empty() {
-            engine.say(&format!("setoption name Tune value {tune}"))?;
+            engine.say(&format!("setoption name Tune value {}", tune.join(",")))?;
         }
         Ok(engine)
     }

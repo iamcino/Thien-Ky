@@ -6,15 +6,21 @@
 mod clock;
 mod eval;
 mod exchange;
+mod judge;
+mod level;
 mod line;
 mod player;
 mod search;
+mod strength;
 mod table;
 mod tune;
 
 pub use clock::{Clock, Share};
 pub use eval::{evaluate_position, EVAL_VERSION};
+pub use judge::{Judge, Slip};
+pub use level::{Level, Rating};
 pub use line::Line;
 pub use player::{score, Player, MODEL};
 pub use search::{mate_distance, Finish, Limits, Options, Report, Searcher, MATE, MAX_PLY, STACK};
+pub use strength::{Manner, Rival, Strength};
 pub use tune::Tune;

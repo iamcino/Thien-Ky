@@ -148,6 +148,16 @@ impl Options {
     };
 }
 
+impl Options {
+    /// The search without any of its judgement: every move to the full depth,
+    /// then captures. It sees what a person sees who looks a few plies ahead.
+    pub const PLAIN: Self = Self {
+        quiescence: true,
+        same_depth_only: false,
+        ..Self::EXACT
+    };
+}
+
 /// What the deepest round found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -230,7 +240,7 @@ struct Frame {
     parts: [u64; 3],
 }
 
-fn mix(x: u64) -> u64 {
+pub(crate) fn mix(x: u64) -> u64 {
     let x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
