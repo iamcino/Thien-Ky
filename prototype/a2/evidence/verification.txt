@@ -1,0 +1,6 @@
+A2 revision 3, refined procedural Staunton; no Host, no publication.
+Node model 9/9; fine geometry/assets 9/9; DOM emulation 10/10 (Linkedom 0.18.12 test-only, not shipped).
+Actual smooth mesh with z-buffer/interpolated normals, supersampled raster (NumPy/Pillow), 48 distinct 280x406 RGBA sprites.
+K/Q/B/N/R/P ordered heights, geometry-derived base/height ratios 0.478, 0.481, 0.479, 0.508, 0.520, 0.493.
+Contact sheet, before/after, desktop 1280, mobile 390, matrix visually inspected. PNG validity verified. Evidence is composed from real original rendered mesh sprites for review, not a runtime screenshot.
+No browser/native Windows, GPU, DPI, FPS, physical touch, screen-reader or Host smoke. No claims about runtime accessibility or game legality.
