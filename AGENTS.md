@@ -7,5 +7,5 @@
 - Mọi PR có Before/After, diff counts, head SHA, lệnh test, kết quả thực tế và phần chưa kiểm. Chỉ nghiệm thu giao diện native khi đã chạy máy thật. Không gọi CLI nền là engine chơi được.
 - Không import code, trọng số, PGN hay teacher dữ liệu ngoài khi chưa kiểm giấy phép. Public repo không mặc nhiên open source. Không gửi bí mật, khóa, cookie, DB, thông tin cá nhân lên repo.
 - Dữ liệu người chơi: opt-in rõ ràng, withdrawal và retention kiểm thật trước khi dùng; intake OFF mặc định. Không cho Web cập nhật mạng đang chạy trực tiếp từ ván chưa kiểm.
-- Giữ phong cách Dịch Trận: Cino UI vật liệu 2.5D, bàn cờ trung tâm, UX trẻ em/người cao tuổi dễ sử dụng. Engine ưu tiên xác suất thắng, tạo khó khăn có thực, thí có đích, tránh hòa không cần thiết nhưng không dàn xếp thắng/thua; luật hợp lệ bất biến.
+- Giữ phong cách Dịch Trận: Cino UI vật liệu 2.5D, bàn cờ trung tâm, UX trẻ em/người cao tuổi dễ sử dụng. Engine ưu tiên xác suất thắng, tạo khó khăn có thực, thí có đích, tránh hòa không cần thiết; luật hợp lệ bất biến. Dễ, Vừa, Khó và Auto nhường người chơi bằng cách nghĩ ít hơn và thỉnh thoảng nhìn vội, không cho không quân, không bẻ luật. Thiên Vương chơi hết sức, không nhường.
 - Làm trong worktree riêng, lưu checkpoint model cũ để rollback, không làm ảnh hưởng Dịch Trận. Sau bàn giao dọn đúng scratch/build do mình tạo, không xóa tài liệu chưa land.
