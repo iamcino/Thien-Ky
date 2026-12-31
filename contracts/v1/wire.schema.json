@@ -41,7 +41,8 @@
         "easy",
         "medium",
         "hard",
-        "auto"
+        "auto",
+        "sovereign"
       ]
     },
     "uci": {
