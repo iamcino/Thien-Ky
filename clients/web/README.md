@@ -1,0 +1,94 @@
+# A3 · Web client seam / Lớp kết nối Web
+
+**31/12/2026 — Đội A, Web trước; chưa phải trò chơi Web hoàn chỉnh.**
+Cino chốt tích hợp song song với việc hoàn thiện hình ảnh. Giữ nguyên prototype
+V16 đã duyệt trong `prototype/a2`; không đổi wire v1, engine, Host, assets, renderer
+hay Cino UI trong PR này. Thiết kế sau này có thể thay presenter mà không sửa
+quyền, trạng thái, đồng hồ, retry hay search.
+
+## Đường dữ liệu
+
+```
+V16 / renderer sau này
+  ↕ input + immutable presentation snapshot
+MatchClient (match-client.mjs)
+  ↕ exchange(request) → Promise<validated response>
+ local browser Host adapter của B (chưa có) / native test via tk-host stdio
+  ↕ wire v1
+ Host → rules, engine, persistence, clock, seats (authoritative)
+```
+
+- Không có engine/luật cờ hay Host thứ hai. Không fake match: `position(fen)`
+  chỉ đọc vị trí để vẽ, `targets(from)` chỉ dùng UCI hợp lệ của Host và quyền
+  ghế hiện tại. Promotion từ danh sách Host, không tự đi. `clock()` nội suy
+  đơn điệu, dừng hiển thị khi kết nối không rõ; về 0 không tự kết thúc ván.
+  Lịch sử/đánh giá read-only, không sửa match. Outcome chỉ từ Host.
+- `exchange` nhận object v1 bất biến; adapter thật chịu parse/validate theo
+  **contracts/v1/wire.schema.json** và quy tắc token/duplicate key, bind actor
+  và giới hạn request, correlate theo request_id, trả lỗi khi timeout/disconnect.
+  Kiểm tra biên trong client là phòng lỗi hiển thị, không phải validator thứ hai.
+  Với local Host, giữ thứ tự gửi vào cùng luồng/port; nếu transport online
+  sau này có thể đảo thứ tự xử lý, untimed cùng rev cần cơ chế đồng bộ quyền
+  phù hợp contract (v1 không có sample_seq cho untimed).
+- `open(match_id)`, `poll()`, `create(settings)`, `command(as_side, command)`,
+  `readPly(ply)`, `live()`, `requestHint()`, `cancelHint()`. Presenter chỉ
+  cập nhật từ `snapshot` mới được nhận; không optimistic commit. Mỗi match
+  có rev monotonic, clock sample_seq; bỏ receipt/poll cũ, cả response của
+  route cũ và trước lỗi quyền. Untimed cùng rev thì chỉ poll mới thay quyền;
+  không để replay receipt cùng rev khôi phục ghế cũ. Chuyển ván khi còn
+  mutation chưa xác định bị chặn. Lỗi stale/forbidden/not_found/request_conflict
+  buộc đọc mới. Input bị chặn trong review, pause, terminal và khi còn mutation.
+- Timeout/mất receipt giữ đúng ID **và toàn bộ payload**, `retry()` không tạo
+  ID mới, bao gồm busy/unavailable. Chỉ được bỏ retry khi lần đầu chắc chắn
+  bị busy/unavailable, chưa từng mất receipt; không bỏ request mơ hồ.
+  Không tự retry vô hạn. Adapter phải có
+  timeout hữu hạn. Đọc snapshot vẫn được trong lúc chờ để thấy Host mới nhất.
+- Journal tùy chọn `{load, save, clear}`: **adapter** sở hữu journal cho duy
+  nhất một writer và cùng local actor. `save(request)` phải atomic/durable,
+  idempotent cho đúng payload, từ chối nếu có payload khác; `clear(id)` chỉ
+  xóa đúng record. Nếu browser lưu trữ lỗi thì không gửi request trước khi
+  save xong; lỗi clear giữ lại ID để replay an toàn. Lúc khởi động gọi
+  `restorePending()` trước mở/tạo ván, nếu có command khôi phục thì có thể
+  poll rồi retry; create chưa có match_id thì retry trực tiếp. Test journal
+  dùng RAM hoặc file tạm; **chưa chọn/triển khai IndexedDB và single-writer
+  lock**, không tuyên bố durable browser DB hoặc chống nhiều tab. Không cất
+  credential/identity trong payload.
+- `LatestWorker` là primitive internal (không thêm wire field): Stop hủy
+  instance ngay bằng terminate, không đợi search đồng bộ trả lời/cancel
+  message. Stop/Retry cùng rev vẫn có search_id khác nhau. Bỏ event từ
+  instance/match/rev/search_id cũ, kể cả khi callback đã xếp hàng. Khi đổi
+  match/rev, adapter cũng phải gọi stop để giải phóng tài nguyên ngay.
+  Chỉ chuyển candidate về **Host adapter**, không tự commit nước máy từ UI.
+  Host vẫn cần kiểm legal/rev/actor, persistence; B chưa chốt WASM Host.
+- Bước A3 sau: adapter browser thực, polling/subscription lifecycle, journal
+  transaction & multi-tab lock, presenter V16 theo snapshot, motion từ
+  chuyển đổi đã xác nhận (không giả lập fixture), tích hợp toàn bộ command
+  UI, 2 màu × 5 mức, reload/crash, promotion/castle/EP, clock/undo/claims,
+  stale/permission, live Worker WASM. Web thực trước Windows native.
+  PGN import/study/export riêng, chưa có presenter/API tiện ích trong slice này.
+  Không đổi artwork theo thiết kế Dịch Trận trước khi Cino duyệt.
+
+## Tests (không thêm dependency runtime)
+
+```sh
+node --test clients/web/match-client.test.mjs
+cargo build --locked -p tk-host
+node clients/web/host-smoke.mjs target/debug/tk-host # Windows: tk-host.exe
+python -m http.server 8769 --bind 127.0.0.1
+# Mở http://127.0.0.1:8769/clients/web/browser-smoke.html trong browser thật.
+```
+
+- 16 test độc lập: ordering/cancel/permission/retry/reload journal, clock,
+  lịch sử, promotion; fixtures chỉ kiểm state machine, không nghiệm thu luật.
+- Real `tk-host --db FILE` test (SQLite native, file tạm): create, e2e4;
+  bỏ receipt sau khi commit, lưu journal, tắt Host/presenter, mở lại, poll
+  và replay cùng ID (history không nhân đôi); e7e5, review, pause/resume,
+  reopen clock sample, undo, resign. Machine/hint unavailable đúng với
+  main hiện tại (B chưa nối engine). Không phải Web Host thật hay luật thay thế.
+- Chromium 158.0.8127.0 thật trên localhost: Worker bận đồng bộ, Stop/Retry
+  trả kết quả của lần mới; UI event loop vẫn tick, clock browser monotonic.
+  Không dùng search engine giả làm bằng chứng engine. Browser page là smoke
+  test only, không demo/game/deploy.
+- Linux/Windows Foundation CI thêm client tests và chạy chính native Host.
+  Chưa nghiệm thu Web WASM Host/engine thật, UI V16 kết nối, IndexedDB,
+  mobile/native GPU hoặc FPS; chưa đóng A1-17/A3.

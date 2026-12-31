@@ -49,6 +49,16 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --no-fail-fast
+      - name: Web client ordering and cancellation
+        run: node --test clients/web/match-client.test.mjs
+      - name: Build real native Host for the Web client wire smoke
+        run: cargo build --locked -p tk-host
+      - name: Web client against native Host (Linux)
+        if: runner.os == 'Linux'
+        run: node clients/web/host-smoke.mjs target/debug/tk-host
+      - name: Web client against native Host (Windows)
+        if: runner.os == 'Windows'
+        run: node clients/web/host-smoke.mjs target/debug/tk-host.exe
       - run: cargo build --locked --release -p tk-cli
       - run: python tools/package.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
