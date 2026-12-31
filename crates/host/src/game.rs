@@ -37,7 +37,9 @@ pub struct Match {
     pub turn_rev: u64,
     /// The player's practice points as a match with the machine began.
     pub rating: Rating,
-    /// The strength of the machine's latest move.
+    /// The strength of the machine's latest move, also when it was undone since.
+    /// It is what Auto has learnt about the player so far, and holds only until
+    /// the engine has read the game again.
     pub used: Option<Strength>,
     game: Game,
     paused: bool,

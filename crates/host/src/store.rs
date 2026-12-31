@@ -6,7 +6,7 @@ use std::{
 };
 
 use rusqlite::{
-    params, Connection, ErrorCode as Sqlite, OpenFlags, OptionalExtension, Row, Transaction,
+    params, Connection, ErrorCode as Sqlite, OpenFlags, OptionalExtension, Row, Rows, Transaction,
 };
 use tk_engine::{Rating, Strength};
 use tk_protocol::{Clock, Move, Outcome, Side};
@@ -141,7 +141,7 @@ pub struct StudyRow {
 }
 
 /// A shorter game says nothing about how well anybody plays.
-const LEAST_PLIES: u64 = 10;
+const LEAST_PLIES: usize = 10;
 
 /// Entry `n` upgrades version `n` to `n + 1`. Never edit a released entry.
 const MIGRATIONS: &[&str] = &[include_str!("schema_v1.sql")];
@@ -288,38 +288,43 @@ impl Store {
     /// the machine in the order in which these began. A deleted match does not
     /// count any more, nor does one that cannot be read.
     pub fn rating(&self, creator: &str) -> Result<Rating> {
-        let mut query = self.0.prepare(
-            "SELECT m.settings, last.winner,
-                    (SELECT count(move) - sum(undone) FROM events WHERE match_id = m.id),
-                    (SELECT avg(iif(json_valid(body), json_extract(body, '$.strength'), NULL))
-                     FROM events WHERE match_id = m.id AND actor IS NULL)
+        let mut finished = self.0.prepare(
+            "SELECT m.id, m.settings, last.winner
              FROM matches m JOIN events last ON last.match_id = m.id AND last.rev = m.rev
              WHERE m.creator = ?1 AND last.reason IS NOT NULL
              ORDER BY m.rowid",
         )?;
-        let games = query.query_map([creator], |r| {
-            let settings: String = r.get(0)?;
+        let matches = finished.query_map([creator], |r| {
+            let settings: String = r.get(1)?;
             let settings = serde_json::from_str(&settings).ok();
-            let settings = settings.and_then(wire::settings_from);
-            let winner = opt_parsed(r, 1, wire::side_from)?;
-            Ok((settings, winner, uint(r, 2)?, r.get::<_, Option<f64>>(3)?))
+            let machine = settings
+                .and_then(wire::settings_from)
+                .and_then(|s| s.machine_side());
+            let id: String = r.get(0)?;
+            Ok((id, machine, opt_parsed(r, 2, wire::side_from)?))
         })?;
+        // A machine's strength is in the body of the event that made its move.
+        let mut events = self.0.prepare(
+            "SELECT undone, move IS NOT NULL,
+                    iif(actor IS NULL AND json_valid(body), json_extract(body, '$.strength'), NULL)
+             FROM events WHERE match_id = ?1 AND (undone > 0 OR move IS NOT NULL)
+             ORDER BY rev",
+        )?;
         let mut rating = Rating::default();
-        for game in games {
-            let (settings, winner, plies, strength) = game?;
-            let machine = settings.and_then(|s| s.machine_side());
-            let (Some(machine), Some(strength)) = (machine, strength) else {
+        for row in matches {
+            let (id, machine, winner) = row?;
+            let Some(machine) = machine else {
                 continue;
             };
-            if plies < LEAST_PLIES {
+            let Some(strength) = strength_met(events.query([&id])?)? else {
                 continue;
-            }
+            };
             let half = match winner {
                 None => 1,
                 Some(winner) if winner == machine => 0,
                 Some(_) => 2,
             };
-            rating = rating.after(Strength::new(strength.round() as i32), half);
+            rating = rating.after(strength, half);
         }
         Ok(rating)
     }
@@ -449,6 +454,30 @@ impl Store {
     pub fn delete_study(&mut self, id: &str) -> Result<bool> {
         Ok(self.0.execute("DELETE FROM studies WHERE id = ?1", [id])? == 1)
     }
+}
+
+/// The mean strength of the machine's moves that still stood when the match ended,
+/// from what each event undid, whether it made a move, and at what strength. `None`
+/// if there are too few moves to say anything.
+fn strength_met(mut events: Rows<'_>) -> Result<Option<Strength>> {
+    // One for each move on the board, `None` where it was not the machine's. An undo
+    // takes the strength away together with the move.
+    let mut standing: Vec<Option<i64>> = Vec::new();
+    while let Some(r) = events.next()? {
+        let Some(kept) = standing.len().checked_sub(uint(r, 0)? as usize) else {
+            return Ok(None);
+        };
+        standing.truncate(kept);
+        if r.get(1)? {
+            standing.push(r.get(2)?);
+        }
+    }
+    if standing.len() < LEAST_PLIES {
+        return Ok(None);
+    }
+    let met: Vec<i64> = standing.into_iter().flatten().collect();
+    let mean = met.iter().sum::<i64>() as f64 / met.len() as f64;
+    Ok((!met.is_empty()).then(|| Strength::new(mean.round() as i32)))
 }
 
 fn connect(path: &Path) -> Result<Connection> {

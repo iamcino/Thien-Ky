@@ -1608,6 +1608,7 @@ mod tests {
 
     use serde_json::Value;
     use tk_engine::{Rating, Strength};
+    use tk_protocol::Outcome;
     use tk_search_api::{Budget, Report, SearchEngine, SearchError};
 
     use super::*;
@@ -2136,15 +2137,7 @@ mod tests {
                 let own = json!({"type": "play", "uci": pair[0]});
                 let answer = b.command(m, 2 * n as u64, "white", own);
                 assert_eq!(answer["type"], "receipt", "{answer}");
-                b.put(Job::Searched {
-                    ticket: b.worker.tickets,
-                    turn: Some(m.to_owned()),
-                    found: Some(Found {
-                        used: Some(Strength::new(strength)),
-                        ..found(pair[1])
-                    }),
-                });
-                b.serve_all();
+                answers(b, m, pair[1], Some(strength));
             }
             assert_eq!(b.worker.matches[m].used, Some(Strength::new(strength)));
         };
@@ -2221,6 +2214,155 @@ mod tests {
         assert!(b.worker.admin(Admin::DeleteMatch(lost)).unwrap());
         let again = b.create(machine("easy"));
         assert_eq!(opponent(&b, &again).rating, newcomer);
+    }
+
+    /// The machine's search ends with this move, played at this strength.
+    fn answers(b: &mut Bench, m: &str, uci: &str, strength: Option<i32>) {
+        b.put(Job::Searched {
+            ticket: b.worker.tickets,
+            turn: Some(m.to_owned()),
+            found: Some(Found {
+                used: strength.map(Strength::new),
+                ..found(uci)
+            }),
+        });
+        b.serve_all();
+    }
+
+    #[test]
+    fn an_undone_move_does_not_count_but_is_remembered() {
+        for restart in [false, true] {
+            let folder = Folder::new(&format!("undone-strength-{restart}"));
+            let mut b = Bench::new(&folder);
+            let machine = json!({"type": "machine", "human_side": "white", "level": "auto"});
+            let m = b.create(machine);
+            let line = "a2a3 a7a6 b2b3 b7b6 c2c3 c7c6 d2d3 d7d6 e2e3 e7e6 f2f3 f7f6";
+            let line: Vec<&str> = line.split(' ').collect();
+            for (n, pair) in line.chunks(2).enumerate() {
+                b.command(&m, 2 * n as u64, "white", play(pair[0]));
+                answers(&mut b, &m, pair[1], Some(if n == 5 { 730 } else { 700 }));
+            }
+            let undo = b.command(&m, 12, "white", json!({"type": "undo"}));
+            let history = undo["snapshot"]["history"].as_array().unwrap();
+            assert_eq!(history.len(), 10);
+            if restart {
+                drop(b);
+                b = Bench::new(&folder);
+                b.requests = 1_000;
+                b.ask(json!({"type": "get_snapshot", "match_id": m}));
+            }
+            // What Auto has learnt about the player stays, restart or not.
+            let used = b.worker.matches[&m].opponent().unwrap().used;
+            assert_eq!(used, Some(Strength::new(730)), "restart: {restart}");
+            let end = b.command(&m, 13, "white", json!({"type": "resign"}));
+            assert_eq!(end["type"], "receipt", "{end}");
+            // For the player only the five moves count that they really met.
+            assert_eq!(
+                b.worker.store.rating("me").unwrap(),
+                Rating::default().after(Strength::new(700), 0),
+                "restart: {restart}"
+            );
+        }
+    }
+
+    /// Undoes of one turn and of many, new moves after them, pauses, draw offers
+    /// and restarts, against a list of the moves on the board that this test keeps
+    /// by itself.
+    #[test]
+    fn only_moves_left_on_the_board_count() {
+        let folder = Folder::new("standing-moves");
+        let mut b = Bench::new(&folder);
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut roll = move |sides: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % sides as u64) as usize
+        };
+        let mut expected = Rating::default();
+        let (mut counted, mut taken_back) = (0, 0);
+        for game in 0..60 {
+            // Many commits, and nothing here depends on the disk.
+            b.worker.store.sql("PRAGMA synchronous = OFF");
+            let human = ["white", "black"][game % 2];
+            let machine = json!({"type": "machine", "human_side": human, "level": "auto"});
+            let m = b.create(machine);
+            // For each move on the board what the machine played it with.
+            let mut board: Vec<Option<i32>> = Vec::new();
+            let machine_moves = |b: &mut Bench, board: &mut Vec<Option<i32>>, roll: usize| {
+                if !b.worker.matches[&m].machine_to_move() {
+                    return;
+                }
+                let moves = b.worker.matches[&m].game().legal_moves();
+                // Once in a while an engine that does not say.
+                let strength = (!roll.is_multiple_of(17)).then_some((roll % 2_000) as i32);
+                answers(b, &m, &moves[roll % moves.len()].to_string(), strength);
+                board.push(strength);
+            };
+            machine_moves(&mut b, &mut board, roll(1 << 20));
+            for _ in 0..12 + roll(30) {
+                let at = &b.worker.matches[&m];
+                if at.finished() {
+                    break;
+                }
+                let (rev, moves) = (at.rev, at.game().legal_moves());
+                match roll(12) {
+                    0..=2 => {
+                        for _ in 0..1 + roll(4) {
+                            let rev = b.worker.matches[&m].rev;
+                            let answer = b.command(&m, rev, human, json!({"type": "undo"}));
+                            if answer["type"] == "receipt" {
+                                let left = answer["snapshot"]["history"].as_array().unwrap();
+                                assert!(left.len() < board.len());
+                                taken_back += board.len() - left.len();
+                                board.truncate(left.len());
+                            }
+                        }
+                    }
+                    3 => {
+                        b.command(&m, rev, human, json!({"type": "pause"}));
+                        b.command(&m, rev + 1, human, json!({"type": "resume"}));
+                    }
+                    4 => {
+                        b.command(&m, rev, human, json!({"type": "offer_draw"}));
+                    }
+                    5 => {
+                        drop(b);
+                        b = Bench::new(&folder);
+                        b.worker.store.sql("PRAGMA synchronous = OFF");
+                        b.requests = 1_000_000 * (game as u32 + 1) + 1_000 * rev as u32;
+                        b.ask(json!({"type": "get_snapshot", "match_id": m}));
+                    }
+                    _ => {
+                        let mv = moves[roll(moves.len())].to_string();
+                        let answer = b.command(&m, rev, human, play(&mv));
+                        assert_eq!(answer["type"], "receipt", "{answer}");
+                        board.push(None);
+                        machine_moves(&mut b, &mut board, roll(1 << 20));
+                    }
+                }
+                let at = &b.worker.matches[&m];
+                assert_eq!(at.game().moves().len(), board.len());
+            }
+            let at = &b.worker.matches[&m];
+            if !at.finished() {
+                let rev = at.rev;
+                b.command(&m, rev, human, json!({"type": "resign"}));
+            }
+            let half = match b.worker.matches[&m].game().outcome().unwrap() {
+                Outcome::Draw { .. } => 1,
+                Outcome::Win { winner, .. } if wire::side(winner) == human => 2,
+                Outcome::Win { .. } => 0,
+            };
+            let met: Vec<f64> = board.iter().flatten().map(|&s| f64::from(s)).collect();
+            if board.len() >= 10 && !met.is_empty() {
+                let mean = met.iter().sum::<f64>() / met.len() as f64;
+                expected = expected.after(Strength::new(mean.round() as i32), half);
+                counted += 1;
+            }
+            assert_eq!(b.worker.store.rating("me").unwrap(), expected, "{game}");
+        }
+        assert!(counted > 20 && taken_back > 200, "{counted}, {taken_back}");
     }
 
     /// Time stops being the mover's to lose when their command comes in.
