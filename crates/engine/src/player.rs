@@ -170,9 +170,7 @@ impl SearchEngine for Machine {
             }
         }
         self.used = Some(strength);
-        let mut options = Options::default();
-        options.tune = options.tune.cunning();
-        options.tune.luck = (mix(self.seed) % 1_000_000) as i32;
+        let options = with_style(self.seed);
         // Reading the player also took time from this move.
         limits.time = limits
             .time
@@ -197,6 +195,14 @@ impl SearchEngine for Machine {
         );
         Ok(report(game, finish))
     }
+}
+
+/// How the machine searches in the game of this seed.
+fn with_style(seed: u64) -> Options {
+    let mut options = Options::default();
+    options.tune = options.tune.cunning();
+    options.tune.luck = (mix(seed) % 1_000_000) as i32;
+    options
 }
 
 fn limits(budget: Budget, threads: usize) -> Limits {
@@ -248,5 +254,17 @@ fn report(game: &Game, finish: Finish) -> tk_search_api::Report<Move> {
             stopped: cancelled,
             ..empty
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_machine_has_style() {
+        assert_eq!(Player::new(1 << 20).options.tune.style, 0);
+        let (one, other) = (with_style(1).tune, with_style(2).tune);
+        assert!(one.style > 0 && one.luck != other.luck);
     }
 }

@@ -32,10 +32,12 @@ Negamax tìm sâu dần, cửa sổ rỗng cho các nước sau, cửa sổ hẹ
 Theo tài liệu "Phong cách engine Dịch Trận, bản truyền cho Thiên Kỳ" của Cino. Bật bằng `Tune::cunning`, tắt bằng `style = 0`; tắt thì kết quả đúng bằng cách tìm chính. `Machine` luôn bật, trừ các sức dưới 16.000 nút mỗi nước: ở đó tìm quá nông nên để hết nút cho cách tìm chính. `Player` luôn tắt, và gợi ý, chấm điểm, phân tích, giải thế phải dùng `Player`.
 
 1. Cách tìm chính dùng phần lớn thời gian. Thế đã chín thì dành thêm một phần để tìm chiếu hết theo lối dám thí.
-2. Đọc nước đối thủ vừa đi: mất bao nhiêu điểm, có mắc bẫy không, giống người nhìn mấy lượt. Đầu ván coi ai cũng chắc tay. Dịch Trận làm ngược lại, nhưng đo ở cờ vua thì cách đó thiệt khi gặp đối thủ ngang sức mà không lợi khi gặp máy yếu hơn.
+2. Đọc nước đối thủ vừa đi: mất bao nhiêu điểm, có mắc bẫy không, giống người nhìn mấy lượt. Đầu ván coi ai cũng chắc tay.
 3. Lập ngân sách: nước được chọn chỉ được kém nước tốt nhất chừng ấy. Gặp người chắc tay thì gần bằng 0. Chưa thua thì không nước nào được rơi xuống dưới −120.
 4. Các kỹ năng chấm riêng từng nước: Gài, Nhịp độ, Điểm yếu, Người xem lại, Luật, Đòn kết liễu, Nhẫn. Đổi nước khi có ít nhất hai phiếu thuận, không ai phủ quyết, và lợi còn hơn 3 điểm sau khi trừ giá.
 5. Nước được chọn phải qua một lần tìm sâu bằng cách tìm chính. Không đổi nước thì cách tìm chính dùng nốt phần còn lại.
+
+Hai con số khác Dịch Trận theo số đo: đầu ván không coi đối thủ là hớ hênh, và không né hòa. Bật hai thứ đó thì thiệt khi gặp đối thủ ngang sức. Bộ số hiện tại chưa cho thấy phong cách giúp thắng nhiều hơn.
 
 Khác Dịch Trận: ô yếu của cờ vua là tốt cô lập và tốt chậm, tiền đồn, quân bị ghim, lá chắn Vua, hàng ngang cuối; nước dồn dập có thêm phá tốt và đẩy tốt thông; kỹ năng Luật lo lặp thế và 50 nước; người xem lại nhìn sâu bằng cách tìm chính chứ không sâu hơn một lượt, vì trong cờ vua lần xem lại đó tốn quá phần thời gian dành cho kỹ năng.
 

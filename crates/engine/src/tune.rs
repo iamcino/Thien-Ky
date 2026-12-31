@@ -114,13 +114,12 @@ tune! {
 
 impl Tune {
     /// For playing against people, never for hints, reviews or puzzles, which need
-    /// the best move. The numbers of Kỳ Tiên in Dịch Trận, but `guess` stays 0:
-    /// everybody counts as steady until they show otherwise. Starting from careless
-    /// cost points against an equal and gained none against a weaker machine.
+    /// the best move. The numbers of Kỳ Tiên in Dịch Trận but for two that cost
+    /// points against an equal here: `guess` stays 0, so everybody counts as steady
+    /// until they show otherwise, and `dislike_draw` stays 0.
     #[must_use]
     pub const fn cunning(self) -> Self {
         Self {
-            dislike_draw: 30,
             style: 25,
             strike: 8,
             pace: 10,

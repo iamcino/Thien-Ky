@@ -123,7 +123,7 @@ fn off_it_is_the_search_and_nothing_else() {
     let mut line = Line::new(Position::start());
     // All of style but its switch.
     let mut off = cunning();
-    off.tune.style = 0;
+    (off.tune.style, off.tune.dislike_draw) = (0, 30);
     let mut styled = Seat::new(off);
     let mut plain = Searcher::new(4 << 20);
     for _ in 0..12 {

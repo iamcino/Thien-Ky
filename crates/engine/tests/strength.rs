@@ -5,11 +5,11 @@ use std::{
 };
 
 use tk_engine::{
-    Finish, Judge, Level, Limits, Line, Machine, Options, Player, Rating, Rival, Searcher, Strength,
+    Finish, Judge, Level, Limits, Line, Machine, Options, Rating, Rival, Searcher, Strength,
 };
 use tk_protocol::{DrawClaim, Move, Ruleset, Side};
 use tk_rules::{Game, Position};
-use tk_search_api::{Budget, Score, SearchEngine, SearchError, StopToken};
+use tk_search_api::{Budget, SearchEngine, SearchError, StopToken};
 
 fn line(fen: &str) -> Line {
     Line::new(Position::from_fen(fen).unwrap())
@@ -363,23 +363,6 @@ fn a_new_machine_reads_a_long_game_within_its_time() {
     other.search(&game, budget(100), &stop).unwrap();
     assert_ne!(machine.used(), Some(used));
     assert_eq!(machine.used(), other.used());
-}
-
-/// Style shows in the score of a dead draw, and only the machine has it.
-#[test]
-fn the_machine_plays_with_style_and_the_player_without() {
-    let game = Game::from_position(
-        Ruleset::CasualV1,
-        Position::from_fen("8/5k2/8/4p1p1/4P1P1/8/5K2/8 w - - 0 1").unwrap(),
-    );
-    let stop = StopToken::default();
-    let mut machine = Machine::new(1 << 20, Level::Sovereign, Rating::default(), 1);
-    let styled = machine.search(&game, budget(20_000), &stop).unwrap();
-    let plain = Player::new(1 << 20)
-        .search(&game, budget(20_000), &stop)
-        .unwrap();
-    assert_eq!(plain.score, Some(Score::Centipawns(0)));
-    assert_eq!(styled.score, Some(Score::Centipawns(-15)));
 }
 
 #[test]
