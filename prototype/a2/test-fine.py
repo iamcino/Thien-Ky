@@ -20,7 +20,7 @@ for k in "KQBNRP":
  print("PASS",k,"triangles",len(mesh.tris),"height",round(h,3),"base ratio",round(2*m.SPECS[k]['radius']/h,3))
 assert all(a>b for a,b in zip(heights,heights[1:])),heights
 print("PASS height order K>Q>B>N>R>P; base ratio near 40–50% design target")
-files=sorted((p/"sprites").glob("*.png"));assert len(files)==48
+files=sorted((p/"sprites").rglob("*.png"));assert len(files)==96
 hashes=set()
 for f in files:
  with Image.open(f) as im:
@@ -29,8 +29,8 @@ for f in files:
   assert im.mode=="RGBA" and im.size==(280,406)
   arr=np.asarray(im);assert arr[:,:,3].max()==255 and arr[:,:,3].min()==0
  hashes.add(hashlib.sha256(f.read_bytes()).digest())
-assert len(hashes)==48
-print("PASS 48 distinct, valid RGBA PNGs; supersampled 280x406")
+assert len(hashes)==96
+print("PASS 96 distinct two-angle, valid RGBA PNGs; supersampled 280x406")
 # Vertex-normal interpolation produces a range of pixel shades on each piece.
 d=m.raster(m.geometry("N"));assert d[0].sum()>1000
 assert np.unique(np.round(d[1][d[0]],2),axis=0).shape[0]>500

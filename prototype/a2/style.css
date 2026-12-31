@@ -125,3 +125,489 @@ fieldset p{grid-column:1/-1;margin:0!important}dialog #resultSelect{width:100%;m
 .square[data-kind=pawn] .piece{width:104%;bottom:-12%}
 .player.rival{margin-bottom:36px}
 @media(max-width:640px){.player.rival{margin-bottom:27px}.square .piece{width:108%;bottom:-21%}.square[data-kind=pawn] .piece{width:104%;bottom:-11%}}
+
+/* Revision 4: true screen-aligned 2.5D. Square orthographic board; only
+   the pieces have sculpted volume. No perspective or board-plane rotation. */
+.board-wrap{
+ padding:0 0 4px;
+ border-radius:8px;
+ box-shadow:0 7px 15px #0007,0 2px 5px #0005;
+}
+.board-wrap::before{height:4px;border-radius:0 0 8px 8px;box-shadow:none}
+.board-frame{
+ transform:none;transform-origin:50% 50%;
+ box-shadow:inset 0 1px 1px #fff4, inset 0 -2px 3px #0006;
+ padding:14px 14px 21px 21px;
+}
+.board{
+ aspect-ratio:1 / 1;
+ grid-template-columns:repeat(8,minmax(0,1fr));
+ grid-template-rows:repeat(8,minmax(0,1fr));
+}
+.square{aspect-ratio:1 / 1;min-width:0;min-height:0;}
+.square .piece,.square[data-kind=pawn] .piece{
+ width:104%;bottom:-14%;height:auto;max-width:none;
+ transform:translateX(-50%);filter:none;
+}
+.player.rival{margin-bottom:16px}
+.ranks{top:14px;bottom:21px;left:5px}
+.files{left:21px;right:14px;bottom:3px}
+.square[aria-selected=true] .piece{transform:translate(-50%,-5%) scale(1.035);filter:drop-shadow(2px 3px 2px #0806047d)}
+@media(max-width:640px){
+ .board-wrap{padding:0 0 3px}
+ .board-wrap::before{height:3px}
+ .board-frame{transform:none;padding:8px 5px 16px 14px}
+ .player.rival{margin-bottom:12px}
+ .ranks{top:8px;bottom:16px;left:1px;font-size:10px}
+ .files{left:14px;right:5px;bottom:1px;font-size:10px}
+ .square .piece,.square[data-kind=pawn] .piece{width:104%;bottom:-14%}
+}
+@media(prefers-reduced-motion:reduce){
+ .square[aria-selected=true] .piece{transform:translateX(-50%);filter:none}
+}
+
+/* Revision 5: optical alignment from the opaque body, excluding the cast
+   shadow. X=projected base axis (140 of 280); Y=body-bounds midpoint.
+   Individual width keeps pawn and officer silhouettes legible. */
+.board .square .piece{
+ --sprite-width:130%;
+ --body-mid-y:60%;
+ position:absolute;
+ left:50%;
+ top:50%;
+ bottom:auto;
+ width:var(--sprite-width);
+ height:auto;
+ aspect-ratio:280 / 406;
+ max-width:none;
+ transform:translate(-50%,calc(-1 * var(--body-mid-y)));
+ transform-origin:50% var(--body-mid-y);
+ filter:none;
+}
+.board .square .piece[data-piece="K"]{--sprite-width:119.83%;--body-mid-y:67.36%}
+.board .square .piece[data-piece="Q"]{--sprite-width:121.08%;--body-mid-y:67.00%}
+.board .square .piece[data-piece="R"]{--sprite-width:127.14%;--body-mid-y:67.49%}
+.board .square .piece[data-piece="B"]{--sprite-width:139.24%;--body-mid-y:69.83%}
+.board .square .piece[data-piece="N"]{--sprite-width:134.04%;--body-mid-y:69.21%}
+.board .square .piece[data-piece="P"]{--sprite-width:163.33%;--body-mid-y:71.67%}
+.board .square[aria-selected=true] .piece{
+ transform:translate(-50%,calc(-1 * var(--body-mid-y) - 3%)) scale(1.025);
+ filter:drop-shadow(1px 3px 2px #08060470);
+}
+@media(prefers-reduced-motion:reduce){
+ .board .square[aria-selected=true] .piece{
+  transform:translate(-50%,calc(-1 * var(--body-mid-y)));
+  filter:none;
+ }
+}
+
+/* Revision 6: center the projected ground-contact origin, not the silhouette.
+   All 48 images share the same generator's projection of mesh (0,0,0).
+   The board's square center is the fixed world-to-screen anchor. */
+.board .square .piece{
+ --ground-y:80.74648%;
+ transform:translate(-50%,calc(-1 * var(--ground-y)));
+ transform-origin:50% var(--ground-y);
+}
+.board .square[aria-selected=true] .piece{
+ transform:translate(-50%,calc(-1 * var(--ground-y) - 3%)) scale(1.025);
+}
+@media(prefers-reduced-motion:reduce){
+ .board .square[aria-selected=true] .piece{
+  transform:translate(-50%,calc(-1 * var(--ground-y)));
+ }
+}
+
+/* Revision 7: fixed, front-facing 2.5D perspective. Actual tile polygons and
+   separately projected sprites share the same physical square center. */
+.board-wrap{padding:0 0 13px;background:none;box-shadow:none;isolation:isolate}
+.board-wrap::before{
+ height:14px;bottom:0;
+ background:linear-gradient(180deg,var(--frame),var(--frame-low));
+ box-shadow:0 9px 15px #0007,inset 0 1px 1px #fff2;
+}
+.board-frame{
+ background:none;border:0;box-shadow:none;transform:none;
+ position:relative;padding:14px 14px 21px 21px;
+}
+.board-frame::before{
+ content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;
+ clip-path:polygon(3.5% 0,96.5% 0,100% 100%,0 100%);
+ background:linear-gradient(138deg,#ffffff30 0%, transparent 35%,#0005 100%),var(--frame-texture),var(--frame);
+ box-shadow:inset 0 0 0 2px var(--frame-hi);
+}
+.board{
+ display:block;position:relative;
+ aspect-ratio:1 / var(--plane-ratio,.836);
+ border:0;box-shadow:none;overflow:visible;
+}
+.board .board-row{display:contents}
+.board .square{
+ position:absolute;aspect-ratio:auto;min-height:0;min-width:0;
+ padding:0;border:0;border-radius:0;margin:0;
+ box-shadow:none;display:block;
+}
+.board .square:hover{box-shadow:inset 0 0 0 3px #ffffffaa}
+.board .square[aria-selected=true]{box-shadow:inset 0 0 0 3px #ffbe43,inset 0 0 0 5px #51391d}
+.board .square:focus-visible{outline:0;box-shadow:inset 0 0 0 3px #fff,inset 0 0 0 5px #111}
+.board .square.target::after{left:var(--center-x);top:var(--center-y);transform:translate(-50%,-50%);height:22%;width:20%}
+.projected-pieces{position:absolute;inset:0;pointer-events:none;z-index:12}
+.projected-piece{
+ position:absolute;height:auto;max-width:none;
+ transform:translate(-50%,-80.74648%);
+ transform-origin:50% 80.74648%;
+ pointer-events:none;transition:transform var(--motion);
+}
+.projected-piece.selected{transform:translate(-50%,-83%) scale(1.025)}
+.ranks{display:block;left:0;right:0;top:14px;bottom:21px;pointer-events:none}
+.ranks span{position:absolute;transform:translateY(-50%);font-size:12px}
+.files{left:21px;right:14px;bottom:3px}
+.player.rival{margin-bottom:27px}
+@media(max-width:640px){
+ .board-wrap{padding-bottom:9px}
+ .board-wrap::before{height:9px}
+ .board-frame{padding:8px 5px 16px 14px}
+ .ranks{top:8px;bottom:16px}
+ .ranks span{font-size:10px}
+ .files{left:14px;right:5px;bottom:1px}
+ .player.rival{margin-bottom:18px}
+}
+@media(prefers-reduced-motion:reduce){.projected-piece.selected{transform:translate(-50%,-80.74648%)}}
+
+/* Revision 8: shadows are independent contacts on the board plane, rather than
+   pixels attached to a lifted piece. The key light is upper-left. */
+.projected-shadows{position:absolute;inset:0;pointer-events:none;z-index:11}
+.projected-shadow{
+ position:absolute;pointer-events:none;transform:translate(-35%,-35%);
+ background:radial-gradient(ellipse at 39% 42%,#17110bb8 0%,#17110b76 28%,#17110b42 43%,#17110b16 60%,transparent 78%);
+ transition:opacity var(--motion),transform var(--motion);
+}
+.projected-shadow.selected{opacity:.52;transform:translate(-31%,-31%) scale(1.12)}
+.projected-piece.selected{transform:translate(-50%,-85.1%) scale(1.025)}
+.projected-piece.flight{z-index:35!important;transition:none}
+.projected-shadow.flight-shadow{transition:none}
+@media(prefers-reduced-motion:reduce){
+ .projected-piece.selected{transform:translate(-50%,-80.74648%)}
+ .projected-shadow.selected{opacity:1;transform:translate(-35%,-35%)}
+}
+
+/* Revision 9: transparent, alpha-derived click target per piece. A head that
+   protrudes across a rank still selects its actual square; all keyboard
+   and accessibility semantics remain on the 64 projected grid buttons. */
+.piece-hits{position:absolute;inset:0;pointer-events:none;z-index:13}
+.piece-hit{
+ position:absolute;aspect-ratio:280 / 406;
+ transform:translate(-50%,-80.74648%);
+ transform-origin:50% 80.74648%;
+ background:transparent;pointer-events:auto;cursor:pointer;
+ touch-action:manipulation;
+ transition:transform var(--motion);
+}
+.piece-hit.selected{transform:translate(-50%,-85.1%) scale(1.025)}
+.board .square.piece-hover{box-shadow:inset 0 0 0 3px #ffffffaa}
+.board .square.piece-hover[aria-selected=true]{box-shadow:inset 0 0 0 3px #ffbe43,inset 0 0 0 5px #51391d}
+@media(prefers-reduced-motion:reduce){.piece-hit.selected{transform:translate(-50%,-80.74648%)}}
+
+/* Self-review: a closest-side radial falloff reaches alpha zero before the
+   texture rectangle ends; this removes visible square shadow edges. */
+.projected-shadow{
+ background:radial-gradient(ellipse closest-side at 50% 50%,#17110b9c 0%,#17110b60 35%,#17110b20 72%,#17110b00 100%);
+ transform:translate(-43%,-43%);
+}
+.projected-shadow.selected{transform:translate(-39%,-39%) scale(1.12)}
+@media(prefers-reduced-motion:reduce){.projected-shadow.selected{transform:translate(-43%,-43%);opacity:1}}
+
+/* Revision 10: material swatches use the actual board texture and rendered
+   white/black mesh sprites, not generic color gradients. */
+.swatch.real-board-swatch,.swatch.real-piece-swatch{
+ display:grid;grid-template-columns:1fr 1fr;gap:0;width:44px;height:32px;
+ border-radius:5px;overflow:hidden;background:var(--surface);
+}
+.real-board-swatch .tile-chip{display:block;background-size:100% 100%}
+.real-piece-swatch .sample-chip{display:block;position:relative;overflow:hidden}
+.sample-chip.white{background:#7f7060}.sample-chip.black{background:#b3a28a}
+.sample-chip img{position:absolute;width:140%;max-width:none;height:auto;left:50%;top:50%;transform:translate(-50%,-67%)}
+.avatar{overflow:hidden;position:relative;flex:none}
+.avatar-piece{position:absolute;inset:0;overflow:hidden}
+.avatar-piece img{width:110%;height:auto;position:absolute;left:50%;top:50%;transform:translate(-50%,-67%);max-width:none}
+.mobile-only,.mobile-panel-head{display:none}
+@media(max-width:640px){
+ /* Board and clocks get the first viewport. Settings/details remain one tap
+    away; ordinary buttons keep 44px targets even when grid squares cannot. */
+ .top-actions>a.nav-button{display:inline-flex;align-items:center;min-width:44px;min-height:44px;padding:4px 7px}
+ .top{padding:5px 8px;gap:6px}.top-actions{gap:5px;flex-shrink:0}.top-actions button{padding:3px 7px}
+ .brand{gap:5px;min-width:0}.brand b{font-size:18px;white-space:nowrap}.brand svg{width:30px;height:30px;flex:none}
+ #match{padding-top:10px}
+ #match .intro{flex-direction:row;align-items:center;gap:6px;margin-bottom:12px;padding:0 4px}
+ #match .intro>div{min-width:0}
+ #match .intro h1{font-size:24px;margin:2px 0;line-height:1.06}
+ #match .intro .eyebrow{font-size:9px;letter-spacing:1px}
+ #match .intro .subtitle{display:none}
+ #match .intro .badge{font-size:10px;white-space:normal;text-align:right;padding:4px 7px;max-width:125px}
+ .stage-actions #resultDemo{display:none}
+ .stage-actions #gamePanelToggle{display:block}
+ .stage-actions button{min-height:44px}
+ .mobile-only{display:block}
+ .mobile-panel-head{display:flex;align-items:center;justify-content:space-between;grid-column:1/-1;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px 12px;gap:8px}
+ .mobile-panel-head h2{margin:0}.mobile-panel-head button{min-height:44px;min-width:58px}
+ #materialsPanel[data-mobile-open=false],#gamePanel[data-mobile-open=false]{display:none}
+ #materialsPanel[data-mobile-open=true],#gamePanel[data-mobile-open=true]{display:grid}
+ .swatch.real-board-swatch,.swatch.real-piece-swatch{width:36px;height:28px}
+ .material{gap:7px;padding:6px;min-height:44px}
+}
+@media(max-width:350px){
+ .brand b{font-size:16px}.brand svg{width:27px;height:27px}
+ .top-actions>a.nav-button,.top-actions button{font-size:12px;padding:3px 6px}
+ #match .intro h1{font-size:21px}.stage-actions{gap:5px}.stage-actions button{font-size:12px;padding:5px}
+}
+
+/* Revision 11: procedural board-wide material atlases. Tile crop follows the
+   board-plane coordinate; each material has coherent grain/veins. */
+.board .square,.board .square.dark{
+ background-size:100% 100%,800% 800%;
+ background-position:center,var(--tile-x,0%) var(--tile-y,0%);
+ background-repeat:no-repeat;
+}
+.board-frame::before{background-size:100% 100%,cover;background-position:center}
+.real-board-swatch .tile-chip{background-size:400% 400%}
+
+/* Optional high-contrast contour follows the raster alpha, not a rectangular
+   box or the tile. Default studio shading remains untouched. */
+#pieceContrast[aria-pressed="true"]{border-color:var(--accent,#ffa92a);box-shadow:inset 3px 0 0 var(--accent,#ffa92a)}
+.board-wrap[data-contrast="true"] .projected-piece[data-side="white"]{
+ filter:drop-shadow(0 0 .65px #291c11) drop-shadow(0 0 .8px #291c11d0);
+}
+.board-wrap[data-contrast="true"] .projected-piece[data-side="black"]{
+ filter:drop-shadow(0 0 .65px #fff9df) drop-shadow(0 0 .8px #fff9dfbb);
+}
+
+/* Revision 14: match stays at the top of its grid, especially when settings
+   are taller than a laptop viewport. Compact desktops get board and clocks
+   before peripheral information. */
+.stage{align-self:start;margin:0 auto}
+#theme svg{width:19px;height:19px;display:block;margin:auto}
+#resetAppearance{margin-top:8px}
+#prefsStatus{min-height:1.4em;margin-top:4px}
+@media(min-width:641px) and (max-height:820px){
+ .top{padding-top:5px;padding-bottom:5px}
+ #match{padding-top:10px;padding-bottom:12px}
+ #match .intro{margin-bottom:10px;align-items:center}
+ #match .intro h1{font-size:25px;line-height:1.1;margin:3px 0}
+ #match .intro .eyebrow{font-size:10px;letter-spacing:1px}
+ #match .intro .subtitle{display:none}
+ #match .stage{max-width:min(620px,calc(100dvh - 260px));margin:0 auto}
+ #match .player{min-height:48px;padding:5px 10px}
+ #match .player.rival{margin-bottom:23px}
+ #match .player.own{margin-top:8px}
+ #match .stage-note{min-height:32px;margin-top:2px}
+ .side .panel{padding:10px}
+}
+
+/* The menu uses an original monochrome icon family and the actual mesh
+   sprites as supporting art, instead of uneven platform emoji. */
+#menu{max-width:1140px}
+#menu .menu-grid{gap:12px}
+.menu-card{
+ position:relative;isolation:isolate;overflow:hidden;min-height:150px;
+ display:flex;flex-direction:column;align-items:flex-start;justify-content:center;
+ gap:4px;background:var(--surface);border:1px solid var(--border);color:var(--ink);
+ padding:16px 18px;
+}
+.menu-card:first-child{background:var(--surface-raised);color:var(--ink);border-color:var(--cino-accent-fill);box-shadow:inset 3px 0 var(--cino-accent-fill)}
+.menu-card:first-child .symbol,.menu-card:first-child b{color:var(--accent)}
+.menu-card .symbol{display:grid;place-items:center;width:42px;height:42px;flex:none;border:1px solid var(--border);border-radius:8px;color:var(--accent);margin-bottom:5px;background:var(--surface-raised)}
+.menu-card .symbol svg{width:30px;height:30px}
+.menu-card b{font-size:18px;position:relative;z-index:1;max-width:100%}
+.menu-card small{font-size:12px;color:var(--sub);opacity:1;position:relative;z-index:1;max-width:100%;text-wrap:balance}
+.menu-card[data-kind=quick] b,.menu-card[data-kind=machine] b,.menu-card[data-kind=localMode] b,
+.menu-card[data-kind=quick] small,.menu-card[data-kind=machine] small,.menu-card[data-kind=localMode] small{max-width:65%}
+.menu-card:hover{border-color:var(--accent)}
+.menu-art{position:absolute;z-index:0;pointer-events:none;inset:8px -4px 3px auto;width:35%;display:flex;justify-content:center;align-items:flex-end;overflow:visible}
+.menu-art img{height:122%;width:auto;max-width:none;position:absolute;bottom:-15%;right:0;filter:drop-shadow(0 4px 3px #0005)}
+.menu-art img:first-child:not(:only-child){right:28%;height:94%;bottom:-5%;opacity:.95}
+.menu-card[data-kind=machine] .menu-art img{height:135%;right:-14%;bottom:-20%}
+.menu-card[data-kind=localMode] .menu-art img{height:118%}
+.menu-card[data-kind=puzzle],.menu-card[data-kind=profile],.menu-card[data-kind=settings]{min-height:120px}
+@media(max-width:640px){
+ #menu{padding-top:12px}
+ #menu .menu-grid{gap:8px}
+ .menu-card{min-height:135px;padding:12px 10px}
+ .menu-card .symbol{width:35px;height:35px;margin-bottom:3px}
+ .menu-card .symbol svg{width:25px;height:25px}
+ .menu-card b{font-size:16px;line-height:1.2}
+ .menu-card small{font-size:11px;line-height:1.35}
+ .menu-card[data-kind=quick] b,.menu-card[data-kind=machine] b,.menu-card[data-kind=localMode] b,.menu-card[data-kind=quick] small,.menu-card[data-kind=machine] small,.menu-card[data-kind=localMode] small{max-width:100%}
+ .menu-art{opacity:.25;width:43%;bottom:16px}
+ .menu-card[data-kind=puzzle],.menu-card[data-kind=profile],.menu-card[data-kind=settings]{min-height:115px}
+}
+@media(max-width:360px){
+ #menu .menu-grid{grid-template-columns:1fr}
+ .menu-card,.menu-card[data-kind=puzzle],.menu-card[data-kind=profile],.menu-card[data-kind=settings]{min-height:84px;padding:10px 14px 10px 58px;gap:3px}
+ .menu-card .symbol{position:absolute;left:12px;top:50%;transform:translateY(-50%);margin:0}
+ .menu-card b,.menu-card small{max-width:83%!important}
+ .menu-art{width:26%;opacity:.62;bottom:3px}
+ .menu-card[data-kind=machine] .menu-art img{height:125%;right:-5%}
+}
+/* Long localized brand name can wrap, rather than pushing 44px actions
+   outside a narrow device. */
+@media(max-width:430px){
+ html[lang=en] .brand b{white-space:normal;line-height:1.08;font-size:16px}
+ html[lang=en] .brand{flex:1;min-width:0}
+ html[lang=en] .brand>span{min-width:0}
+}
+/* Setup: 5 real contract choices, compact camera-ready form. Native radio
+   controls remain keyboard accessible; selected tiles have a clear border. */
+#setupDialog{width:min(452px,calc(100% - 20px));max-height:calc(100dvh - 20px);padding:18px}
+#setupDialog h2{margin-bottom:5px}
+#setupDialog>p{margin-bottom:10px}
+#setupForm{gap:7px}
+#setupForm fieldset{padding:7px;gap:5px}
+#sideField{grid-template-columns:repeat(2,minmax(0,1fr))}
+#levelField{grid-template-columns:repeat(3,minmax(0,1fr))}
+#setupForm fieldset label{position:relative;min-height:44px;padding:6px;border:1px solid var(--border);border-radius:6px;gap:5px;line-height:1.2}
+#setupForm fieldset label:has(input:checked){border-color:var(--cino-accent-fill);background:var(--surface-raised);box-shadow:inset 2px 0 var(--cino-accent-fill)}
+#setupForm fieldset label:focus-within{outline:2px solid var(--focus);outline-offset:1px}
+#setupForm input[type=radio]{margin:0;flex:none}
+#setupForm .side-piece{display:block;width:20px;height:24px;background-size:39px auto;background-position:center 48%;background-repeat:no-repeat;flex:none}
+#setupForm .side-piece.light{background-image:url("sprites/tilt30/porcelain-white-K.webp")}
+#setupForm .side-piece.dark{background-image:url("sprites/tilt30/porcelain-black-K.webp")}
+#setupForm .special-level{grid-column:1/-1;min-height:44px;padding-left:9px;padding-right:12px}
+.level-mark{margin-left:auto;color:var(--accent);font-size:15px}
+.sovereign-level .level-mark{font-size:12px}
+#setupForm .level-note{padding:5px 5px 2px;line-height:1.35}
+.setup-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.55fr);gap:8px;margin-top:3px;position:sticky;bottom:0;background:var(--surface)}
+.setup-actions button{padding:7px 6px;min-height:44px}
+@media(max-width:390px){
+ #setupDialog{padding:14px;width:calc(100% - 16px)}
+ #setupDialog h2{font-size:19px}
+ #setupForm fieldset{padding:5px;gap:4px}
+ #setupForm fieldset label{font-size:13px;padding:5px;gap:4px}
+ #setupForm .side-piece{width:17px}
+ #setupForm .basic-level{justify-content:center}
+ #setupForm .basic-level input{width:13px;height:13px}
+ #setupForm .level-note{font-size:11px}
+ .setup-actions{gap:6px}
+}
+/* One more compact-height review: keep action row fully visible at 720p,
+   not just the bottom clock. Leave breathing space above and below menu art. */
+@media(min-width:641px) and (max-height:820px){
+ #match .stage{max-width:min(620px,calc(100dvh - 284px))}
+}
+.menu-art img{height:114%;bottom:1%;right:2%}
+.menu-art img:first-child:not(:only-child){right:26%;height:92%;bottom:4%}
+.menu-card[data-kind=machine] .menu-art img{height:125%;right:0;bottom:0}
+.menu-card[data-kind=localMode] .menu-art img{height:112%}
+@media(max-width:360px){
+ .menu-art img{height:110%;bottom:0}
+ .menu-art img:first-child:not(:only-child){bottom:3%}
+ .menu-card[data-kind=machine] .menu-art img{height:120%;right:3%;bottom:0}
+}
+/* Laptop side settings scroll independently instead of dragging the board
+   and clocks away when a user reaches an option further down. */
+@media(min-width:641px) and (max-height:820px){
+ #match #materialsPanel{max-height:calc(100dvh - 136px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;align-content:start;padding-right:3px}
+}
+@media(min-width:1008px) and (max-height:820px){
+ #match #gamePanel{max-height:calc(100dvh - 136px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;align-content:start;padding-right:3px}
+}
+
+/* Revision 15: independent capture and multi-piece motion overlays. All
+   overlays use the same mesh origin and never enter semantic hit targets. */
+.projected-piece.captured-flight{pointer-events:none;transition:none}
+.projected-shadow.captured-shadow{pointer-events:none;transition:none}
+.projected-piece.flight.flight-secondary{z-index:34!important}
+.projected-piece.promotion-flight{z-index:36!important}
+/* Do not accidentally highlight an unrelated tile under the cursor when
+   a modal closes and a sample animation is running. Keep keyboard focus. */
+.board[data-motion-phase] .square:hover:not(:focus-visible):not([aria-selected=true]),
+.board[data-motion-phase] .square.piece-hover:not(:focus-visible):not([aria-selected=true]){box-shadow:none}
+
+/* V14: focus must remain visible with system forced colors. Preserve the
+   carved pieces, board texture and explicit move markers instead of relying
+   on a box-shadow that the browser can remove. */
+@media(forced-colors:active){
+ .board .square:focus-visible{outline:3px solid #fff;outline-offset:-4px;box-shadow:inset 0 0 0 7px #151515}
+ .board .square[aria-selected=true]:not(:focus-visible){outline:3px dashed #ffdb6e;outline-offset:-4px}
+ .board .square.target::after{forced-color-adjust:none;background:#143b2c;border:3px solid #fff;box-shadow:0 0 0 2px #111}
+ .material[aria-pressed=true],#setupForm label:has(input:checked){outline:2px solid Highlight;outline-offset:-3px}
+ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid Highlight;outline-offset:2px}
+ .projected-pieces,.projected-shadows,.piece-hits{forced-color-adjust:none}
+}
+
+/* V15: discoverable keyboard navigation and instructions in view settings. */
+.keyboard-guide{margin-top:10px;padding-top:9px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+
+/* Compact landscape / enlarged desktop text: spend horizontal space on the
+   chessboard and group both clocks and actions in a narrow companion column. */
+@media(min-width:641px) and (max-height:600px){
+ #match .layout{display:flex;flex-direction:column;gap:12px;align-items:stretch}
+ #match .stage{
+  display:grid;grid-template-columns:minmax(0,1.5fr) minmax(205px,.85fr);
+  grid-template-areas:"board rival" "board own" "board note" "board actions" "board alternative";
+  align-items:start;align-content:start;gap:8px 16px;max-width:900px;margin:0 auto
+ }
+ #match .board-wrap{grid-area:board;width:min(100%,calc((100dvh - 166px)*1.15 + 30px));align-self:center;justify-self:center}
+ #match .player.rival{grid-area:rival;margin:0}
+ #match .player.own{grid-area:own;margin:0}
+ #match .stage-note{grid-area:note;min-height:32px;margin:0}
+ #match .stage-actions{grid-area:actions;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+ #match .stage-actions button{min-height:44px;padding:5px 8px}
+ #match .narrow-control{grid-area:alternative;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;margin:0}
+ #match .narrow-control select,#match .narrow-control button{min-height:44px;min-width:0}
+ #match .stage-actions #resultDemo{display:none}
+ #match .mobile-only{display:block}
+ #match .mobile-panel-head{display:flex;align-items:center;justify-content:space-between;grid-column:1/-1;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px 12px;gap:8px}
+ #match .mobile-panel-head h2{margin:0}
+ #match .mobile-panel-head button{min-height:44px}
+ #match #materialsPanel,#match #gamePanel{order:2;max-height:none;overflow:visible;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));align-items:start;padding:0}
+ #match #materialsPanel[data-mobile-open=false],#match #gamePanel[data-mobile-open=false]{display:none}
+ #match #materialsPanel[data-mobile-open=true],#match #gamePanel[data-mobile-open=true]{display:grid}
+}
+@media(min-width:641px) and (max-height:600px){
+ #match .player .captured-mini{display:none}
+ #match .player .time{min-width:70px}
+ #match .player .identity small{font-size:11px}
+ #match .stage-actions #gamePanelToggle{grid-column:1/-1}
+}
+@media(max-width:300px){
+ #setupForm .basic-level{flex-direction:column;justify-content:center;gap:3px;padding:5px 2px;text-align:center}
+ #setupDialog{scroll-padding-bottom:56px}
+}
+@media(max-width:300px){
+ #setupDialog .setup-actions{position:static}
+ #setupDialog{scroll-padding-bottom:12px}
+}
+
+/* V16: one independent appearance dialog; no appearance controls in game layout. */
+@media(min-width:641px) and (min-height:601px){
+ #match .layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,280px);gap:20px;max-width:1060px;margin-inline:auto}
+ #match .stage{grid-column:1;grid-row:1}
+ #match #gamePanel{grid-column:2;grid-row:1;grid-template-columns:minmax(0,1fr)}
+ #match #gamePanel .fixture-panel{grid-column:1/-1}
+}
+@media(min-width:641px) and (max-height:600px){
+ #match .stage-actions #gamePanelToggle{grid-column:auto}
+}
+@media(max-width:350px){
+ .top .brand b{white-space:normal;line-height:1.1;overflow-wrap:anywhere}
+ .top .brand svg{width:24px;height:24px}
+ #materialsJump{max-width:104px;white-space:normal;line-height:1.15}
+}
+#appearanceDialog{width:min(640px,calc(100% - 16px));max-height:calc(100dvh - 16px);overflow:auto;padding:16px;overscroll-behavior:contain;scroll-padding-block:76px 12px}
+.appearance-head{display:flex;justify-content:space-between;align-items:center;gap:12px;position:sticky;top:-16px;background:var(--surface);z-index:2;padding:12px 0;border-bottom:1px solid var(--line);margin:-12px 0 12px}
+.appearance-head h2{margin:0}
+.appearance-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.appearance-shell,.appearance-view{grid-column:1/-1}
+.appearance-toggles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.appearance-toggles span{display:block;font-size:12px;color:var(--sub);margin-bottom:6px}
+.appearance-grid .panel h2{font-size:14px;margin-bottom:8px}
+.appearance-grid .panel p{margin:7px 0 0}
+.appearance-grid .material{min-height:44px}
+.appearance-footer{margin-top:12px;display:grid;gap:6px}
+.appearance-footer p{margin:0}
+@media(max-width:440px){
+ #appearanceDialog{padding:12px}
+ .appearance-head{top:-12px}
+ .appearance-grid{grid-template-columns:1fr;gap:8px}
+ .appearance-grid .panel{padding:8px}
+}

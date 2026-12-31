@@ -1,0 +1,74 @@
+{
+  "wood-light.jpg": {
+    "bytes": 35568,
+    "sha256": "a35daaaaa8a9c23c2ebb087fc2b3117e08acd6fa3f97eafef3e4a3aea283258d",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "wood-dark.jpg": {
+    "bytes": 43854,
+    "sha256": "eb2d54e20d0c8761c4dec16ccc71d417cb4f5cf4d21206858080c49f923b374c",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "wood-frame.jpg": {
+    "bytes": 37962,
+    "sha256": "438eda34af6285e42fd9818f36837d6459f6f6a2b69cc04b31fb49da54d8f302",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "marble-light.jpg": {
+    "bytes": 36143,
+    "sha256": "af6e846b1c4d6a523fef86af4a699c735c16113098b6bd0d83248b7f1712c82b",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "marble-dark.jpg": {
+    "bytes": 39677,
+    "sha256": "62baacd1c400ba057858bdd77a7c23ebf039df3340a0f8009d3311794e73d7a5",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "marble-frame.jpg": {
+    "bytes": 30202,
+    "sha256": "58334ada24c375a6189587aa1b07edfd93a89265d3f73b6a92fd2f6a1bc01015",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "slate-light.jpg": {
+    "bytes": 31021,
+    "sha256": "2cf407f5943dcc681084ffb6cb877af19596041f3919d47b8933095e32306b9d",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "slate-dark.jpg": {
+    "bytes": 34870,
+    "sha256": "6b6b133d4b539291fe60f6fc3f6139e8a4cdf6f5df2a5cd52605538c1212da06",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "slate-frame.jpg": {
+    "bytes": 31400,
+    "sha256": "85e3cbe92aeb6edc43cbf93cd75664355579f44965e7292d46267f69917c5f04",
+    "size": [
+      768,
+      768
+    ]
+  }
+}

@@ -21,3 +21,8 @@ Nhận repo https://github.com/iamcino/Thien-Ky. Đọc README, AGENTS, contract
 
 ### Điều kiện bàn giao
 PR A1 schema fixtures xanh và B review; A2 hình desktop + mobile layout và tương tác/material demo đúng bản sắc; A3 kiểm real Host + Windows native checklist, release candidate chưa được gọi phát hành nếu chưa nghiệm thu. Nêu rõ phần chưa kiểm; mỗi PR head/Before/After, lệnh và số test. Không sửa engine thay B nếu chưa phân công.
+
+### 31/12 · Cino duyệt V15 và chốt V16, local-first
+- Cino duyệt A2 V15 và yêu cầu V16: gom toàn bộ tùy chọn hiển thị vào một menu riêng, giữ bàn, đồng hồ, kỳ phổ và hành động ván. Xem `prototype/a2/CHECKS-v16.md` và `HANDOFF-A2-A3.vi-en.md`. Vẫn là fixture, không Host/gameplay.
+- Web trước: dựng UI, ánh sáng/chuyển động và AI offline trên thiết bị người chơi. Rust engine dùng WASM chạy ở Web Worker, không block luồng UI; dùng đồng hồ monotonic phù hợp nền tảng, giới hạn và hủy tìm kiếm, kiểm cờ thật và persistence offline trước nghiệm thu. Windows dùng Rust native, cùng lõi quy tắc/search seam, không bọc Web để thay native. Server chỉ là thẩm quyền ván online (luật/clock/rev/receipt) và đồng bộ; có thể cân nhắc chế độ Sovereign server riêng cho thiết bị yếu, không tự chuyển dữ liệu/truy vấn lên mạng, không nằm trong M1 offline.
+- Cần Đội B phối hợp xác minh WASM runtime, không chỉ cargo check. Head PR #8 3417666 native baseline hiện gọi std::time::Instant::now; thử biên dịch wasm32-unknown-unknown thành công nhưng gọi search bị trap; cần adapter clock/browser và search/cancel smoke qua Worker trước Web A3. Không sửa B3 trong PR A2.

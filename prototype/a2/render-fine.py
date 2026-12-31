@@ -7,7 +7,10 @@ from PIL import Image, ImageFilter
 from concurrent.futures import ThreadPoolExecutor
 N=48
 TAU=2*math.pi
-CAM=np.array([.23,-.75,.62]);CAM/=np.linalg.norm(CAM)
+import os
+TILT=int(os.environ.get('TK_TILT','30'))
+assert TILT in (30,40)
+CAM=np.array([0.,-np.sin(np.deg2rad(TILT)),np.cos(np.deg2rad(TILT))]);CAM/=np.linalg.norm(CAM)
 RIGHT=np.array([-CAM[1],CAM[0],0]);RIGHT/=np.linalg.norm(RIGHT)
 UP=np.cross(CAM,RIGHT);UP/=np.linalg.norm(UP)
 LIGHT=np.array([-.55,-.52,.72]);LIGHT/=np.linalg.norm(LIGHT)
@@ -15,8 +18,8 @@ FILL=np.array([.9,-.4,.28]);FILL/=np.linalg.norm(FILL)
 HALF=(LIGHT+CAM);HALF/=np.linalg.norm(HALF)
 W,H=100,145; OUT=280; SS=1.4
 SCALE=OUT*SS/100; RW=int(W*SCALE);RH=int(H*SCALE)
-DEST=Path(__file__).parent/"sprites"
-DEST.mkdir(exist_ok=True)
+DEST=Path(__file__).parent/"sprites"/f"tilt{TILT}"
+DEST.mkdir(parents=True,exist_ok=True)
 MATS={
  "boxwood": {"white":([205,162,103],.30,36,.42), "black":([99,68,44],.33,36,.43)},
  "porcelain":{"white":([230,233,220],.46,65,.43), "black":([38,49,49],.57,65,.43)},
@@ -55,19 +58,39 @@ class Mesh:
   self.tri(np.asarray(v)[[0,1,2]],np.asarray(n)[[0,1,2]],zone);self.tri(np.asarray(v)[[0,2,3]],np.asarray(n)[[0,2,3]],zone)
 def lathe(mesh,profile,center=(0,0,0),count=N,zone=0,cut=False,rounding=True):
  p=rounded(profile,.19,3) if rounding else np.array(profile,float)
- if cut:count=76
+ if cut:
+  count=112
+  # Densify only the mitre cap along z so the carved diagonal has smooth
+  # geometry and normals instead of following the coarse lathe profile.
+  expanded=[p[0]]
+  for aa,bb in zip(p,p[1:]):
+   mid=(aa[1]+bb[1])/2
+   steps=max(1,int(np.ceil(abs(bb[1]-aa[1])/.009))) if .95<mid<1.40 else 1
+   expanded.extend(aa+(bb-aa)*i/steps for i in range(1,steps+1))
+  p=np.array(expanded)
  angles=np.arange(count)*TAU/count;cos=np.cos(angles);sin=np.sin(angles)
  pos=np.zeros((len(p),count,3));normal=np.zeros_like(pos)
  for i,(r,z) in enumerate(p):
   dr,dz=p[min(i+1,len(p)-1)]-p[max(i-1,0)];norm=unit(np.stack([cos*dz,sin*dz,np.full(count,-dr)],1))
   rr=np.full(count,max(0,r))
-  if cut and 1.01<z<1.34:
+  if cut and .99<z<1.36:
    # Narrow recessed diagonal groove into the mitre cap face; no pasted texture line.
    d=rr*cos-(z-1.19)*.70
-   w=np.exp(-((d-.01)/.030)**2)*(sin<-.2)*min(1,(z-1.01)*22,(1.34-z)*22)
-   rr-=np.minimum(.030*w,rr*.20)
+   face=np.clip((-sin-.12)/.35,0,1);face=face*face*(3-2*face)
+   blend=min(1,(z-.99)*22,(1.36-z)*22);blend=blend*blend*(3-2*blend)
+   w=np.exp(-((d-.01)/.030)**2)*face*blend
+   rr-=np.minimum(.035*w,rr*.24)
   pos[i]=np.stack([rr*cos,rr*sin,np.full(count,z)],1)+np.asarray(center)
   normal[i]=norm
+ if cut:
+  # True normal of the carved slit, computed from the displaced surface.
+  # The mitre is not only shaded with a painted line.
+  for i in range(1,len(p)-1):
+   if .96<p[i,1]<1.39:
+    tangent=np.roll(pos[i],-1,axis=0)-np.roll(pos[i],1,axis=0)
+    vertical=pos[i+1]-pos[i-1]
+    nn=unit(np.cross(tangent,vertical))
+    sign=np.sign((nn*normal[i]).sum(1));normal[i]=nn*np.where(sign==0,1,sign)[:,None]
  for i in range(len(p)-1):
   for j in range(count):
    k=(j+1)%count
@@ -76,7 +99,7 @@ def lathe(mesh,profile,center=(0,0,0),count=N,zone=0,cut=False,rounding=True):
    z=p[i:i+2,1].mean()
    zz=zone
    if zone==0 and z<.025 and center==(0,0,0):zz=1 # dark felt seam; narrow physical layer under base
-   if cut and 1.01<z<1.34:
+   if cut and .99<z<1.36:
     c=np.mean(q,axis=0)
     if c[1]<-.09 and abs(c[0]-(c[2]-1.19)*.7-.01)<.033:zz=0
    mesh.quad(q,ns,zz)
@@ -119,7 +142,7 @@ def earclip(poly):
   if not found:break
  if len(idx)==3:result.append(tuple(idx))
  return result
-def loft(mesh,outline,depth=.34,rounding=.18,zone=0):
+def loft(mesh,outline,depth=.34,rounding=.18,zone=0,sculpt=False):
  """Carve a curved three-dimensional silhouette, front/back caps and rounded shoulder."""
  p=rounded(outline+[outline[0]],rounding,3)[:-1];center=p.mean(axis=0);n=len(p)
  levels=[(-depth/2,.72),(-depth*.445,.88),(-depth*.30,.97),(0,1),(depth*.30,.97),(depth*.445,.88),(depth/2,.72)]
@@ -142,8 +165,48 @@ def loft(mesh,outline,depth=.34,rounding=.18,zone=0):
   for j in range(n):
    k=(j+1)%n;mesh.quad([rings[i,j],rings[i,k],rings[i+1,k],rings[i+1,j]],[norm[i,j],norm[i,k],norm[i+1,k],norm[i+1,j]],zone)
  tris=earclip(p)
- for i,sgn in [(0,-1),(-1,1)]:
-  for ids in tris:mesh.tri(rings[i,list(ids)],np.repeat([[0,sgn,0]],3,axis=0),zone)
+ if not sculpt:
+  for i,sgn in [(0,-1),(-1,1)]:
+   for ids in tris:mesh.tri(rings[i,list(ids)],np.repeat([[0,sgn,0]],3,axis=0),zone)
+ else:
+  # A curved cheek/shoulder instead of a perfectly planar extruded cap.
+  # Ear clipping preserves the concave outline. Each triangle is subdivided
+  # into a local smooth depth field; edge height meets the bevel exactly.
+  # Shape is computed in original x/z, not a baked screen-space bump.
+  cap=rings[-1][:,[0,2]]
+  A=cap;D=np.roll(cap,-1,axis=0)-A
+  dd=np.maximum((D*D).sum(1),1e-10)
+  def depthfield(q):
+   q=np.asarray(q,float);v=q[:,None,:]-A[None,:,:]
+   t=np.clip((v*D).sum(2)/dd,0,1)
+   distances=np.sqrt(((v-t[:,:,None]*D)**2).sum(2))
+   # Smooth inverse-power distance joins between nearby profile edges, so
+   # the centre has no hard crease along the polygon's medial axis.
+   dist=(np.sum((distances+.00015)**-3.0,axis=1))**(-1/3)
+   dist=np.maximum(0,dist-.00015)
+   # Neck needs a broad, low swell, poll/muzzle narrower. Mirrored geometry
+   # uses abs(x) for longitudinal variation, so both sides are equivalent.
+   z=q[:,1];x=np.abs(q[:,0])
+   amp=.087*(.83+.17*np.exp(-((z-.8)/.28)**2))*(1-.35*np.exp(-((x-.30)/.12)**2))
+   return depth/2+amp*(1-np.exp(-dist/.050))
+  def vertex(q,sgn):
+   q=np.asarray(q);e=.00035
+   dy=depthfield(q);dx=(depthfield(q+[e,0])-depthfield(q-[e,0]))/(2*e);dz=(depthfield(q+[0,e])-depthfield(q-[0,e]))/(2*e)
+   return np.stack([q[:,0],sgn*dy,q[:,1]],1),unit(np.stack([-dx,np.full(len(q),sgn),-dz],1))
+  for sgn in [-1,1]:
+   for ids in tris:
+    a,b,c=cap[list(ids)]
+    # Adaptive subdivision with a bounded edge length in object space.
+    nsub=10 # same subdivision along every shared cap edge
+    points=np.array([a+(b-a)*i/nsub+(c-a)*j/nsub for i in range(nsub+1) for j in range(nsub+1-i)])
+    ix={(i,j):k for k,(i,j) in enumerate((i,j) for i in range(nsub+1) for j in range(nsub+1-i))}
+    vs,ns=vertex(points,sgn)
+    for i in range(nsub):
+     for j in range(nsub-i):
+      ids=[ix[i,j],ix[i+1,j],ix[i,j+1]];mesh.tri(vs[ids],ns[ids],zone)
+      if j<nsub-i-1:
+       ids=[ix[i+1,j],ix[i+1,j+1],ix[i,j+1]];mesh.tri(vs[ids],ns[ids],zone)
+
 def battlement(mesh,a,b):
  # Annular crenellation with beveled vertical corners / sloped lid.
  def ring(z,inner,outer,trim):
@@ -158,7 +221,7 @@ def battlement(mesh,a,b):
 def coronet(mesh):
  """One continuous hollow scalloped coronet; rounded crest tips are part of the wall."""
  angles=np.arange(96)*TAU/96;crest=(.5+.5*np.cos(8*angles))**2
- top=1.25+.145*crest;cos=np.cos(angles);sin=np.sin(angles)
+ top=1.25+.165*crest;cos=np.cos(angles);sin=np.sin(angles)
  rings=[]
  for rad,z in [(.243,1.16),(.277,1.178),(.303,1.205),(.311+.008*crest,top-.030),(.300+.006*crest,top),(.279+.004*crest,top-.008),(.256,1.195),(.228,1.166)]:
   rings.append(np.stack([cos*rad,sin*rad,np.broadcast_to(z,cos.shape)],1))
@@ -177,6 +240,10 @@ def geometry(symbol):
   for j in range(6):battlement(m,j*TAU/6-.21,j*TAU/6+.21)
  if k=="Q":
   coronet(m)
+  # Integrated rounded crown points, sized to remain attached to the
+  # continuous coronet. The central finial remains shorter than king cross.
+  for t in np.arange(8)*TAU/8:
+   sphere(m,(.303*math.cos(t),.303*math.sin(t),1.410),.029,(.9,.9,1),zone=3,seg=12,steps=8)
   lathe(m,[(.11,0),(.10,.055),(.075,.10),(.075,.16),(.065,.20),(.052,.255),(.055,.29),(0,.31)],(0,0,1.18),count=24)
   sphere(m,(0,0,1.54),.08,seg=24)
  if k=="K":
@@ -185,7 +252,7 @@ def geometry(symbol):
   # A sculpted head and curved shoulder, thick mane, tapered muzzle and ear.
   direction=1 if symbol==k else -1
   p=[(-.25,.47),(.22,.47),(.28,.55),(.315,.69),(.31,.83),(.27,.98),(.18,1.13),(.07,1.24),(.025,1.37),(-.064,1.295),(-.12,1.34),(-.16,1.22),(-.23,1.17),(-.29,1.095),(-.32,1.04),(-.39,.975),(-.38,.915),(-.32,.89),(-.27,.912),(-.16,.98),(-.08,.99),(-.10,.88),(-.17,.76),(-.25,.61)]
-  loft(m,[(x*direction,z) for x,z in p],.36,.22)
+  loft(m,[(x*direction,z) for x,z in p],.36,.22,sculpt=True)
   for sy in (-1,1):
    # carved ridge flowing from poll down the mane; three fine relief strands.
    for j in range(3):
@@ -193,12 +260,11 @@ def geometry(symbol):
     q[:,0]*=direction;tube(m,q,np.linspace(.026,.013,len(q)),zone=3,seg=9)
     g=bezier([(.055+j*.039,sy*.157,1.235),(.16+j*.04,sy*.191,1.065),(.27+j*.008,sy*.191,.82),(.185+j*.024,sy*.14,.57)],25);g[:,0]*=direction;tube(m,g,np.linspace(.008,.005,len(g)),zone=4,seg=8)
    # almond eye ring, restrained dark eye and nostril (local geometry details).
-   eye=np.array([-.165*direction,sy*.190,1.147])
+   eye=np.array([-.135*direction,sy*.199,1.12])
    sphere(m,eye,.038,(1.15,.42,.72),zone=3,seg=14,steps=9)
    sphere(m,eye+np.array([-.004*direction,sy*.014,.001]),.025,(1.12,.54,.78),zone=2,seg=12,steps=8)
-   sphere(m,(-.315*direction,sy*.135,.97),.019,(1.2,.45,.75),zone=2,seg=12,steps=8)
+   sphere(m,(-.24*direction,sy*.199,.97),.017,(1.2,.45,.75),zone=2,seg=12,steps=8)
 
-   # relief curve along cheek separating head and neck
 
  return m
 def project(v):
@@ -226,28 +292,68 @@ def shadow():
  a=(dx*math.cos(th)+dy*math.sin(th))/26;b=(-dx*math.sin(th)+dy*math.cos(th))/9
  cast=.23*np.exp(-2*(a*a+b*b));c=.48*np.exp(-2*((xx-50)/23)**2-2*((yy-118)/10)**2)
  rgba=np.zeros((RH,RW,4),np.uint8);rgba[:,:,:3]=[19,15,12];rgba[:,:,3]=np.uint8((1-(1-cast)*(1-c))*255);return Image.fromarray(rgba,"RGBA")
+def srgb_to_linear(v):
+ return np.where(v<=.04045,v/12.92,((v+.055)/1.055)**2.4)
+def linear_to_srgb(v):
+ v=np.maximum(v,0)
+ return np.where(v<=.0031308,v*12.92,1.055*v**(1/2.4)-.055)
 def shade(data,mat,side,symbol):
- mask,n,p,zone=data;base,spec,shin,amb=MATS[mat][side];base=np.array(base,dtype=float)/255
+ # Physically inspired, deterministic studio shading in LINEAR RGB.
+ # Distinct dielectric vs metallic Fresnel, multiple soft lobes, and
+ # continuous world-space microsurface texture. Not a raytraced PBR claim.
+ mask,n,p,zone=data;base8,spec,shin,amb=MATS[mat][side]
+ if mat=="boxwood" and side=="black":base8=[78,51,33]
+ base=srgb_to_linear(np.array(base8,dtype=float)/255)
  n=n[mask];p=p[mask];z=zone[mask]
- nl=np.maximum(0,n@LIGHT);nv=np.maximum(0,n@CAM);nf=np.maximum(0,n@FILL);nh=np.maximum(0,n@HALF)
- diffuse=amb+(1-amb)*nl+.13*nf
- # Smooth illumination, secondary key fill, material lobe; material-adaptive edge is restrained.
- rim=(1-nv)**2.6;rimStrength=.13 if side=="black" else -.025
- sp=spec*nh**shin
- texture=np.zeros(len(p))
- if mat=="boxwood":texture=.037*np.sin(37*p[:,0]+5*p[:,2]+1.2*np.sin(19*p[:,1]))+.013*np.sin(93*p[:,0]+12*p[:,2])
- if mat=="stone":texture=.025*np.sin(130*p[:,0]+57*p[:,2])*np.cos(119*p[:,1]+71*p[:,2])+.018*np.sin(62*p[:,0]+31*p[:,1]+81*p[:,2])
- if mat=="metal":diffuse+=.18*np.abs(n@np.array([.65,-.61,.44]))
- # Apply smooth alpha-ready lighting in display linear space; warm/cool material-specific spec.
- col=base[None,:]*(diffuse+texture)[:,None]+sp[:,None]*np.array([1,.96,.88])+rim[:,None]*rimStrength
- col[z==1]*=.40;col[z==2]*=.28;col[z==3]*=np.array([.98,.965,.94]);col[z==4]*=.64
+ nl=np.maximum(0,n@LIGHT);nv=np.maximum(0,n@CAM);nf=np.maximum(0,n@FILL)
+ nh=np.maximum(0,n@HALF)
+ rim=(1-nv)**3.2
+ # Softbox from opposite side, colder fill than the warm key.
+ fillhalf=unit(FILL+CAM);fillh=np.maximum(0,n@fillhalf)
+ # Broad studio environment lobe captures sculpted turning ridges.
+ env=unit(np.array([.18,.52,.84])+CAM);envh=np.maximum(0,n@env)
+ micro=np.zeros(len(p))
+ if mat=="boxwood":
+  grain=37*p[:,0]+5*p[:,2]+1.2*np.sin(19*p[:,1])
+  micro=.053*np.sin(grain)+.018*np.sin(93*p[:,0]+12*p[:,2])+.008*np.sin(172*p[:,0]+14*p[:,1])
+ elif mat=="stone":
+  g1=np.sin(130*p[:,0]+57*p[:,2])*np.cos(119*p[:,1]+71*p[:,2])
+  g2=np.sin(62*p[:,0]+31*p[:,1]+81*p[:,2])
+  micro=.048*g1+.026*g2+.007*np.sin(249*p[:,0]+91*p[:,1]+130*p[:,2])
+ elif mat=="metal":
+  # Fine anisotropy on turned material, world space (not screen dithering).
+  micro=.016*np.sin(140*p[:,2]+18*np.sin(8*p[:,0]))
+ ao=.87+.13*np.clip((p[:,2]-.015)*4.0,0,1)
+ diffuse=(amb+(1-amb)*nl+.12*nf)*ao
+ if mat=="stone":diffuse=(.29+.69*nl+.12*nf)*ao
+ warm=np.array([1.0,.93,.82]);cool=np.array([.81,.91,1.0])
+ if mat=="metal":
+  # Conductors reflect in their own color instead of white plastic highlights.
+  # Approximate a broad studio bounce + two narrower reflected softboxes.
+  f0=np.clip(base*.93+.035,0,.95)
+  fresnel=f0[None,:]+(1-f0[None,:])*((1-nv)**5)[:,None]
+  broad=(.16+.35*nl+.14*nf+.15*envh**5+micro)[:,None]
+  key=(2.3*nh**36+.42*nh**9)[:,None]*warm[None,:]
+  fill=(.78*fillh**24+.21*envh**12)[:,None]*cool[None,:]
+  col=base[None,:]*broad+fresnel*(key+fill)+.055*rim[:,None]*cool
+ else:
+  f0=.045 if mat=="porcelain" else (.035 if mat=="boxwood" else .025)
+  fresnel=f0+(1-f0)*(1-nv)**5
+  key=spec*nh**shin
+  soft=(.10 if mat=="porcelain" else .055 if mat=="boxwood" else .016)*fillh**max(4,shin*.55)
+  # Clearcoat on fired/polished material but matte stone stays broad/soft.
+  clear=(.12*nh**110 if mat=="porcelain" else .10*nh**80 if mat=="boxwood" else 0.)
+  col=base[None,:]*(diffuse+micro)[:,None]+(key+clear)[:,None]*warm+.64*soft[:,None]*cool
+  col+=((.025 if side=="white" else .075)*rim+.06*fresnel*envh**4)[:,None]*cool
+ # Contact felt and recessed engraving preserve readable geometric contours.
+ col[z==1]*=.35;col[z==2]*=.25;col[z==3]*=np.array([.98,.96,.92]);col[z==4]*=.63
  if symbol.upper()=="B":
-  taper=np.clip(np.minimum((p[:,2]-1.01)*20,(1.34-p[:,2])*20),0,1)
+  taper=np.clip(np.minimum((p[:,2]-.99)*20,(1.36-p[:,2])*20),0,1)
   groove=np.exp(-((p[:,0]-(p[:,2]-1.19)*.70-.01)/.023)**2)*taper*(p[:,1]<-.07)
-  col*=1-.64*groove[:,None]
- col=np.uint8(np.clip(col,0,1)*255)
+  col*=1-.50*groove[:,None]
+ col=np.uint8(np.clip(linear_to_srgb(col),0,1)*255)
  rgba=np.zeros((RH,RW,4),np.uint8);rgba[mask,:3]=col;rgba[mask,3]=255
- return Image.alpha_composite(shadow(),Image.fromarray(rgba,"RGBA"))
+ return Image.fromarray(rgba,"RGBA")
 def render(symbol):
  m=geometry(symbol);data=raster(m);side="white" if symbol.isupper() else "black"
  for mat in MATS:

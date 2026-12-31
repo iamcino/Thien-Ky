@@ -3,7 +3,7 @@
    shell tokens; it does not supply these chess shapes or textures. */
 (function(root){
 const boards={
- wood:{light:"#d9b785",dark:"#755038",frame:"#4e3122",edge:"#25170f",highlight:"#b38758"},
+ wood:{light:"#d9b785",dark:"#8c684d",frame:"#4e3122",edge:"#25170f",highlight:"#b38758"},
  marble:{light:"#dfddd1",dark:"#647e72",frame:"#949e92",edge:"#40554e",highlight:"#e8eadf"},
  slate:{light:"#bdc0b6",dark:"#48534f",frame:"#4d5753",edge:"#202927",highlight:"#909b94"}
 };
@@ -29,12 +29,29 @@ const profile={
  Q:'M15 30Q24 34 33 30',
  K:'M12 28L24 32L36 28M14 34H34'
 };
-const fens={opening:{fen:"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR",from:"e2",to:["e3","e4"]},promotion:{fen:"7k/P7/8/8/8/8/8/7K",from:"a7",to:["a8"]}};
+// Board-only, immutable visual fixtures. Not a move generator or a rules engine.
+const fens=Object.freeze({
+ opening:Object.freeze({fen:"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR",from:"e2",to:Object.freeze(["e3","e4"])}),
+ capture:Object.freeze({fen:"7k/8/8/3p4/8/2N5/8/7K",from:"c3",to:Object.freeze(["d5"])}),
+ castle:Object.freeze({fen:"r3k2r/8/8/8/8/8/8/R3K2R",from:"e1",to:Object.freeze(["g1","c1"])}),
+ enpassant:Object.freeze({fen:"7k/8/8/3pP3/8/8/8/7K",from:"e5",to:Object.freeze(["d6"])}),
+ promotion:Object.freeze({fen:"7k/P7/8/8/8/8/8/7K",from:"a7",to:Object.freeze(["a8"])})
+});
 const files="abcdefgh",ranks="12345678";
 function gridAxes(o){return o==="white"?[[...files],[...ranks].reverse()]:[[...files].reverse(),[...ranks]]}
 function positions(scene){const map={};fens[scene].fen.split("/").forEach((rank,iy)=>{let x=0;for(const c of rank){if(/\d/.test(c))x+=Number(c);else map[files[x++]+(8-iy)]=c;}if(x!==8)throw Error("Malformed fixture")});return map}
 function darkSquare(pos){return (files.indexOf(pos[0])+Number(pos[1])-1)%2===0}
-function fixtureUci(scene,from,to,promotion=""){const f=fens[scene];if(from!==f.from||!f.to.includes(to))return null;if(scene==="promotion")return /^[qrbn]$/.test(promotion)?from+to+promotion:null;return promotion===""?from+to:null}
+function fixtureUci(scene,from,to,promotion=""){if(!Object.hasOwn(fens,scene))return null;const f=fens[scene];if(from!==f.from||!f.to.includes(to))return null;if(scene==="promotion")return /^[qrbn]$/.test(promotion)?from+to+promotion:null;return promotion===""?from+to:null}
+// Explicit choreography for the fixture only. This plan never updates board state.
+function fixturePlan(scene,uci){
+ if(typeof uci!=="string")return null;
+ const from=uci.slice(0,2),to=uci.slice(2,4),suffix=uci.slice(4);
+ if(fixtureUci(scene,from,to,suffix)!==uci)return null;
+ const p=positions(scene),moves=[{from,to,piece:p[from],promote:scene==="promotion"?suffix.toUpperCase():null}];
+ if(scene==="castle"){const rook=to==="g1"?["h1","f1"]:["a1","d1"];moves.push({from:rook[0],to:rook[1],piece:p[rook[0]],promote:null})}
+ const captured=scene==="capture"?to:scene==="enpassant"?"d5":null;
+ return {moves,capture:captured?{square:captured,piece:p[captured]}:null};
+}
 function noise(seed){let n=seed>>>0;return ()=>{n=(1664525*n+1013904223)>>>0;return n/4294967296}}
 function texture(kind,tone){const b=boards[kind],color=b[tone],rnd=noise({wood:31,marble:89,slate:71}[kind]+(tone==="light"?1:5));let lines="";
  if(kind==="wood"){
@@ -47,7 +64,7 @@ function texture(kind,tone){const b=boards[kind],color=b[tone],rnd=noise({wood:3
  }
  return `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" fill="${color}"/>${lines}</svg>`
 }
-function textureUrl(kind,tone){return "url('data:image/svg+xml,"+encodeURIComponent(texture(kind,tone)).replace(/'/g,"%27")+"')"}
+function textureUrl(kind,tone){if(!boards[kind]||!["light","dark","frame"].includes(tone))throw Error("Unknown material texture");return "url('assets/materials/"+kind+"-"+tone+".jpg')"}
 function pieceSvg(symbol,material,id){const kind=symbol.toUpperCase(),side=symbol===kind?"white":"black",[hi,mid,lo,stroke]=pieces[material][side],shape=shapes[kind];let sheen="";
  if(material==="metal")sheen='<path d="M7 4L33 0L41 11L13 39L7 34Z" fill="#fff" opacity=".22"/><path d="M11 12L31 5L37 12L13 34Z" fill="#fff" opacity=".12"/>';
  if(material==="boxwood")for(let n=0;n<9;n++)sheen+=`<path d="M${7+n*4} 0 Q${11+n*4} 17 ${6+n*4} 48" fill="none" stroke="#51270c" stroke-width=".55" opacity=".18"/>`;
@@ -55,6 +72,6 @@ function pieceSvg(symbol,material,id){const kind=symbol.toUpperCase(),side=symbo
  if(material==="stone"){let rnd=noise(symbol.charCodeAt(0)+81);for(let n=0;n<90;n++)sheen+=`<circle cx="${(rnd()*48).toFixed(1)}" cy="${(rnd()*44).toFixed(1)}" r="${(.25+rnd()*.45).toFixed(1)}" fill="#f9f4e4" opacity=".15"/>`}
  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" class="piece" aria-hidden="true"><defs><linearGradient id="${id}g" x1="0%" x2="100%" y1="8%" y2="72%"><stop stop-color="${hi}"/><stop offset="${material==="metal"?".28":".38"}" stop-color="${mid}"/><stop offset=".7" stop-color="${lo}"/><stop offset=".89" stop-color="${mid}"/><stop offset="1" stop-color="${lo}"/></linearGradient><radialGradient id="${id}s"><stop stop-color="#0a0a08" stop-opacity=".46"/><stop offset="1" stop-color="#0a0a08" stop-opacity="0"/></radialGradient><clipPath id="${id}c"><path d="${shape}"/></clipPath></defs><ellipse cx="26" cy="43" rx="20" ry="4" fill="url(#${id}s)"/><path d="${shape}" fill="url(#${id}g)" stroke="${stroke}" stroke-width="1.1" stroke-linejoin="round"/><g clip-path="url(#${id}c)">${sheen}</g><path d="${profile[kind]}" fill="none" stroke="${stroke}" opacity=".78" stroke-width=".85" stroke-linecap="round"/><path d="M13 35Q24 33 35 35L37 38L40 40V43H8V40L11 38Z" fill="url(#${id}g)" stroke="${stroke}" stroke-width="1.1" stroke-linejoin="round"/><ellipse cx="24" cy="37" rx="12" ry="1.3" fill="${hi}" opacity=".66"/><path d="M10 41H38" stroke="${lo}" stroke-width=".7" opacity=".8"/></svg>`
 }
-const api={boards,pieces,files,ranks,fens,gridAxes,positions,darkSquare,fixtureUci,texture,textureUrl,pieceSvg};
+const api={boards,pieces,files,ranks,fens,gridAxes,positions,darkSquare,fixtureUci,fixturePlan,texture,textureUrl,pieceSvg};
 if(typeof module!=="undefined")module.exports=api;else root.TK=api;
 })(globalThis);

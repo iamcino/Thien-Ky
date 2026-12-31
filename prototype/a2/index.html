@@ -9,7 +9,7 @@
 <body>
 <header class="top">
   <a class="brand" href="#menu" aria-label="Thiên Kỳ, về menu"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M24 8v32M8 24h32M13 13h22v22H13z" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M24 9l7 9-7 6-7-6zm0 15 7 6-7 9-7-9z" fill="currentColor"/></svg><span><b>Thiên Kỳ</b><small>HẮC BẠCH · TRANH VƯƠNG</small></span></a>
-  <div class="top-actions"><span class="preview-tag">A2 · Mẫu duyệt hình</span><a href="#menu" class="nav-button" data-i="menu">Menu</a><button id="language" aria-label="Đổi ngôn ngữ">EN</button><button id="theme" aria-label="Đổi sáng tối">☼</button></div>
+  <div class="top-actions"><span class="preview-tag">A2 · Mẫu duyệt hình</span><a href="#menu" class="nav-button" data-i="menu">Menu</a><button id="materialsJump" aria-haspopup="dialog" aria-controls="appearanceDialog" data-i="appearance">Giao diện</button></div>
 </header>
 <main id="match">
 <section class="intro">
@@ -17,29 +17,26 @@
   <span class="badge" data-i="demo">Mẫu tương tác · Không có Host</span>
 </section>
 <div class="layout">
-  <aside id="materialsPanel" class="side left" aria-label="Thiết lập bản xem trước">
-    <div class="panel"><h2 data-i="boardMat">Chất liệu bàn</h2><div id="boards" class="materials"></div></div>
-    <div class="panel"><h2 data-i="pieceMat">Chất liệu quân</h2><div id="pieces" class="materials"></div></div>
-    <div class="panel options">
-      <h2 data-i="view">Góc nhìn</h2><button class="full" id="flip" data-i="flip">Đảo bàn</button>
-      <label for="scene" data-i="fixture">Cảnh kiểm tra</label><select id="scene"><option value="opening" data-i="opening">Khai cuộc</option><option value="promotion" data-i="promotion">Phong cấp</option></select>
-      <p class="muted" data-i="fixtureNote">Nước gợi ý chỉ là fixture A2; không phải nước do Host xác nhận.</p>
-    </div>
-  </aside>
   <section class="stage" aria-label="Bàn cờ">
     <div class="player rival" id="topPlayer"><span class="avatar black-avatar" id="topAvatar">♚</span><div class="identity"><b id="topName">Đen</b><small id="topTurn">Đồng hồ mẫu</small></div><span class="captured-mini" aria-hidden="true">0 ×</span><span class="time" id="topTime">05:00</span></div>
     <div class="board-wrap" id="boardWrap" data-board="wood" data-piece="porcelain">
-      <div class="board-frame"><div id="rankLabels" class="ranks" aria-hidden="true"></div><div id="board" role="grid" aria-label="Bàn cờ mẫu" class="board"></div><div id="fileLabels" class="files" aria-hidden="true"></div></div>
+      <div class="board-frame"><div id="rankLabels" class="ranks" aria-hidden="true"></div><div id="board" role="grid" aria-label="Bàn cờ mẫu" aria-describedby="boardKeys" class="board"></div><div id="fileLabels" class="files" aria-hidden="true"></div></div>
     </div>
     <div class="player own" id="bottomPlayer"><span class="avatar white-avatar" id="bottomAvatar">♔</span><div class="identity"><b id="bottomName">Trắng</b><small id="bottomTurn">Lượt Trắng · minh họa</small></div><span class="captured-mini" aria-hidden="true">0 ×</span><span class="time" id="bottomTime">05:00</span></div>
     <div class="stage-note"><span aria-hidden="true" class="small-dot"></span><p id="selection" role="status" aria-live="polite">Chọn quân e2 để xem nước mẫu.</p></div>
-    <div class="stage-actions"><button id="flipQuick" data-i="flip">Đảo bàn</button><a href="#materialsPanel" id="materialsJump" class="nav-button" data-i="materials">Chất liệu</a><button id="resultDemo" data-i="resultDemo">Dấu kết quả</button></div><div class="narrow-control"><label for="moveList" data-i="alternative">Chọn nước mẫu bằng danh sách</label><select id="moveList"></select><button id="pickMove" data-i="choose">Xem nước</button></div>
+    <div class="stage-actions"><button id="flipQuick" data-i="flip">Đảo bàn</button><button id="resultDemo" data-i="resultDemo">Dấu kết quả</button><button id="gamePanelToggle" class="mobile-only" aria-controls="gamePanel" aria-expanded="false" data-i="gameInfo">Thông tin ván</button></div><div class="narrow-control"><label for="moveList" data-i="alternative">Chọn nước mẫu bằng danh sách</label><select id="moveList"></select><button id="pickMove" data-i="choose">Xem nước</button></div>
   </section>
-  <aside class="side right">
+  <aside class="side right" id="gamePanel" data-mobile-open="false" aria-label="Thông tin ván">
+    <div class="mobile-panel-head"><h2 data-i="gameInfo">Thông tin ván</h2><button id="closeGamePanel" data-i="close">Đóng</button></div>
     <div class="panel"><div class="section-header"><h2 data-i="history">Kỳ phổ</h2><span class="badge">0</span></div><div class="empty"><span>◈</span><p data-i="empty">Chưa có nước đi</p><small data-i="emptyDetail">Khi Host kết nối, nước đã xác nhận sẽ hiện tại đây.</small></div></div>
     <div class="panel"><h2 data-i="capture">Quân đã ăn</h2><div class="captured"><span data-i="white">Trắng</span><span>0</span></div><div class="captured"><span data-i="black">Đen</span><span>0</span></div></div>
     <div class="panel rules"><h2 data-i="rules">Luật & trạng thái</h2><dl><dt data-i="variant">Thể thức</dt><dd data-i="standard">Cờ vua thường</dd><dt data-i="mode">Chế độ</dt><dd id="matchMode">Hai người cùng máy</dd><dt data-i="time">Thời gian</dt><dd id="matchClock">5 + 3</dd></dl><button class="full" id="info" data-i="rulesInfo">ⓘ Xem luật hòa</button></div>
-    <div class="hint"><b data-i="next">Bước tiếp theo</b><p data-i="hostNote">Kết nối giao ước A1 sau khi B duyệt. Không tự đi máy, không tự chấm thắng thua.</p></div>
+    <div class="panel options fixture-panel"><h2 data-i="fixture">Cảnh kiểm tra</h2>
+      <label for="scene" data-i="fixtureSelect">Chọn cảnh mẫu</label><select id="scene"><option value="opening" data-i="opening">Khai cuộc</option><option value="capture" data-i="captureScene">Mã bắt quân</option><option value="castle" data-i="castleScene">Nhập thành</option><option value="enpassant" data-i="enpassantScene">Bắt tốt qua đường</option><option value="promotion" data-i="promotion">Phong cấp</option></select>
+      <p class="muted" data-i="fixtureNote">Nước gợi ý chỉ là fixture A2; không phải nước do Host xác nhận.</p>
+      <p class="muted keyboard-guide" id="boardKeys" data-i="keyboardGuide">Bàn phím: phím mũi tên di chuyển; Home/End tới đầu/cuối hàng; Ctrl+Home/End tới góc đầu/cuối bàn; Enter hoặc Space chọn; Esc hủy.</p>
+    </div>
+    <button class="mobile-only full" id="resultDemoMobile" data-i="resultDemo">Dấu kết quả</button><div class="hint"><b data-i="next">Bước tiếp theo</b><p data-i="hostNote">Kết nối giao ước A1 sau khi B duyệt. Không tự đi máy, không tự chấm thắng thua.</p></div>
   </aside>
 </div>
 </main>
@@ -47,16 +44,37 @@
   <section class="intro"><div><p class="eyebrow" data-i="tagline">HẮC BẠCH · TRANH VƯƠNG</p><h1 data-i="menuHeading">Chọn kỳ cuộc</h1><p class="subtitle" data-i="menuSub">Một bàn cờ, nhiều cách rèn thế.</p></div><span class="badge" data-i="demo">Mẫu tương tác · Không có Host</span></section>
   <div class="menu-grid" id="menuGrid"></div><p class="muted" data-i="menuNote">Các mục chỉ trình bày bố cục. Chơi nhanh mở lại mẫu bàn cờ, không tạo ván thật.</p>
 </main>
+<dialog id="appearanceDialog" aria-labelledby="appearanceTitle">
+  <div class="appearance-head"><h2 id="appearanceTitle" data-i="appearance">Giao diện</h2><button id="closeAppearance" autofocus data-i="close">Đóng</button></div>
+  <p class="muted" data-i="appearanceNote">Thay đổi áp dụng ngay, không thay đổi ván mẫu.</p>
+  <div class="appearance-grid">
+    <div class="panel appearance-shell"><h2 data-i="shell">Hiển thị</h2><div class="appearance-toggles"><div><span data-i="themeLabel">Chủ đề</span><button id="theme" class="full">Tối</button></div><div><span data-i="languageLabel">Ngôn ngữ</span><button id="language" class="full">Tiếng Việt</button></div></div></div>
+    <div class="panel"><h2 data-i="boardMat">Chất liệu bàn</h2><div id="boards" class="materials"></div></div>
+    <div class="panel"><h2 data-i="pieceMat">Chất liệu quân</h2><div id="pieces" class="materials"></div></div>
+    <div class="panel options appearance-view">
+      <h2 data-i="view">Góc nhìn</h2><label for="tilt" data-i="tilt">Độ nghiêng</label><select id="tilt"><option value="30" data-i="tilt30">30° · tự nhiên</option><option value="40" data-i="tilt40">40° · sâu hơn</option></select>
+      <button class="full" id="pieceContrast" aria-pressed="false" aria-describedby="contrastNote" data-i="pieceContrast">Tăng tương phản viền quân</button><p class="muted" id="contrastNote" data-i="contrastNote">Viền nhẹ giúp nhìn rõ quân khi màu gần giống bàn.</p>
+    </div>
+  </div>
+  <div class="appearance-footer"><button class="full reset-appearance" id="resetAppearance" data-i="resetAppearance">Khôi phục giao diện</button><p class="muted" id="prefsStatus" role="status"></p></div>
+</dialog>
 <dialog id="promotion" aria-labelledby="promotionTitle"><h2 id="promotionTitle" data-i="pickPromotion">Chọn quân phong cấp</h2><p class="muted" data-i="notCommitted">Chỉ xem lệnh UCI mẫu, chưa commit nước.</p><div id="promotionChoices"></div><button class="full" id="cancelPromotion" data-i="cancel">Hủy</button></dialog>
 <dialog id="ruleDialog" aria-labelledby="rulesTitle"><h2 id="rulesTitle" data-i="rulesInfo">ⓘ Xem luật hòa</h2><p data-i="ruleDetail">Ba lần lặp hoặc 50 nước là quyền yêu cầu hòa; năm lần lặp hoặc 75 nước là hòa tự động. Host quyết định kết quả hợp lệ.</p><button class="full" id="closeRules" data-i="close">Đóng</button></dialog>
 <dialog id="setupDialog" aria-labelledby="setupTitle">
   <h2 id="setupTitle">Đấu với máy</h2><p class="muted" data-i="setupNote">Chỉ duyệt bố cục và lựa chọn. Không khởi động ván thật.</p>
   <form id="setupForm">
-    <fieldset id="sideField"><legend data-i="side">Màu quân</legend><label><input type="radio" name="side" value="white" checked><span data-i="white">Trắng</span></label><label><input type="radio" name="side" value="black"><span data-i="black">Đen</span></label></fieldset>
-    <fieldset id="levelField"><legend data-i="difficulty">Độ khó</legend><label><input type="radio" name="level" value="easy"><span data-i="easy">Dễ</span></label><label><input type="radio" name="level" value="medium" checked><span data-i="medium">Vừa</span></label><label><input type="radio" name="level" value="hard"><span data-i="hard">Khó</span></label><label><input type="radio" name="level" value="auto"><span>Auto</span></label><label><input type="radio" name="level" value="sovereign" aria-describedby="sovereignNote"><span data-i="sovereign">Thiên Vương</span></label><p class="muted" data-i="autoNote">Auto: Đang làm quen, chưa có điểm.</p><p id="sovereignNote" class="muted" data-i="sovereignNote">Thiên Vương: máy chơi hết sức, không nhường và không điều chỉnh theo sức người chơi.</p></fieldset>
+    <fieldset id="sideField"><legend data-i="side">Màu quân</legend><label class="side-choice"><input type="radio" name="side" value="white" checked><span class="side-piece light" aria-hidden="true"></span><span data-i="white">Trắng</span></label><label class="side-choice"><input type="radio" name="side" value="black"><span class="side-piece dark" aria-hidden="true"></span><span data-i="black">Đen</span></label></fieldset>
+    <fieldset id="levelField"><legend data-i="difficulty">Độ khó</legend>
+      <label class="basic-level"><input type="radio" name="level" value="easy"><span data-i="easy">Dễ</span></label>
+      <label class="basic-level"><input type="radio" name="level" value="medium" checked><span data-i="medium">Vừa</span></label>
+      <label class="basic-level"><input type="radio" name="level" value="hard"><span data-i="hard">Khó</span></label>
+      <label class="special-level"><input type="radio" name="level" value="auto" aria-describedby="autoNote"><span>Auto</span><span class="level-mark" aria-hidden="true">↗</span></label>
+      <label class="special-level sovereign-level"><input type="radio" name="level" value="sovereign" aria-describedby="sovereignNote"><span data-i="sovereign">Thiên Vương</span><span class="level-mark" aria-hidden="true">◆</span></label>
+      <p id="autoNote" class="muted level-note" data-i="autoNote" hidden>Auto: Đang làm quen, chưa có điểm.</p>
+      <p id="sovereignNote" class="muted level-note" data-i="sovereignNote" hidden>Thiên Vương: máy chơi hết sức, không nhường và không điều chỉnh theo sức người chơi.</p>
+    </fieldset>
     <label class="field-label" for="clock" data-i="time">Thời gian</label><select id="clock"><option value="5 + 3">5 + 3</option><option value="10 + 0">10 + 0</option><option value="none" data-i="noClock">Không đồng hồ</option></select>
-    <button class="full primary" type="submit" data-i="previewBoard">Duyệt bàn cờ</button>
-    <button class="full" id="cancelSetup" type="button" data-i="cancel">Hủy</button>
+    <div class="setup-actions"><button class="full" id="cancelSetup" type="button" data-i="cancel">Hủy</button><button class="full primary" type="submit" data-i="previewBoard">Duyệt bàn cờ</button></div>
   </form>
 </dialog>
 <dialog id="resultDialog" aria-labelledby="resultTitle">
@@ -66,5 +84,5 @@
   <p class="muted" id="sealReason">Lý do mẫu: chiếu hết.</p><button id="closeResult" class="full" data-i="close">Đóng</button>
 </dialog>
 <dialog id="placeholderDialog" aria-labelledby="placeholderTitle"><h2 id="placeholderTitle"></h2><p id="placeholderNote" class="muted"></p><button id="closePlaceholder" class="full" data-i="close">Đóng</button></dialog>
-<script src="materials.js"></script><script src="app.js"></script>
+<script src="materials.js"></script><script src="projection.js"></script><script src="sprite-sizes.js"></script><script src="hitmasks.js"></script><script src="preferences.js"></script><script src="app.js"></script>
 </body></html>
