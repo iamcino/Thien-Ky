@@ -199,11 +199,13 @@ fn reading_goes_on_where_it_stopped() {
     let halt = StopToken::default();
     halt.cancel();
     assert!(!kept.read(&game, Side::Black, None, &halt));
-    let little = Some(Duration::from_millis(4));
+    // How long one search takes depends on the machine, so ever more is allowed.
+    let mut little = Duration::from_micros(500);
     let mut parts = 0;
-    while !kept.read(&game, Side::Black, little, &stop) {
-        assert!(all.starts_with(&kept.slips()) && parts < 1_000);
+    while !kept.read(&game, Side::Black, Some(little), &stop) {
+        assert!(all.starts_with(&kept.slips()) && parts < 100);
         parts += 1;
+        little = little * 5 / 4;
     }
     assert!(parts > 0);
     assert_eq!(read(&mut kept, &game, Side::Black), all);

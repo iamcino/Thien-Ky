@@ -179,7 +179,11 @@ impl SearchEngine for Machine {
         if stop.cancelled() {
             // Nothing was searched yet, but a move is owed. This takes a few
             // milliseconds and nothing that waits for the cancel notices.
-            let finish = self.rival.quick(&line, &roots, limits.nodes.min(OWED));
+            let owed = Limits {
+                nodes: limits.nodes.min(OWED),
+                ..limits
+            };
+            let finish = self.rival.quick(&line, &roots, owed);
             let mut report = report(game, finish);
             report.stopped = true;
             return Ok(report);

@@ -701,6 +701,15 @@ impl<'a> Run<'a> {
         (left, self.stop)
     }
 
+    /// Whether time or patience has run out by now.
+    pub(crate) fn late(&self) -> bool {
+        self.stop.cancelled()
+            || self
+                .limits
+                .time
+                .is_some_and(|time| self.started.passed(time))
+    }
+
     /// Counts nodes that another search spent on our budget.
     pub(crate) fn spend(&mut self, nodes: u64) {
         self.nodes += nodes;

@@ -322,9 +322,7 @@ impl Style {
                     return false;
                 }
                 value = Some(report.value);
-                let most = run.left().0.nodes;
-                let nodes = self.note(line, report.value, options.tune.trap, most);
-                run.spend(nodes);
+                self.note(run, line, report.value, options.tune.trap);
                 if report.value.abs() < MATE_BOUND {
                     if strike > 0 && self.strike(run, line, only, strike, report) {
                         value = Some(report.value);
@@ -365,15 +363,15 @@ impl Style {
         self.now.last = Some((line.clone(), value));
     }
 
-    /// Reads the move the other side has just played. Returns the nodes that took.
-    fn note(&mut self, line: &Line, value: i32, bite: i32, most: u64) -> u64 {
+    /// Reads the move the other side has just played.
+    fn note(&mut self, run: &mut Run, line: &Line, value: i32, bite: i32) {
         let Some((last, before)) = self.now.last.take() else {
-            return 0;
+            return;
         };
         if !self.now.sound {
             self.now.mood.baited = false;
             self.now.mood.backers = [false; VOTERS];
-            return 0;
+            return;
         }
         self.now.mood.watch(before, value, bite);
         let (ours, theirs) = (
@@ -382,30 +380,38 @@ impl Style {
         );
         let mut back = last;
         if back.play(ours).is_err() {
-            return 0;
+            return;
         }
-        let (replies, nodes) = self.naive_replies(&back, most);
+        let (replies, nodes) = self.naive_replies(&back, run.left());
+        run.spend(nodes);
+        if run.late() {
+            // Cut short, so it says nothing about how far they look.
+            return;
+        }
         for (alike, mv) in self.now.alike.iter_mut().zip(replies) {
             *alike += i32::from(mv == Some(theirs));
         }
         self.now.moves += 1;
-        nodes
     }
 
     /// What people who look one to six plies ahead would play here, and the nodes
-    /// that took, no more than `most`.
-    fn naive_replies(&mut self, line: &Line, most: u64) -> ([Option<Move>; GLANCES], u64) {
+    /// that took, no more than are `left`.
+    fn naive_replies(
+        &mut self,
+        line: &Line,
+        (left, stop): (Limits, &StopToken),
+    ) -> ([Option<Move>; GLANCES], u64) {
         let mut replies = [None; GLANCES];
         let limits = Limits {
             depth: GLANCES as u32,
-            nodes: GLANCE_NODES.min(most),
+            nodes: GLANCE_NODES.min(left.nodes),
+            time: left.time,
             ..Limits::default()
         };
         self.naive.new_game();
-        let stop = StopToken::default();
         let finish = self
             .naive
-            .search(line, None, limits, Options::default(), &stop, |report| {
+            .search(line, None, limits, Options::default(), stop, |report| {
                 if let Some(reply) = replies.get_mut(report.depth.max(1) as usize - 1) {
                     *reply = report.pv.first().copied();
                 }
@@ -669,7 +675,7 @@ impl Style {
     fn bait(&mut self, run: &mut Run, mv: Move, next: &Line, value: i32, depth: i32) -> Bait {
         let least = run.options().tune.trap;
         let mut bait = Bait::default();
-        let (replies, nodes) = self.naive_replies(next, run.left().0.nodes);
+        let (replies, nodes) = self.naive_replies(next, run.left());
         run.spend(nodes);
         let mut known: Vec<(Move, i32)> = Vec::new();
         for (index, reply) in replies.into_iter().enumerate() {
@@ -699,17 +705,18 @@ impl Style {
     /// Our score after a move of ours by the engine at its simplest, ply by ply, to
     /// check the main search by quite another way of looking.
     fn second_look(&mut self, run: &mut Run, next: &Line) -> Vec<i32> {
+        let (left, stop) = run.left();
         let limits = Limits {
             depth: 5,
-            nodes: run.left().0.nodes.min(10_000),
+            nodes: left.nodes.min(10_000),
+            time: left.time,
             ..Limits::default()
         };
         self.naive.new_game();
-        let stop = StopToken::default();
         let mut rounds = Vec::new();
         let finish = self
             .naive
-            .search(next, None, limits, Options::PLAIN, &stop, |report| {
+            .search(next, None, limits, Options::PLAIN, stop, |report| {
                 rounds.push(-report.value);
             });
         if let Finish::Best { report, .. } = finish {

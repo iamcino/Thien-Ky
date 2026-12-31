@@ -212,20 +212,24 @@ impl Rival {
             *spent += report.nodes;
             // What the clock cut short is not weighed with the same care.
             let late = limits.time.is_some_and(|time| started.passed(time));
-            round
-                .filter(|_| !cancelled && !late)
-                .map(|round| (mv, report, round))
+            let whole = !cancelled && !late;
+            round.map(|round| (mv, report, round, whole))
         };
-        let Some((best, top, (depth, value))) = weigh(only, rest(spent, check), &mut spent) else {
-            return together(finish, spent, started, stop);
+        let seen = report.depth;
+        let (best, top, (depth, value), sound) = match weigh(only, rest(spent, check), &mut spent) {
+            // Cut short it still beats a first look that saw no further.
+            Some(found) if found.3 || found.2 .0 > seen => found,
+            _ => return together(finish, spent, started, stop),
         };
         let mut chosen = (best, top);
-        if wanted != best {
+        if sound && wanted != best {
             let look = Limits {
                 depth,
                 ..rest(spent, check)
             };
-            if let Some((_, after, (reached, kept))) = weigh(Some(&[wanted]), look, &mut spent) {
+            if let Some((_, after, (reached, kept), true)) =
+                weigh(Some(&[wanted]), look, &mut spent)
+            {
                 // A mate that was found holds at any depth.
                 let same = reached == depth || kept > 0 && mate_distance(kept).is_some();
                 if same && kept >= least(value, manner.slack) {
@@ -245,12 +249,8 @@ impl Rival {
         together(finish, spent, started, stop)
     }
 
-    /// A move found with a few nodes, whatever the strength.
-    pub(crate) fn quick(&mut self, line: &Line, only: &[Move], nodes: u64) -> Finish {
-        let limits = Limits {
-            nodes,
-            ..Limits::default()
-        };
+    /// A move found within a few nodes, whatever the strength and the cancel.
+    pub(crate) fn quick(&mut self, line: &Line, only: &[Move], limits: Limits) -> Finish {
         let (options, stop) = (Options::default(), StopToken::default());
         self.glancer.new_game();
         self.glancer
