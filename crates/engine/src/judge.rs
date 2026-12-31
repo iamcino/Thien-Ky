@@ -38,10 +38,11 @@ pub struct Judge {
     read: Option<(Line, Side)>,
     /// One for each move of that side, `None` for moves that say nothing.
     slips: Vec<Option<Slip>>,
-    /// The first of the two searches for the move where reading stopped: the plies
-    /// before it, the best score there and the best move. On a slow machine every
-    /// call then gets at least one search further.
-    begun: Option<(usize, Best)>,
+    /// The first of the two searches for the move where reading stopped: the game
+    /// before that move, the best score there and the best move. On a slow machine
+    /// every call then gets at least one search further. It holds for exactly that
+    /// game, whatever was read since.
+    begun: Option<(Line, Best)>,
 }
 
 type Best = (i32, Move);
@@ -108,16 +109,12 @@ impl Judge {
             }
             _ => 0,
         };
-        // The first search asked about the position before the move, so it holds
-        // also when another move was played there since.
-        let mut begun = self.begun.take().filter(|&(plies, _)| plies <= known);
         let mut own = 0;
         for (ply, &mv) in line.moves().iter().enumerate() {
             if at.position().side_to_move() == side {
                 if ply >= known {
                     self.slips.truncate(own);
-                    let first = begun.take().filter(|&(plies, _)| plies == ply);
-                    let Ok(slip) = self.weigh(&at, mv, first.map(|(_, best)| best), &until) else {
+                    let Ok(slip) = self.weigh(&at, mv, &until) else {
                         self.read = Some((at, side));
                         return false;
                     };
@@ -139,20 +136,15 @@ impl Judge {
         self.slips.iter().flatten().copied().collect()
     }
 
-    /// `first` is the result of the first search when that one was done before.
-    fn weigh(
-        &mut self,
-        line: &Line,
-        played: Move,
-        first: Option<Best>,
-        until: &Until,
-    ) -> Result<Option<Slip>, Cut> {
+    fn weigh(&mut self, line: &Line, played: Move, until: &Until) -> Result<Option<Slip>, Cut> {
         if line.position().legal_moves().len() < 2 {
             return Ok(None);
         }
-        let (before, best) = match first {
-            Some(first) => first,
-            None => self.score(line, None, until)?,
+        // This asks about the position before the move, so an answer holds also when
+        // another move was played there since.
+        let (before, best) = match &self.begun {
+            Some((begun, first)) if begun == line => *first,
+            _ => self.score(line, None, until)?,
         };
         if before.abs() > DECIDED {
             return Ok(None);
@@ -161,7 +153,7 @@ impl Judge {
             0
         } else {
             let Ok((after, _)) = self.score(line, Some(played), until) else {
-                self.begun = Some((line.moves().len(), (before, best)));
+                self.begun = Some((line.clone(), (before, best)));
                 return Err(Cut);
             };
             (before - after).clamp(0, MOST)

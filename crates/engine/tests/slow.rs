@@ -8,7 +8,7 @@ use std::{
 
 use tk_engine::{use_clock, Judge, Level, Line, Machine, Rating, Strength};
 use tk_protocol::{Move, Ruleset, Side};
-use tk_rules::Game;
+use tk_rules::{Game, Position};
 use tk_search_api::{Budget, SearchEngine, StopToken};
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
@@ -107,4 +107,58 @@ fn a_slow_machine_keeps_its_time() {
             assert_eq!(judge.slips(), slips(&other), "{stopped}, {keep}");
         }
     }
+
+    // What was found for one game says nothing about another one that begins from
+    // another position, or about the other side of the same game.
+    let start = |fen: &str, moves: &str| {
+        let mut line = Line::new(Position::from_fen(fen).unwrap());
+        for mv in moves.split_whitespace() {
+            line.play(mv.parse().unwrap()).unwrap();
+        }
+        line
+    };
+    let begin = |moves| {
+        start(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            moves,
+        )
+    };
+    let one = start(
+        "rnbqkbnr/1ppp1ppp/p7/4p3/4P3/2N2N2/PPPP1PPP/R1BQKB1R w KQkq - 0 1",
+        "h2h3 h7h6",
+    );
+    let two = start(
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPP2PPP/RNBQKBNR w KQkq - 0 1",
+        "a2a3 a7a6",
+    );
+    let black = start(
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPP2PPP/RNBQKBNR b KQkq - 0 1",
+        "a7a6 a2a3",
+    );
+    let games = [one, two, black, begin("h2h4 a7a6"), begin("a2a3 h7h5")];
+    let sides = [Side::White, Side::Black];
+    let fresh = games.each_ref().map(|line| {
+        sides.map(|side| {
+            let mut judge = Judge::new();
+            assert!(judge.read(line, side, None, &stop));
+            judge.slips()
+        })
+    });
+    let mut halves = 0;
+    for (from, first) in games.iter().enumerate() {
+        for (to, then) in games.iter().enumerate() {
+            for (watched, other) in sides.iter().flat_map(|a| [0, 1].map(|b| (*a, b))) {
+                let side = sides[other];
+                for ms in [50, 150, 350] {
+                    let mut judge = Judge::new();
+                    let part = Some(Duration::from_millis(ms));
+                    halves += usize::from(!judge.read(first, watched, part, &stop));
+                    assert!(judge.read(then, side, None, &stop));
+                    let case = format!("{from} {watched:?}, then {to} {side:?}, {ms} ms");
+                    assert_eq!(judge.slips(), fresh[to][other], "{case}");
+                }
+            }
+        }
+    }
+    assert!(halves > 100, "{halves}");
 }
