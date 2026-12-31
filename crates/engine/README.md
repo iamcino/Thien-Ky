@@ -6,6 +6,7 @@ Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy
 |---|---|
 | `Searcher` | Tìm nước từ một `Line` (thế gốc và các nước đã đi), trong một `Limits` |
 | `Player` | Cùng việc đó qua `tk-search-api`, dành cho Host |
+| `review` | Chấm từng nước của một ván đã xong: mất bao nhiêu, xếp loại, chỗ lỡ chiếu hết, bước ngoặt, chất lượng theo giai đoạn |
 | `Clock::share` | Chia đồng hồ cho một nước |
 | `evaluate_position` | Điểm tĩnh, nhìn từ bên đến lượt |
 | `Options`, `Tune` | Bật tắt từng phần và các con số, để đo |
@@ -24,10 +25,19 @@ Negamax tìm sâu dần, cửa sổ rỗng cho các nước sau, cửa sổ hẹ
 
 Đánh giá: quân và chỗ đứng, tốt (thông, cô lập, chồng, chậm, liên kết), độ thoáng, tiền đồn, cột mở, quân bị dọa, an toàn Vua, tàn cuộc không thắng nổi thì hạ điểm. Mọi con số do dự án tự đặt.
 
+## Chấm ván
+`review` tìm hai lần cho mỗi nước, một lần cho mọi nước và một lần chỉ cho nước đã đi, rồi so ở cùng độ sâu. Chiếu hết không trừ với điểm thường.
+
+- **Giới hạn** tính cho từng lần tìm. `aim` được coi như `time`, lấy hạn nào tới trước. `mate` không dùng.
+- **Lặp lại được** chỉ khi một luồng và giới hạn bằng số nút hay độ sâu. Có hạn theo giờ hay nhiều luồng thì hai lần chấm có thể khác nhau.
+- **Chất lượng (`scoring-1`) chỉ tính các nước ở thế còn tranh chấp.** Nước không tính: nước duy nhất, thế mà nước tốt nhất đã hơn hay kém từ 500 điểm, nước dính tới chiếu hết, và nước tìm chưa đủ sâu (`Unclear`). Vì vậy bỏ lỡ một thế đang thắng rõ vẫn bị ghi `Blunder`, nhưng không làm giảm chất lượng. UI nên ghi rõ điều này, hiện số nước được tính (`total().moves`) cạnh tổng số nước, và hiện hạng nước với bước ngoặt riêng.
+- **Hủy** thì trả `Cancelled`, không trả nửa bản chấm. Hạn theo giờ mà không có đồng hồ thì trả `Unavailable`.
+- Ván đưa vào phải là ván đã được Host xác nhận là xong. Điểm ở đây không phải kết quả ván.
+
 ## Chạy trên Web
 Cho `wasm32-unknown-unknown` trong trình duyệt, nơi không có đồng hồ hệ thống và không có luồng. Cách tìm không đổi: cùng số nút thì phải ra cùng nước và cùng điểm như bản native, và bài kiểm ở dưới so đúng điều đó.
 
-- **Đồng hồ:** hạn theo nút không cần đồng hồ. Muốn dùng hạn theo giờ thì gọi `use_clock` một lần trước lần tìm đầu, đưa vào hàm đọc giờ của trình duyệt như `performance.now()`. Chưa đưa đồng hồ thì `Player` trả `Unavailable` cho hạn theo giờ, không treo và không crash.
+- **Đồng hồ:** hạn theo nút không cần đồng hồ. Muốn dùng hạn theo giờ thì gọi `use_clock` một lần trước lần tìm đầu, đưa vào hàm đọc giờ của trình duyệt như `performance.now()`. Chưa đưa đồng hồ thì `Player` và `review` trả `Unavailable` cho hạn theo giờ, không treo và không crash.
 - **Luồng:** luôn tìm trên một luồng, dù xin nhiều hơn.
 - **Hủy:** khi tìm, engine chiếm luồng đang chạy, nên hãy chạy nó trong Web Worker. `StopToken` chỉ có tác dụng nếu có ai bật được nó trong lúc đó. Worker một luồng không nhận được tin nhắn khi đang tìm, nên muốn hủy thì dừng cả Worker, hoặc chia thành nhiều lần tìm ngắn.
 - **Bộ nhớ:** cỡ bảng chuyển vị do bên gọi chọn, `Searcher` cần thêm khoảng 3 MB.
@@ -53,9 +63,9 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 | `bin/bench.rs` | `examples/bench.rs`, `crates/uci/examples/arena.rs` | Viết lại; đấu qua UCI để so hai bản dựng |
 | `eval.rs` | `eval.rs` | Viết mới cho cờ vua |
 | `attack.rs` | `exchange.rs` | Viết mới cho cờ vua |
-| `trap.rs`, `weave.rs`, `path.rs` | chưa có | PR sau: phong cách chơi |
-| `gentle.rs`, `level.rs` | chưa có | PR sau: mức chơi |
-| `review.rs`, `scoring.rs` | chưa có | Sau |
+| `trap.rs`, `weave.rs`, `path.rs` | chưa có | Phong cách chơi ở PR riêng |
+| `gentle.rs`, `level.rs` | chưa có | Mức chơi ở PR riêng |
+| `review.rs`, `scoring.rs` | `review.rs`, `scoring.rs` | Mang cách chấm; mốc điểm đặt lại cho cờ vua. Chưa có giao ước để UI gọi, và phần điểm Giải thế chờ cờ thế |
 | `puzzle/`, `known.rs`, `tactics.rs`, `bin/puzzle.rs` | chưa có | Sau; cờ thế chờ giao ước riêng. Kho thế cờ tướng không dùng được |
 | `plan.rs` | chưa có | Sau, kho khai cuộc tự dựng |
 | `shapes.rs` | chưa có | Sau, cần ván tự đấu để học |
