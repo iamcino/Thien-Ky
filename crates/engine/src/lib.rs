@@ -11,6 +11,7 @@ mod player;
 mod search;
 mod table;
 mod tune;
+mod watch;
 
 pub use clock::{Clock, Share};
 pub use eval::{evaluate_position, EVAL_VERSION};
@@ -18,3 +19,4 @@ pub use line::Line;
 pub use player::{score, Player, MODEL};
 pub use search::{mate_distance, Finish, Limits, Options, Report, Searcher, MATE, MAX_PLY, STACK};
 pub use tune::Tune;
+pub use watch::{has_clock, use_clock, Now};

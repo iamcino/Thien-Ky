@@ -5,7 +5,7 @@ use tk_protocol::Move;
 use tk_rules::Game;
 use tk_search_api::{Budget, Score, SearchEngine, SearchError, StopToken};
 
-use crate::{mate_distance, Finish, Limits, Line, Options, Searcher};
+use crate::{has_clock, mate_distance, Finish, Limits, Line, Options, Searcher};
 
 /// Names the evaluation and search in every report. Change it with either.
 pub const MODEL: &str = "tk-classic-2";
@@ -52,7 +52,8 @@ impl SearchEngine for Player {
 
     /// A finished game has no best move. `Cancelled` only when the token was set
     /// before the search began; later the best move so far comes back with
-    /// `stopped` set.
+    /// `stopped` set. `Unavailable` for a budget in time where there is no clock,
+    /// see [`crate::use_clock`].
     fn search(
         &mut self,
         game: &Game,
@@ -68,6 +69,7 @@ impl SearchEngine for Player {
         };
         match budget {
             Budget::Nodes(nodes) => limits.nodes = nodes.get(),
+            Budget::Millis(_) if !has_clock() => return Err(SearchError::Unavailable),
             Budget::Millis(ms) => limits.time = Some(Duration::from_millis(ms.get())),
         }
         let empty = tk_search_api::Report {
