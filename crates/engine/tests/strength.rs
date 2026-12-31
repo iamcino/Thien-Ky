@@ -436,3 +436,67 @@ fn a_cancel_on_the_way_brings_the_best_move_so_far() {
         }
     }
 }
+
+/// Found by team A: with few nodes left the glanced move was checked less deep than
+/// the best one, and could lose more than it may.
+#[test]
+fn a_glance_is_checked_as_deep_as_the_best_move() {
+    let line = line("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+    let stop = StopToken::default();
+    let to_five = |only: Option<&[Move]>| {
+        let limits = Limits {
+            depth: 5,
+            ..Limits::default()
+        };
+        let mut searcher = Searcher::new(1 << 20);
+        match searcher.search(&line, only, limits, Options::default(), &stop, |_| {}) {
+            Finish::Best { report, .. } => report.value,
+            Finish::NoMove => panic!("no move"),
+        }
+    };
+    let best = to_five(None);
+    for seed in 0..20 {
+        let finish = Rival::new(1 << 20).choose(
+            &line,
+            None,
+            Strength::new(0),
+            seed,
+            nodes(4_500),
+            Options::default(),
+            &stop,
+            |_| {},
+        );
+        let Finish::Best { mv, .. } = finish else {
+            panic!("no move");
+        };
+        let lost = best - to_five(Some(&[mv]));
+        assert!(lost <= 220, "seed {seed}: {mv} loses {lost}");
+    }
+}
+
+/// Sovereign plays everybody at full strength. Its style reads the moves of the
+/// game, but the rating of the player changes nothing.
+#[test]
+fn sovereign_never_asks_who_is_playing() {
+    let stop = StopToken::default();
+    let mut game = Game::new(Ruleset::Fide2023);
+    let mut machines = [400, 1_000, 2_400].map(|points| {
+        let rating = Rating::restore(f64::from(points), 40, 3);
+        Machine::new(4 << 20, Level::Sovereign, rating, 5)
+    });
+    let mut player = Rival::new(1 << 20);
+    for round in 0..8 {
+        let reports = machines
+            .each_mut()
+            .map(|machine| machine.search(&game, budget(40_000), &stop).unwrap());
+        assert_eq!(reports[0], reports[1], "round {round}");
+        assert_eq!(reports[0], reports[2], "round {round}");
+        for machine in &machines {
+            assert_eq!(machine.used(), Some(Strength::FULL));
+        }
+        game.play(reports[0].best.unwrap()).unwrap();
+        let line = Line::from(&game);
+        game.play(choose(&mut player, &line, Strength::new(100), round))
+            .unwrap();
+    }
+}

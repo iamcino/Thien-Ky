@@ -263,3 +263,72 @@ fn notices_who_is_careless() {
     }
     assert!(hasty > steady, "{hasty} against {steady}");
 }
+
+/// A first search with too few nodes to see much must not count against the other
+/// side when a deeper one then finds more.
+#[test]
+fn a_hurried_search_blames_nobody() {
+    let mut line = Line::new(Position::start());
+    let mut player = Seat::new(Options::default());
+    let mut asked = 0;
+    for ply in 0..60 {
+        if line.position().legal_moves().is_empty() {
+            break;
+        }
+        if ply % 3 == 0 {
+            let mut seat = Seat::new(cunning());
+            let ours = seat.think(&line, None, nodes(1_500)).0.pv[0];
+            let mut after = line.clone();
+            after.play(ours).unwrap();
+            if after.position().legal_moves().is_empty() {
+                break;
+            }
+            // The best there is, so nothing was lost by it.
+            let theirs = player.think(&after, None, nodes(40_000)).0.pv[0];
+            after.play(theirs).unwrap();
+            if after.position().legal_moves().is_empty() {
+                break;
+            }
+            let careless = seat.think(&after, None, nodes(40_000)).1.careless;
+            assert!(careless < 100, "{careless} after {}", after.position());
+            asked += 1;
+        }
+        // Uneven play, to see all kinds of positions.
+        let few = nodes(if ply % 2 == 0 { 400 } else { 4_000 });
+        let mv = player.think(&line, None, few).0.pv[0];
+        line.play(mv).unwrap();
+    }
+    assert!(asked >= 10, "{asked}");
+}
+
+/// What the skills know of the other side stays when it takes its last move back
+/// and plays another one.
+#[test]
+fn a_move_taken_back_does_not_wipe_the_reading() {
+    let mut seat = Seat::new(cunning());
+    let mut player = Seat::new(Options::default());
+    let mut line = Line::new(Position::start());
+    let mut known = 0;
+    for round in 0..8 {
+        let (report, advice) = seat.think(&line, None, nodes(20_000));
+        known = advice.careless;
+        if round == 7 {
+            break;
+        }
+        line.play(report.pv[0]).unwrap();
+        // Any move at all, most of them poor.
+        let moves = line.position().legal_moves().to_vec();
+        let theirs = moves[(round * 7 + 3) % moves.len()];
+        let before = line.clone();
+        line.play(theirs).unwrap();
+        if round == 6 {
+            assert!(known > 80, "{known}");
+            seat.think(&line, None, nodes(20_000));
+            line = before;
+            let other = player.think(&line, None, nodes(20_000)).0.pv[0];
+            assert_ne!(other, theirs);
+            line.play(other).unwrap();
+        }
+    }
+    assert!(known > 40, "{known}");
+}

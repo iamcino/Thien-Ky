@@ -51,9 +51,11 @@ Máy giữ cho người chơi một phần điểm, thắng tính 100%, hòa 50%
 | `Medium` | 60% | Chốt lúc tạo ván |
 | `Hard` | 48% | Chốt lúc tạo ván |
 | `Auto` | 68% khi mới chơi, xuống 54% khi đã giỏi | Đổi từng nước theo ván đang đánh |
-| `Sovereign` (Thiên Vương) | Không giữ tỉ lệ | Hết sức, không nhìn điểm của ai |
+| `Sovereign` (Thiên Vương) | Không giữ tỉ lệ | Hết sức (`Strength::FULL`) với mọi người, không nhìn điểm của ai |
 
-Nhường bằng cách nghĩ ít hơn và thỉnh thoảng nhìn vội. Nước nhìn vội được kiểm lại, không mất quá 220 điểm theo cách kiểm đó (chưa tới một quân nhẹ), và đang thắng rõ thì sau nước đó phải còn hơn. Giới hạn tính cho từng nước: nhiều nước vội liền nhau vẫn có thể làm mất dần một ván thắng. Tỉ lệ trên là đích tính từ thang sức đo bằng máy tự đấu, **chưa đo với người thật**. Sức yếu nhất vẫn không cho không quân nào, nên người mới học có thể được ít hơn 72% ở mức Dễ.
+**Thiên Vương bật đủ kỹ năng phong cách.** Sức máy cố định ở mức cao nhất, không nhường và không đổi theo điểm người chơi: cùng ván, cùng `seed`, cùng hạn nút thì ai chơi máy cũng đi như nhau. Các kỹ năng vẫn đọc những nước đối thủ đã đi trong ván để biết nên liều bao nhiêu. Đó là cách chơi, không phải sức máy.
+
+Các mức khác nhường bằng cách nghĩ ít hơn và thỉnh thoảng nhìn vội. Nước nhìn vội được kiểm lại tới cùng độ sâu với nước tốt nhất, không tới được thì không đi nước đó. Nó không được mất quá 220 điểm theo cách kiểm đó (chưa tới một quân nhẹ), và đang thắng rõ thì sau nước đó phải còn hơn. Giới hạn tính cho từng nước: nhiều nước vội liền nhau vẫn có thể làm mất dần một ván thắng. Tỉ lệ trên là đích tính từ thang sức đo bằng máy tự đấu, **chưa đo với người thật**. Sức yếu nhất vẫn không cho không quân nào, nên người mới học có thể được ít hơn 72% ở mức Dễ.
 
 Thang sức: 400 điểm là chừng mười ván thắng một ván thua khi máy tự đấu, không phải Elo. Đo bằng 200 đến 400 ván giữa mỗi hai nấc kề nhau cho tới 1.565 điểm, 120 ván cho nấc 1.972; hai nấc trên cùng chỉ kéo dài theo đà, chưa đo.
 
@@ -61,7 +63,7 @@ Thang sức: 400 điểm là chừng mười ván thắng một ván thua khi m�
 
 ### Host cần gì
 - Giữ một `Machine` cho mỗi ván, tạo với mức, điểm người chơi lúc tạo ván và một `seed` cố định của ván. Ba thứ này cần lưu cùng ván.
-- Sau mỗi nước máy, lưu `used()` cùng nước đó. Khởi động lại thì dựng `Machine` mới rồi gọi `resume` với số đã lưu. Sức của Auto tính lại được từ các nước trong ván, nhưng đọc lại một ván dài mất vài trăm mili giây; trong lúc chưa đọc xong máy giữ số đã lưu. Undo không cần làm gì thêm.
+- Sau mỗi nước máy, lưu `used()` cùng nước đó. Khởi động lại thì dựng `Machine` mới rồi gọi `resume` với số đã lưu. Sức của Auto tính lại được từ các nước trong ván, nhưng đọc lại một ván dài mất vài trăm mili giây; trong lúc chưa đọc xong máy giữ số đã lưu. Undo không cần làm gì thêm: sức máy tính lại được, còn phong cách nhớ được khi lùi một nước của người chơi, lùi xa hơn thì làm quen lại từ đầu.
 - Đọc nước của người chơi không tính vào hạn nút, chỉ tính vào hạn giờ. Còn quá ít giờ thì máy có thể chơi kém hơn sức ghi trong `used()`.
 - Hết ván với máy, gọi `Rating::after` với sức trung bình đã dùng. Ván của Thiên Vương cũng tính. Lưu đủ ba số của điểm người chơi, `exact`, `games` và `streak`, rồi dựng lại bằng `Rating::restore`; thiếu một số là ván sau tính sai.
 - `search` có thể trả lời sớm hơn hạn, nhất là ở mức yếu. Muốn máy trông như đang nghĩ thì Host tự chờ thêm.

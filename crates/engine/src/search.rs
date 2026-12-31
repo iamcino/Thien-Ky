@@ -687,7 +687,11 @@ impl<'a> Run<'a> {
     /// What is left for one more search beside this one, and what stops it.
     pub(crate) fn left(&self) -> (Limits, &'a StopToken) {
         let left = Limits {
-            nodes: self.limits.nodes.saturating_sub(self.total()),
+            nodes: match self.limits.nodes {
+                // Without a limit there is none after the search either.
+                u64::MAX => u64::MAX,
+                nodes => nodes.saturating_sub(self.total()),
+            },
             time: self
                 .limits
                 .time

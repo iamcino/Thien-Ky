@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tk_engine::{score, Finish, Line, Options, Report, Rival, Strength, STACK};
+use tk_engine::{mate_distance, score, Finish, Line, Options, Report, Rival, Strength, STACK};
 use tk_protocol::Move;
 use tk_rules::Position;
 use tk_search_api::{Score, StopToken};
@@ -311,7 +311,11 @@ impl Session {
                     Err(()) => (None, true),
                 };
                 if let Some(known) = known {
-                    let deeper = |found: &Report| found.depth >= known.depth;
+                    let wins =
+                        |report: &Report| report.value > 0 && mate_distance(report.value).is_some();
+                    let deeper = |found: &Report| {
+                        found.depth >= known.depth && (wins(found) || !wins(&known))
+                    };
                     if !found.as_ref().is_some_and(deeper) {
                         say(&info(&known));
                         found = Some(known);

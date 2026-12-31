@@ -207,6 +207,9 @@ impl Mood {
 struct Known {
     /// Our last position and its score.
     last: Option<(Line, i32)>,
+    /// Whether that score came from a search deep enough to blame a move for what
+    /// the next search makes of it.
+    sound: bool,
     mood: Mood,
     /// Moves of theirs that somebody looking so many plies ahead would have played.
     alike: [i32; GLANCES],
@@ -277,14 +280,15 @@ impl Style {
             return (finish, advice);
         }
         let same = |known: &Known| known.last.as_ref().is_some_and(|(last, _)| last == line);
-        if same(&self.now) {
-            self.now = self.then.clone();
-        }
         let going = |known: &Known| {
             known.last.as_ref().is_some_and(|(last, _)| {
                 line.continues(last) && line.moves().len() == last.moves().len() + 2
             })
         };
+        // Asked again, or their last move was taken back and another one played.
+        if same(&self.now) || !going(&self.now) && going(&self.then) {
+            self.now = self.then.clone();
+        }
         if self.now.last.is_some() && !going(&self.now) {
             self.new_game();
         }
@@ -301,7 +305,7 @@ impl Style {
         };
         let before = self.now.last.as_ref().map_or(0, |&(_, value)| value);
         tune.dislike_draw = dislike(tune.dislike_draw, before);
-        let mut value = 0;
+        let mut value = None;
         let mut asked = None;
         let finish = searcher.search_then(
             line,
@@ -312,13 +316,18 @@ impl Style {
             stop,
             on_depth,
             |run, report| {
-                value = report.value;
+                if report.depth < LEAST_DEPTH && report.value.abs() < MATE_BOUND {
+                    // Too hurried to say anything about their move or ours.
+                    advice.careless = self.now.mood.careless();
+                    return false;
+                }
+                value = Some(report.value);
                 let most = run.left().0.nodes;
-                let nodes = self.note(line, value, options.tune.trap, most);
+                let nodes = self.note(line, report.value, options.tune.trap, most);
                 run.spend(nodes);
-                if value.abs() < MATE_BOUND && report.depth >= LEAST_DEPTH {
+                if report.value.abs() < MATE_BOUND {
                     if strike > 0 && self.strike(run, line, only, strike, report) {
-                        value = report.value;
+                        value = Some(report.value);
                         advice.changed = true;
                         return true;
                     }
@@ -330,7 +339,10 @@ impl Style {
             },
         );
         self.now.last = match &finish {
-            Finish::Best { .. } => Some((line.clone(), value)),
+            Finish::Best { report, .. } => {
+                self.now.sound = value.is_some() || report.depth >= LEAST_DEPTH;
+                Some((line.clone(), value.unwrap_or(report.value)))
+            }
             Finish::NoMove => None,
         };
         if let Finish::Best { mv, report, .. } = &finish {
@@ -358,6 +370,11 @@ impl Style {
         let Some((last, before)) = self.now.last.take() else {
             return 0;
         };
+        if !self.now.sound {
+            self.now.mood.baited = false;
+            self.now.mood.backers = [false; VOTERS];
+            return 0;
+        }
         self.now.mood.watch(before, value, bite);
         let (ours, theirs) = (
             line.moves()[last.moves().len()],

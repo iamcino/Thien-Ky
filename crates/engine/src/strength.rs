@@ -186,45 +186,56 @@ impl Rival {
                 return together(finish, spent, started, stop);
             }
         }
-        // The best move and the one wanted, both weighed with the same care. A few
+        // The best move and the one wanted, both weighed to the same depth. A few
         // nodes find a poor move often enough, so that one is checked as well.
         let mut plain = options;
         plain.tune.style = 0;
         plain.tune.dislike_draw = 0;
         let check = manner.nodes.max(CHECK);
-        let mut weigh = |only: Option<&[Move]>, spent: &mut u64| {
+        let mut weigh = |only: Option<&[Move]>, look: Limits, spent: &mut u64| {
             self.glancer.new_game();
-            let look = whole(rest(*spent, check));
-            match self.glancer.search(line, only, look, plain, stop, |_| {}) {
-                Finish::Best {
-                    mv,
-                    report,
-                    cancelled,
-                } => {
-                    *spent += report.nodes;
-                    // Without a finished round there is nothing to go by, and one
-                    // cut short by the clock is not weighed with the same care.
-                    let late = limits.time.is_some_and(|time| started.passed(time));
-                    (report.depth > 0 && !cancelled && !late).then_some((mv, report))
-                }
-                Finish::NoMove => None,
-            }
+            // The last round that was finished: its depth and score.
+            let mut round = None;
+            let finish = self
+                .glancer
+                .search(line, only, whole(look), plain, stop, |report| {
+                    round = Some((report.depth, report.value));
+                });
+            let Finish::Best {
+                mv,
+                report,
+                cancelled,
+            } = finish
+            else {
+                return None;
+            };
+            *spent += report.nodes;
+            // What the clock cut short is not weighed with the same care.
+            let late = limits.time.is_some_and(|time| started.passed(time));
+            round
+                .filter(|_| !cancelled && !late)
+                .map(|round| (mv, report, round))
         };
-        let Some((best, top)) = weigh(only, &mut spent) else {
+        let Some((best, top, (depth, value))) = weigh(only, rest(spent, check), &mut spent) else {
             return together(finish, spent, started, stop);
         };
-        let mut chosen = (best, top.clone());
+        let mut chosen = (best, top);
         if wanted != best {
-            let least = least(top.value, manner.slack);
-            match weigh(Some(&[wanted]), &mut spent) {
-                Some((_, after)) if after.value >= least => chosen = (wanted, after),
-                Some(_) => {}
-                None => return together(finish, spent, started, stop),
+            let look = Limits {
+                depth,
+                ..rest(spent, check)
+            };
+            if let Some((_, after, (reached, kept))) = weigh(Some(&[wanted]), look, &mut spent) {
+                // A mate that was found holds at any depth.
+                let same = reached == depth || kept > 0 && mate_distance(kept).is_some();
+                if same && kept >= least(value, manner.slack) {
+                    chosen = (wanted, after);
+                }
             }
         }
         let (mv, report) = chosen;
         if mv != first && options.tune.style > 0 {
-            self.style.played(line, mv, top.value);
+            self.style.played(line, mv, value);
         }
         let finish = Finish::Best {
             mv,
