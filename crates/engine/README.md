@@ -66,6 +66,7 @@ Thang sức: 400 điểm là chừng mười ván thắng một ván thua khi m�
 - Sau mỗi nước máy, lưu `used()` cùng nước đó. Khởi động lại thì dựng `Machine` mới rồi gọi `resume` với số đã lưu. Sức của Auto tính lại được từ các nước trong ván, nhưng đọc lại một ván dài mất vài trăm mili giây; trong lúc chưa đọc xong máy giữ số đã lưu. Undo không cần làm gì thêm: sức máy tính lại được, còn phong cách nhớ được khi lùi một nước của người chơi, lùi xa hơn thì làm quen lại từ đầu.
 - Đọc nước của người chơi không tính vào hạn nút, chỉ tính vào hạn giờ. Còn quá ít giờ thì máy có thể chơi kém hơn sức ghi trong `used()`.
 - Hết ván với máy, gọi `Rating::after` với sức trung bình đã dùng. Ván của Thiên Vương cũng tính. Lưu đủ ba số của điểm người chơi, `exact`, `games` và `streak`, rồi dựng lại bằng `Rating::restore`; thiếu một số là ván sau tính sai.
+- Ở mức yếu, cho mỗi nước ít nhất chừng 10.000 nút hoặc 10 ms (đo trên Xeon 2,1 GHz). Ít hơn thì không đủ để kiểm nước nhìn vội, nên máy đi chắc tay hơn mức đã chọn.
 - `search` có thể trả lời sớm hơn hạn, nhất là ở mức yếu. Muốn máy trông như đang nghĩ thì Host tự chờ thêm.
 - Hint dùng `Player`, không dùng `Machine`.
 
