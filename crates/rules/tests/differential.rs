@@ -2,6 +2,7 @@
 mod reference;
 
 use reference::Reference;
+use tk_protocol::Move;
 use tk_rules::Position;
 
 /// Small xorshift so runs are reproducible without a dependency.
@@ -75,6 +76,23 @@ fn compare(p: &Position, r: &Reference) {
     );
     assert_eq!(uci(p), r.legal(), "{fen}");
     assert_eq!(p.in_check(), r.in_check(), "{fen}");
+    assert_eq!(p.has_legal_move(), !r.legal().is_empty(), "{fen}");
+    let takes = |mv: &&Move| {
+        let pawn = p.piece_at(mv.from).unwrap().kind == tk_rules::Kind::Pawn;
+        let leaves_file = mv.from.index() % 8 != mv.to.index() % 8;
+        p.piece_at(mv.to).is_some() || mv.promotion.is_some() || pawn && leaves_file
+    };
+    let captures: Vec<Move> = p.legal_moves().iter().filter(takes).copied().collect();
+    assert_eq!(p.legal_captures().to_vec(), captures, "{fen}");
+    if !p.in_check() {
+        let mut other = p.clone();
+        let undo = other.pass();
+        assert_ne!(other.side_to_move(), p.side_to_move());
+        assert_eq!(other.key(), other.computed_key(), "{fen}");
+        assert_eq!(other.legal_en_passant(), None);
+        other.unpass(undo);
+        assert_eq!(&other, p);
+    }
     assert_eq!(p.key(), p.computed_key(), "{fen}");
     let back = Position::from_fen(&fen).unwrap_or_else(|e| panic!("{fen}: {e}"));
     assert_eq!(&back, p);

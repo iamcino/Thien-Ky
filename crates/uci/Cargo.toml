@@ -1,0 +1,16 @@
+[package]
+name = "tk-uci"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+
+[dependencies]
+tk-engine = { path = "../engine" }
+tk-protocol = { path = "../protocol" }
+tk-rules = { path = "../rules" }
+tk-search-api = { path = "../search-api" }
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "tk-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+
+[dependencies]
+tk-protocol = { path = "../protocol" }
+tk-rules = { path = "../rules" }
+tk-search-api = { path = "../search-api" }
+
+[lints]
+workspace = true
