@@ -11,7 +11,8 @@ use std::{
 };
 
 use tk_engine::{
-    has_clock, review, use_clock, Finish, Grade, Limits, Line, Options, Player, Searcher,
+    has_clock, review, use_clock, Finish, Grade, Level, Limits, Line, Machine, Options, Player,
+    Rating, Searcher,
 };
 use tk_protocol::{Ruleset, Side};
 use tk_rules::{Game, Position};
@@ -56,6 +57,22 @@ pub fn check() -> u8 {
     // The queen that takes on f7 is lost.
     if judged(None) != Ok(Some(Grade::Blunder)) {
         return 11;
+    }
+
+    // The machine reads the player and plays at every level.
+    let mut later = game.clone();
+    for mv in ["e2e4", "e7e5", "g1f3"] {
+        if later.play(mv.parse().unwrap()).is_err() {
+            return 12;
+        }
+    }
+    let nodes = Budget::Nodes(NonZeroU64::new(20_000).unwrap());
+    for level in Level::ALL {
+        let mut machine = Machine::new(1 << 20, level, Rating::default(), 1);
+        match machine.search(&later, nodes, &stop) {
+            Ok(report) if report.best.is_some() => {}
+            _ => return 13,
+        }
     }
 
     // A clock that moves on by 20 ms whenever somebody looks.

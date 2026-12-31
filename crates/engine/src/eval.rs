@@ -224,7 +224,7 @@ impl Iterator for Squares {
     }
 }
 
-fn files(squares: Bitboard) -> Bitboard {
+pub(crate) fn files(squares: Bitboard) -> Bitboard {
     let mut all = squares;
     all |= all >> 8;
     all |= all >> 16;
@@ -233,16 +233,16 @@ fn files(squares: Bitboard) -> Bitboard {
 }
 
 /// The same squares and their neighbours to the left and right.
-fn widened(squares: Bitboard) -> Bitboard {
+pub(crate) fn widened(squares: Bitboard) -> Bitboard {
     squares | beside(squares)
 }
 
-fn beside(squares: Bitboard) -> Bitboard {
+pub(crate) fn beside(squares: Bitboard) -> Bitboard {
     (squares & !FILE_A) >> 1 | (squares & !(FILE_A << 7)) << 1
 }
 
 /// Every square in front of these, seen from `side`.
-fn ahead(side: Side, squares: Bitboard) -> Bitboard {
+pub(crate) fn ahead(side: Side, squares: Bitboard) -> Bitboard {
     let mut all = push(side, squares);
     match side {
         Side::White => {
@@ -258,19 +258,19 @@ fn ahead(side: Side, squares: Bitboard) -> Bitboard {
     }
 }
 
-fn push(side: Side, squares: Bitboard) -> Bitboard {
+pub(crate) fn push(side: Side, squares: Bitboard) -> Bitboard {
     match side {
         Side::White => squares << 8,
         Side::Black => squares >> 8,
     }
 }
 
-fn pawn_attacks(side: Side, pawns: Bitboard) -> Bitboard {
+pub(crate) fn pawn_attacks(side: Side, pawns: Bitboard) -> Bitboard {
     push(side, beside(pawns))
 }
 
 /// Rank from 0 to 7 seen from `side`.
-fn height(side: Side, square: Square) -> usize {
+pub(crate) fn height(side: Side, square: Square) -> usize {
     let rank = usize::from(square.index() / 8);
     match side {
         Side::White => rank,
@@ -278,7 +278,7 @@ fn height(side: Side, square: Square) -> usize {
     }
 }
 
-fn distance(a: Square, b: Square) -> i32 {
+pub(crate) fn distance(a: Square, b: Square) -> i32 {
     let (a, b) = (a.index(), b.index());
     i32::from((a % 8).abs_diff(b % 8).max((a / 8).abs_diff(b / 8)))
 }

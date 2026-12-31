@@ -622,3 +622,19 @@ fn ponderhit_keeps_what_was_found() {
         assert!(info.contains("score mate "), "{fen}: {lines:?}");
     }
 }
+
+/// With a limit in depth alone the skills have no nodes to share out, and the
+/// search for a strike must not run without an end.
+#[test]
+fn a_depth_ends_the_search_with_skills_on() {
+    let mut engine = Engine::start();
+    engine.say("setoption name Skills value true");
+    for fen in [
+        "r1bq2k1/ppp2ppp/2np4/4p3/2B1P1Q1/2NP4/PPP2PPP/R1B2RK1 w - - 0 10",
+        "r1b3kr/ppp1Bp1p/1b6/n2P4/2p3q1/2Q2N2/P4PPP/RN2R1K1 w - - 1 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    ] {
+        engine.say(&format!("ucinewgame\nposition fen {fen}\ngo depth 9"));
+        engine.best();
+    }
+}

@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tk_engine::{score, Finish, Line, Options, Report, Searcher, STACK};
+use tk_engine::{mate_distance, score, Finish, Line, Options, Report, Rival, Strength, STACK};
 use tk_protocol::Move;
 use tk_rules::Position;
 use tk_search_api::{Score, StopToken};
@@ -19,7 +19,14 @@ use crate::command::{self, Go};
 
 const HASH: (usize, usize, usize) = (64, 1, 1_024);
 const THREADS: (usize, usize, usize) = (1, 1, 64);
+const SEED: (usize, usize, usize) = (0, 0, 1 << 31);
 const OVERHEAD: (usize, usize, usize) = (20, 0, 5_000);
+
+/// Practice points of `tk-engine`, not Elo, so not under `UCI_Elo`.
+fn strengths() -> (usize, usize, usize) {
+    let full = Strength::FULL.points() as usize;
+    (full, 0, full)
+}
 
 /// Writes whole lines at once, so that two threads never mix theirs. A reader
 /// that has gone away is noticed when the input ends.
@@ -35,7 +42,7 @@ struct Job {
     silent: Arc<AtomicBool>,
     /// The words of `go`, if this is a search on the other side's time.
     ponder: Option<String>,
-    thread: JoinHandle<(Searcher, Option<Report>)>,
+    thread: JoinHandle<(Rival, Option<Report>)>,
 }
 
 pub struct Session {
@@ -43,9 +50,15 @@ pub struct Session {
     /// one would send a move for the wrong board.
     line: Option<Line>,
     /// At rest here, on loan to the thread while a search runs.
-    searcher: Option<Searcher>,
+    rival: Option<Rival>,
     job: Option<Job>,
     options: Options,
+    strength: Strength,
+    /// Play with the style of `tk-engine`, for games against people. Off, every
+    /// answer is the best move the search knows.
+    skills: bool,
+    /// Decides which moves are played at a glance below full strength.
+    seed: u64,
     hash: usize,
     threads: usize,
     overhead: Duration,
@@ -56,9 +69,12 @@ impl Session {
         Self {
             line: Some(Line::new(Position::start())),
             // Made on the first word that needs it, after `Hash` had its chance.
-            searcher: None,
+            rival: None,
             job: None,
             options: Options::default(),
+            strength: Strength::FULL,
+            skills: false,
+            seed: SEED.0 as u64,
             hash: HASH.0,
             threads: THREADS.0,
             overhead: Duration::from_millis(OVERHEAD.0 as u64),
@@ -75,13 +91,13 @@ impl Session {
                 "uci" => self.introduce(),
                 "isready" => {
                     if self.job.is_none() {
-                        self.searcher();
+                        self.rival();
                     }
                     say("readyok");
                 }
                 "ucinewgame" => {
                     self.finish_job();
-                    self.searcher().new_game();
+                    self.rival().new_game();
                 }
                 "setoption" => self.set_option(&rest()),
                 "position" => {
@@ -121,9 +137,9 @@ impl Session {
     }
 
     /// Takes a while when the table is large.
-    fn searcher(&mut self) -> &mut Searcher {
-        self.searcher
-            .get_or_insert_with(|| Searcher::new(self.hash << 20))
+    fn rival(&mut self) -> &mut Rival {
+        self.rival
+            .get_or_insert_with(|| Rival::new(self.hash << 20))
     }
 
     /// The move we thought about was played: go on, now on our own clock. The
@@ -157,8 +173,11 @@ impl Session {
             spin("Hash", HASH),
             spin("Threads", THREADS),
             spin("Move Overhead", OVERHEAD),
+            spin("Strength", strengths()),
+            spin("Seed", SEED),
             "option name Ponder type check default false".to_owned(),
             "option name Clear Hash type button".to_owned(),
+            "option name Skills type check default false".to_owned(),
             "option name Tune type string default <empty>".to_owned(),
             "uciok".to_owned(),
         ]
@@ -169,8 +188,8 @@ impl Session {
     fn finish_job(&mut self) -> Option<Report> {
         let job = self.job.take()?;
         job.stop.cancel();
-        let (searcher, found) = job.thread.join().ok()?;
-        self.searcher = Some(searcher);
+        let (rival, found) = job.thread.join().ok()?;
+        self.rival = Some(rival);
         found
     }
 
@@ -193,17 +212,22 @@ impl Session {
             "hash" => spin(HASH).map(|hash| {
                 if hash != self.hash {
                     self.hash = hash;
-                    self.searcher = None;
+                    self.rival = None;
                 }
             }),
             "threads" => spin(THREADS).map(|threads| self.threads = threads),
             "move overhead" => {
                 spin(OVERHEAD).map(|ms| self.overhead = Duration::from_millis(ms as u64))
             }
+            "strength" => {
+                spin(strengths()).map(|points| self.strength = Strength::new(points as i32))
+            }
+            "seed" => spin(SEED).map(|seed| self.seed = seed as u64),
             "clear hash" => {
-                self.searcher = None;
+                self.rival = None;
                 Some(())
             }
+            "skills" => value.parse().ok().map(|on| self.skills = on),
             // Only tells that `go ponder` may come, and that needs no preparing.
             "ponder" => Some(()),
             "tune" => self.tune(&value),
@@ -247,8 +271,8 @@ impl Session {
         };
         let side = line.position().side_to_move();
         let mut go = command::go(words, side, self.overhead, self.threads);
-        self.searcher();
-        let Some(mut searcher) = self.searcher.take() else {
+        self.rival();
+        let Some(mut rival) = self.rival.take() else {
             return;
         };
         let stop = StopToken::default();
@@ -256,7 +280,12 @@ impl Session {
         let ponder = words.contains(&"ponder").then(|| words.join(" "));
         let first = Vec::from_iter(line.position().legal_moves().first().copied());
         let spare = first.clone();
-        let (options, hash) = (self.options, self.hash);
+        let (mut options, hash) = (self.options, self.hash);
+        if self.skills {
+            options.tune = options.tune.cunning();
+            options.tune.luck = (self.seed % 1_000_000) as i32;
+        }
+        let (strength, seed) = (self.strength, self.seed);
         let (token, mute) = (stop.clone(), silent.clone());
         let thread = thread::Builder::new()
             .name("tk-uci-search".into())
@@ -269,18 +298,24 @@ impl Session {
                 {
                     *limit = limit.saturating_sub(received.elapsed());
                 }
-                let search = AssertUnwindSafe(|| run(&mut searcher, &line, &go, options, &token));
+                let search = AssertUnwindSafe(|| {
+                    run(&mut rival, &line, &go, (strength, seed), options, &token)
+                });
                 let failed = catch_unwind(search).map_err(|_| {
                     // Never leave the other side waiting.
                     say("info string search failed");
-                    searcher = Searcher::new(hash << 20);
+                    rival = Rival::new(hash << 20);
                 });
                 let (mut found, broken) = match failed {
                     Ok(found) => (found, false),
                     Err(()) => (None, true),
                 };
                 if let Some(known) = known {
-                    let deeper = |found: &Report| found.depth >= known.depth;
+                    let wins =
+                        |report: &Report| report.value > 0 && mate_distance(report.value).is_some();
+                    let deeper = |found: &Report| {
+                        found.depth >= known.depth && (wins(found) || !wins(&known))
+                    };
                     if !found.as_ref().is_some_and(deeper) {
                         say(&info(&known));
                         found = Some(known);
@@ -297,7 +332,7 @@ impl Session {
                 if !mute.load(Ordering::Relaxed) {
                     answer(&best);
                 }
-                (searcher, found)
+                (rival, found)
             });
         match thread {
             Ok(thread) => {
@@ -327,9 +362,10 @@ fn answer(line: &[Move]) {
 
 /// Searches and reports. `None` only when no legal move is left.
 fn run(
-    searcher: &mut Searcher,
+    rival: &mut Rival,
     line: &Line,
     go: &Go,
+    (strength, seed): (Strength, u64),
     options: Options,
     stop: &StopToken,
 ) -> Option<Report> {
@@ -347,10 +383,19 @@ fn run(
     limits.mate = go.mate.map(|moves| 2 * moves.min(1_000) - 1);
     let mut shown = None;
     let only = (!only.is_empty()).then_some(only.as_slice());
-    match searcher.search(line, only, limits, options, stop, |report| {
-        say(&info(report));
-        shown = Some((report.value, report.pv.clone()));
-    }) {
+    match rival.choose(
+        line,
+        only,
+        strength,
+        seed,
+        limits,
+        options,
+        stop,
+        |report| {
+            say(&info(report));
+            shown = Some((report.value, report.pv.clone()));
+        },
+    ) {
         Finish::Best { report, .. } => {
             // The last, unfinished round may have found something better.
             if shown.as_ref() != Some(&(report.value, report.pv.clone())) {

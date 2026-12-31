@@ -82,6 +82,25 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    /// `percent` of the nodes and the time.
+    fn part(self, percent: u32) -> Self {
+        if percent == 100 {
+            return self;
+        }
+        let part = |time: Duration| time / 100 * percent;
+        Self {
+            nodes: match self.nodes {
+                u64::MAX => u64::MAX,
+                nodes => nodes / 100 * u64::from(percent) + nodes % 100 * u64::from(percent) / 100,
+            },
+            time: self.time.map(part),
+            aim: self.aim.map(part),
+            ..self
+        }
+    }
+}
+
 /// Switches for each part of the search, to measure and cross-check them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -150,6 +169,41 @@ impl Options {
         carry_over: false,
         mate_window: false,
         tune: Tune::OFF,
+    };
+}
+
+impl Options {
+    /// Whether scores found with the one hold with the other. How much a draw is
+    /// disliked changes during a game, by too little to start all over.
+    fn alike(&self, other: &Self) -> bool {
+        let mut other = *other;
+        other.tune.dislike_draw = self.tune.dislike_draw;
+        *self == other
+    }
+
+    /// For finding a mate that begins with a sacrifice: nothing is skipped for
+    /// losing material, and passing is not tried.
+    pub(crate) fn daring() -> Self {
+        let mut out = Self {
+            null_move: false,
+            ..Self::default()
+        };
+        let tune = &mut out.tune;
+        tune.swap_take = 0;
+        tune.swap_quiet = 0;
+        tune.razor = 0;
+        tune.late_take = 0;
+        tune.late_worse = 0;
+        tune.checks = 1;
+        out
+    }
+
+    /// The search without any of its judgement: every move to the full depth,
+    /// then captures. It sees what a person sees who looks a few plies ahead.
+    pub const PLAIN: Self = Self {
+        quiescence: true,
+        same_depth_only: false,
+        ..Self::EXACT
     };
 }
 
@@ -235,7 +289,7 @@ struct Frame {
     parts: [u64; 3],
 }
 
-fn mix(x: u64) -> u64 {
+pub(crate) fn mix(x: u64) -> u64 {
     let x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
@@ -356,9 +410,28 @@ impl Searcher {
         limits: Limits,
         options: Options,
         stop: &StopToken,
+        on_depth: impl FnMut(&Report),
+    ) -> Finish {
+        self.search_then(line, only, limits, 0, options, stop, on_depth, |_, _| true)
+    }
+
+    /// The same, but `after` may still look around with the last `share` percent
+    /// of the nodes and time, and change the result. When it answers `false` the
+    /// search goes on with what is left.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn search_then(
+        &mut self,
+        line: &Line,
+        only: Option<&[Move]>,
+        whole: Limits,
+        share: u32,
+        options: Options,
+        stop: &StopToken,
         mut on_depth: impl FnMut(&Report),
+        after: impl FnOnce(&mut Run, &mut Report) -> bool,
     ) -> Finish {
         let started = Watch::start();
+        let limits = whole.part(100 - share.min(90));
         let mut roots = line.position().legal_moves().to_vec();
         if let Some(only) = only {
             roots.retain(|mv| only.contains(mv));
@@ -368,7 +441,12 @@ impl Searcher {
         }
         let last = self.last.take();
         let keep = options.carry_over
-            && last.is_some_and(|(last, same)| same == options && line.continues(&last));
+            && last.is_some_and(|(last, same)| {
+                // A disliked draw is bad for the side at the root.
+                let seat = |line: &Line| line.position().side_to_move();
+                let turned = options.tune.dislike_draw != 0 && seat(&last) != seat(line);
+                same.alike(&options) && line.continues(&last) && !turned
+            });
         self.table.start_search(keep);
         self.memory.renew(keep);
         let helpers = if THREADS {
@@ -389,7 +467,7 @@ impl Searcher {
         let others = &mut self.others;
         let (report, mut run) = if helpers == 0 {
             let mut run = begin(memory);
-            (run.deepen(&mut on_depth), run)
+            (run.deepen(None, &mut on_depth), run)
         } else {
             thread::scope(|scope| {
                 // Helpers must stop even if the main thread panics.
@@ -404,14 +482,25 @@ impl Searcher {
                             memory.renew(keep);
                             let mut run = begin(mem::take(memory));
                             run.helper = Some(index);
-                            run.deepen(&mut |_| {});
+                            run.deepen(None, &mut |_| {});
                             *memory = run.memory;
                         });
                 }
                 let mut run = begin(memory);
-                (run.deepen(&mut on_depth), run)
+                (run.deepen(None, &mut on_depth), run)
             })
         };
+        let mut report = report;
+        if let Some(report) = report.as_mut().filter(|_| share > 0) {
+            run.reopen(whole, share.min(90));
+            if !after(&mut run, report) && !run.stopped {
+                if let Some(better) = run.deepen(Some(report.clone()), &mut on_depth) {
+                    *report = better;
+                }
+            }
+            report.nodes = run.total();
+            report.elapsed = started.elapsed();
+        }
         let report = report.unwrap_or_else(|| run.fallback());
         self.memory = run.memory;
         if options.carry_over {
@@ -455,7 +544,7 @@ struct Ply {
     cuts: u32,
 }
 
-struct Run<'a> {
+pub(crate) struct Run<'a> {
     table: &'a Table,
     team: &'a Team,
     /// `None` for the main thread.
@@ -557,6 +646,109 @@ impl<'a> Run<'a> {
         run
     }
 
+    /// Goes on after the main search, which used all but `share` percent of
+    /// `whole`, or less when it was done early.
+    fn reopen(&mut self, whole: Limits, share: u32) {
+        let spent = self.started.elapsed();
+        // The part of the time that belongs to what was really used.
+        let fair = spent.saturating_mul(100) / (100 - share).max(10);
+        self.limits = Limits {
+            time: match (whole.time, whole.aim) {
+                (Some(time), Some(_)) => Some(time.min(fair)),
+                (time, _) => time,
+            },
+            ..whole
+        };
+        self.stopped = self.stop.cancelled();
+    }
+
+    pub(crate) fn options(&self) -> &Options {
+        &self.options
+    }
+
+    /// The position on the board.
+    pub(crate) fn board(&self) -> &Position {
+        &self.position
+    }
+
+    pub(crate) fn roots(&self) -> &'a [Move] {
+        self.roots
+    }
+
+    /// Plies played before the search.
+    pub(crate) fn played(&self) -> usize {
+        self.root
+    }
+
+    pub(crate) fn out_of_budget(&self) -> bool {
+        self.stopped
+    }
+
+    /// What is left for one more search beside this one, and what stops it.
+    pub(crate) fn left(&self) -> (Limits, &'a StopToken) {
+        let left = Limits {
+            nodes: match self.limits.nodes {
+                // Without a limit there is none after the search either.
+                u64::MAX => u64::MAX,
+                nodes => nodes.saturating_sub(self.total()),
+            },
+            time: self
+                .limits
+                .time
+                .map(|time| time.saturating_sub(self.started.elapsed())),
+            ..Limits::default()
+        };
+        (left, self.stop)
+    }
+
+    /// Whether time or patience has run out by now.
+    pub(crate) fn late(&self) -> bool {
+        self.stop.cancelled()
+            || self
+                .limits
+                .time
+                .is_some_and(|time| self.started.passed(time))
+    }
+
+    /// Counts nodes that another search spent on our budget.
+    pub(crate) fn spend(&mut self, nodes: u64) {
+        self.nodes += nodes;
+    }
+
+    /// Whether this position, `mv` played, is there for at least the second time.
+    pub(crate) fn repeats(&mut self, mv: Move) -> bool {
+        self.make(mv);
+        let seen = self.top().seen;
+        self.unmake();
+        seen > 1
+    }
+
+    /// The score for the side to move on the board once `moves` were played, by
+    /// a search that is `depth` plies deep counted from the board. Exact only
+    /// between `alpha` and `beta`. `None` when the budget ran out.
+    pub(crate) fn after(
+        &mut self,
+        moves: &[Move],
+        depth: i32,
+        alpha: i32,
+        beta: i32,
+    ) -> Option<i32> {
+        if self.stopped {
+            return None;
+        }
+        for &mv in moves {
+            self.make(mv);
+        }
+        let ours = moves.len().is_multiple_of(2);
+        let (low, high) = if ours { (alpha, beta) } else { (-beta, -alpha) };
+        let depth = (depth - moves.len() as i32).max(1);
+        let score = self.node(depth, low, high, moves.len(), false).score;
+        for _ in moves {
+            self.unmake();
+        }
+        (!self.stopped).then_some(if ours { score } else { -score })
+    }
+
     /// Nodes of all threads.
     fn total(&self) -> u64 {
         self.nodes + self.team.nodes.load(Ordering::Relaxed)
@@ -573,11 +765,16 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn deepen(&mut self, on_depth: &mut impl FnMut(&Report)) -> Option<Report> {
-        let mut done: Option<Report> = None;
+    /// Searches round after round, from where `done` ended.
+    fn deepen(
+        &mut self,
+        mut done: Option<Report>,
+        on_depth: &mut impl FnMut(&Report),
+    ) -> Option<Report> {
+        let first = done.as_ref().map_or(1, |done| done.depth + 1);
         // Rounds since the best move last changed.
         let mut settled = 0;
-        for depth in 1..=self.limits.depth.clamp(1, MAX_PLY as u32 - 1) {
+        for depth in first..=self.limits.depth.clamp(1, MAX_PLY as u32 - 1) {
             // Half of the helpers run one ply ahead, so as not to repeat the work.
             let depth = depth + self.helper.map_or(0, |index| index as u32 % 2);
             self.depth = depth;
@@ -878,9 +1075,19 @@ impl<'a> Run<'a> {
             if check && !self.position.has_legal_move() {
                 return Some(Value::board(ply as i32 - MATE));
             }
-            return Some(Value::historic(0));
+            return Some(Value::historic(self.draw(ply)));
         }
-        dead(&self.position).then(|| Value::board(0))
+        dead(&self.position).then(|| Value::board(self.draw(ply)))
+    }
+
+    /// The score of a draw. The side at the root may want more than that.
+    fn draw(&self, ply: usize) -> i32 {
+        let dislike = self.options.tune.dislike_draw;
+        if ply.is_multiple_of(2) {
+            -dislike
+        } else {
+            dislike
+        }
     }
 
     /// Drawn by repetition or by the fifty-move count, unless it is mate.
@@ -1048,7 +1255,11 @@ impl<'a> Run<'a> {
             let legal = self.position.legal_moves();
             if legal.is_empty() {
                 self.plies[ply].moves = moves;
-                return Value::board(if check { ply as i32 - MATE } else { 0 });
+                return Value::board(if check {
+                    ply as i32 - MATE
+                } else {
+                    self.draw(ply)
+                });
             }
             self.rank(&legal, hint, ply, &mut moves);
         }
@@ -1269,7 +1480,7 @@ impl<'a> Run<'a> {
                 self.rank_leaf(hint, run, &mut moves);
             }
         } else {
-            best = 0;
+            best = self.draw(ply);
         }
         if moves.is_empty() {
             self.plies[ply].moves = moves;
@@ -1936,7 +2147,7 @@ mod tests {
             run_on(&line, |run| {
                 run.options = options;
                 run.limits.depth = depth;
-                run.deepen(&mut |_| {}).unwrap();
+                run.deepen(None, &mut |_| {}).unwrap();
                 for first in line.position().legal_moves().to_vec() {
                     run.make(first);
                     for second in run.position.legal_moves().to_vec() {
@@ -1952,7 +2163,7 @@ mod tests {
                                 assert_eq!(fresh.position.halfmove_clock(), clock);
                                 fresh.options = options;
                                 fresh.limits.depth = depth - 2;
-                                let real = fresh.deepen(&mut |_| {}).unwrap().value;
+                                let real = fresh.deepen(None, &mut |_| {}).unwrap().value;
                                 let holds = match known.bound {
                                     Bound::Exact => score == real,
                                     Bound::Lower => score <= real,
@@ -1994,7 +2205,7 @@ mod tests {
             let line = Line::new(Position::from_fen(fen).unwrap());
             run_on(&line, |run| {
                 run.limits.depth = 8;
-                let report = run.deepen(&mut |_| {}).unwrap();
+                let report = run.deepen(None, &mut |_| {}).unwrap();
                 if plies > 0 {
                     assert_eq!(mate_distance(report.value), Some(plies));
                 }

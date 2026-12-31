@@ -88,6 +88,47 @@ tune! {
     window = 20;
     /// Try quiet checks at the first leaf ply. 0 is off.
     checks = 1;
+    /// The side at the root likes a draw this much less than an even game.
+    dislike_draw = 0;
+    /// Style, see `style.rs`. Percent of the nodes and time for it, 0 is off:
+    style = 0;
+    /// for looking for a finishing blow,
+    strike = 0;
+    /// The most a move may cost to change the pace,
+    pace = 0;
+    /// and on top of that against somebody careless.
+    bold = 0;
+    /// The most a lost side may risk beyond that.
+    desperate = 0;
+    /// A reply that costs at least this much has walked into a trap.
+    trap = 80;
+    /// How careless the other side counts before it has shown anything, in 1024ths.
+    guess = 0;
+    /// Weigh the votes by the element that leads.
+    elements = 0;
+    /// Which voters are heard, one bit each.
+    voters = 127;
+    /// Belongs to the game, so that no two games change pace alike.
+    luck = 0;
+}
+
+impl Tune {
+    /// For playing against people, never for hints, reviews or puzzles, which need
+    /// the best move. The numbers of Kỳ Tiên in Dịch Trận but for two that cost
+    /// points against an equal here: `guess` stays 0, so everybody counts as steady
+    /// until they show otherwise, and `dislike_draw` stays 0.
+    #[must_use]
+    pub const fn cunning(self) -> Self {
+        Self {
+            style: 25,
+            strike: 8,
+            pace: 10,
+            bold: 60,
+            desperate: 120,
+            elements: 1,
+            ..self
+        }
+    }
 }
 
 impl Tune {
