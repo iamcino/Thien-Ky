@@ -74,7 +74,7 @@ Host không chạy search trong Worker của mình, vì như vậy mọi lệnh 
 - **Hủy:** kết thúc Worker engine, không cần chờ. Đo được dưới 1 ms, mở Worker mới tối đa 26 ms. Cách này không cần `SharedArrayBuffer`, tức là không bắt trang phải có header COOP và COEP.
 - **Kết quả cũ:** Host đã bỏ theo `ticket`, và luôn xét lại luật trước khi ghi.
 
-Việc nối engine (luồng B3) và Web Host cùng sửa chỗ này trong `service.rs`. Nên làm PR 1 dưới đây trước rồi mới nối engine, để chỉ sửa một lần.
+Việc nối engine (luồng B3) và Web Host cùng sửa chỗ này trong `service.rs`. Cino đã chọn nối engine trước (31/12), nên PR 1 dưới đây làm sau khi PR đó lên main và chuyển chỗ mở luồng sang seam này.
 
 ## Chia PR
 1. **B, `crates/host`:** `pump()`, seam cho search, xóa và đổi ghế bằng callback, hàm ghi lỗi. Bản native chạy y như cũ.
