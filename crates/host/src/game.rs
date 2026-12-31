@@ -391,6 +391,12 @@ impl Match {
         })
     }
 
+    /// Samples that can still be numbered without writing to the disk.
+    #[cfg(test)]
+    pub fn seq_left(&self) -> u64 {
+        self.clock.as_ref().map_or(0, |c| c.reserved - c.next_seq)
+    }
+
     pub fn seq_reserved(&self) -> u64 {
         self.clock.as_ref().map_or(0, |c| c.reserved)
     }

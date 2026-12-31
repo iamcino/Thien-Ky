@@ -70,6 +70,8 @@ pub enum StoreError {
     NotAFile,
     /// The machine's seat cannot be given to anyone.
     MachineSeat,
+    /// Too many changes wait for the Host already. Nothing has happened.
+    Busy,
     /// SQLite reports damage, or a stored match cannot be replayed.
     Damaged(String),
 }
@@ -83,6 +85,7 @@ impl fmt::Display for StoreError {
             Self::TooNew(v) => write!(f, "database version {v} needs a newer Host"),
             Self::NotAFile => f.write_str("the database needs a file name"),
             Self::MachineSeat => f.write_str("this seat belongs to the machine"),
+            Self::Busy => f.write_str("too many changes are waiting; try again"),
             Self::Damaged(what) => write!(f, "damaged data: {what}"),
         }
     }
@@ -707,12 +710,10 @@ pub(crate) mod tests {
         }
 
         /// Takes what a test had noted down in its own table `written`.
-        pub(crate) fn written(&self) -> Vec<(u64, u64)> {
+        pub(crate) fn written(&self) -> Vec<(i64, i64)> {
             let mut rows = self.0.prepare("SELECT * FROM written").unwrap();
             let times = rows
-                .query_map([], |r| {
-                    Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
-                })
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .unwrap()
                 .map(|row| row.unwrap())
                 .collect();

@@ -849,6 +849,56 @@ fn a_reply_cannot_take_the_host_down() {
     assert!(free);
 }
 
+/// However requests come in, only so many wait. The rest are told at once and
+/// may come back unchanged. Taking a seat away still gets through.
+#[test]
+fn a_full_queue_is_busy() {
+    let rig = Rig::new();
+    let m = rig.local(plain(), minutes(5, 0));
+    let read =
+        |id: &str| json!({"version": 1, "type": "get_study", "request_id": id, "study_id": "s"});
+    let decode = |message: &Value| tk_host::wire::decode(message.to_string().as_bytes()).unwrap();
+    // The Host stands still in the answer to this one.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (began, begins) = std::sync::mpsc::channel();
+    rig.host().submit(
+        ME,
+        decode(&read("first")),
+        Box::new(move |_| {
+            began.send(()).unwrap();
+            let _ = wait.recv();
+        }),
+    );
+    begins.recv().unwrap();
+    let waiting: Vec<_> = (0..tk_host::MAX_WAITING)
+        .map(|n| rig.send(ME, &read(&format!("w{n}"))))
+        .collect();
+    let mv = rig.message(command_body(&m, 0, "white", play("e2e4")));
+    let busy = rig.call(ME, &mv);
+    assert_eq!(
+        (&busy["code"], &busy["current_rev"]),
+        (&json!("busy"), &Value::Null)
+    );
+    assert!(matches!(
+        rig.host().handle(ME, decode(&mv)),
+        tk_host::wire::Response::Error {
+            code: tk_host::wire::ErrorCode::Busy,
+            ..
+        }
+    ));
+    assert!(waiting.iter().all(|answer| answer.try_recv().is_err()));
+    std::thread::scope(|scope| {
+        let revoked = scope.spawn(|| rig.host().set_seats(&m, "guest", None));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        go.send(()).unwrap();
+        assert!(revoked.join().unwrap().unwrap());
+    });
+    for answer in &waiting {
+        assert_eq!(rig.receive(answer)["code"], "not_found");
+    }
+    assert_eq!(rig.call(ME, &mv)["type"], "receipt");
+}
+
 #[test]
 fn a_huge_import_does_not_hold_up_the_host() {
     let letters: Vec<char> = ('a'..='z').chain('A'..='Z').collect();

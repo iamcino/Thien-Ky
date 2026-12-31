@@ -11,12 +11,14 @@ use std::{
     thread,
 };
 
-use tk_host::Host;
+use tk_host::{Host, MAX_WAITING};
 
 const ACTOR: &str = "local";
 /// Room for the largest PGN with every character escaped.
 const MAX_LINE: u64 = 2 * 1024 * 1024;
-const MAX_UNREAD: usize = 256;
+/// No more than the Host has places for, so nobody here is ever told `busy`
+/// because of a long queue.
+const MAX_UNREAD: usize = MAX_WAITING;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();

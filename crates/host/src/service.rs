@@ -8,11 +8,11 @@
 //! the request's arrival. The database gets it as of now ([`Worker::durable`]),
 //! because that is where a crash resumes the game.
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{hash_map::Entry, HashMap, HashSet, VecDeque},
     io::{self, Write},
     path::Path,
     sync::{
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender},
         Arc, Mutex, MutexGuard, PoisonError,
     },
     thread::{self, JoinHandle},
@@ -46,10 +46,13 @@ const MATCHES_KEPT: usize = 256;
 const MAX_TURNS: usize = 64;
 /// Useless searches for one machine turn before the Host gives up on it.
 const MAX_ATTEMPTS: u8 = 3;
-/// How many waiting jobs of one match are looked at to tell whose time is
-/// used. Every commit does this, so without a limit a long queue would cost
-/// the square of its length. `tk-host` never has more than this waiting.
-const LOOK_AHEAD: usize = 256;
+/// Requests waiting for the Host at once, over all matches. Further ones are
+/// `busy`. Every commit looks through what waits for its match, so a queue
+/// without a limit could take the Host's whole time.
+pub const MAX_WAITING: usize = 256;
+/// The same for changes of seats and deletions. They have their own places, so
+/// that a flood of requests cannot keep anyone from being shut out.
+const MAX_ADMIN_WAITING: usize = 64;
 /// Pause before the Host tries again what it could not store or start.
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -66,6 +69,10 @@ impl Time for Monotonic {
     }
 }
 
+/// Gets the answer to one request. On a Host thread it holds up every match,
+/// and there it must not call what waits for the Host: [`Host::handle`],
+/// [`Host::set_seats`] and the deletions would wait for themselves for ever.
+/// [`Host::submit`] is fine.
 pub type Reply = Box<dyn FnOnce(Response) + Send>;
 
 enum Job {
@@ -156,21 +163,74 @@ enum Attempt {
     Delete,
 }
 
+struct Line {
+    sender: Sender<(Duration, Job)>,
+    /// How many requests and how many other calls the Host has not begun.
+    requests: usize,
+    admin: usize,
+}
+
+impl Line {
+    /// The places for this kind of job and how many there are. The Host's own
+    /// jobs need none: there is one for each search, and those are limited.
+    fn places(&mut self, job: &Job) -> Option<(&mut usize, usize)> {
+        match job {
+            Job::Call { .. } => Some((&mut self.requests, MAX_WAITING)),
+            Job::Admin(..) => Some((&mut self.admin, MAX_ADMIN_WAITING)),
+            Job::Searched { .. } | Job::Stop => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Inbox {
-    queue: Arc<Mutex<Sender<(Duration, Job)>>>,
+    line: Arc<Mutex<Line>>,
     time: Arc<dyn Time>,
 }
 
 impl Inbox {
-    fn lock(&self) -> MutexGuard<'_, Sender<(Duration, Job)>> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    fn new(sender: Sender<(Duration, Job)>, time: Arc<dyn Time>) -> Self {
+        let line = Line {
+            sender,
+            requests: 0,
+            admin: 0,
+        };
+        Self {
+            line: Arc::new(Mutex::new(line)),
+            time,
+        }
     }
 
-    fn send(&self, job: Job) {
-        let queue = self.lock();
-        // After the Host has stopped, dropping the job is the answer.
-        let _ = queue.send((self.time.now(), job));
+    fn lock(&self) -> MutexGuard<'_, Line> {
+        self.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives the job back if too many wait already.
+    fn send(&self, job: Job) -> Result<(), Job> {
+        let mut line = self.lock();
+        if line
+            .places(&job)
+            .is_some_and(|(taken, places)| *taken >= places)
+        {
+            return Err(job);
+        }
+        if let Some((taken, _)) = line.places(&job) {
+            *taken += 1;
+        }
+        if let Err(SendError((_, job))) = line.sender.send((self.time.now(), job)) {
+            // The Host has stopped. Dropping the job is the answer.
+            if let Some((taken, _)) = line.places(&job) {
+                *taken -= 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// The Host begins with this job, so its place is free.
+    fn begin(&self, job: &Job) {
+        if let Some((taken, _)) = self.lock().places(job) {
+            *taken -= 1;
+        }
     }
 }
 
@@ -196,10 +256,7 @@ impl Host {
     ) -> Result<Self, StoreError> {
         let store = Store::open(path)?;
         let (sender, jobs) = mpsc::channel();
-        let inbox = Inbox {
-            queue: Arc::new(Mutex::new(sender)),
-            time,
-        };
+        let inbox = Inbox::new(sender, time);
         let worker = Worker::new(store, engines, inbox.clone(), jobs);
         let worker = thread::Builder::new()
             .name("tk-host".to_owned())
@@ -211,17 +268,23 @@ impl Host {
         })
     }
 
-    /// Queues a request. `reply` runs on a Host thread, once, and must be quick.
+    /// Queues a request. `reply` runs once and must be quick: on a Host thread,
+    /// or on this one if the request is not queued at all, because it breaks a
+    /// limit of the wire (`invalid_request`) or [`MAX_WAITING`] others wait
+    /// (`busy`; nothing has happened, so it may be sent again as it is).
     /// Hints answer later than requests queued after them.
     pub fn submit(&self, actor: &str, call: Call, reply: Reply) {
         if !call.within_limits() {
             return reply(refuse(ErrorCode::InvalidRequest, None).into());
         }
-        self.inbox.send(Job::Call {
+        let job = Job::Call {
             actor: actor.to_owned(),
             call,
             reply,
-        });
+        };
+        if let Err(Job::Call { reply, .. }) = self.inbox.send(job) {
+            reply(refuse(ErrorCode::Busy, None).into());
+        }
     }
 
     /// Waits for the answer.
@@ -284,7 +347,9 @@ impl Host {
 
     fn admin(&self, admin: Admin) -> Result<bool, StoreError> {
         let (sender, answer) = mpsc::channel();
-        self.inbox.send(Job::Admin(admin, sender));
+        if self.inbox.send(Job::Admin(admin, sender)).is_err() {
+            return Err(StoreError::Busy);
+        }
         answer
             .recv()
             .unwrap_or_else(|_| Err(StoreError::Damaged("the Host has stopped".to_owned())))
@@ -294,7 +359,7 @@ impl Host {
 impl Drop for Host {
     /// Answers what is queued, stops searches and writes the clocks.
     fn drop(&mut self) {
-        self.inbox.send(Job::Stop);
+        let _ = self.inbox.send(Job::Stop);
         if let Some(worker) = self.worker.take() {
             // A reply may hold the last reference; that thread ends by itself.
             if worker.thread().id() != thread::current().id() {
@@ -431,6 +496,14 @@ struct FinishedHint {
     response: Response,
 }
 
+/// Up to when a stored clock is charged, and when it was written. The first is
+/// earlier if a waiting job held the clock back.
+#[derive(Clone, Copy)]
+struct Until {
+    at: Duration,
+    now: Duration,
+}
+
 /// Where the match stands whose waiting jobs are looked at.
 #[derive(Clone, Copy)]
 enum Stage<'a> {
@@ -438,12 +511,6 @@ enum Stage<'a> {
     /// Its latest revision is only being stored, for this actor's request. If
     /// it is a draw offer to the machine, the answer follows at once.
     Storing(Option<(&'a str, &'a str)>),
-}
-
-#[derive(Clone, Copy)]
-struct Until {
-    at: Duration,
-    now: Duration,
 }
 
 struct Worker {
@@ -455,11 +522,10 @@ struct Worker {
     queue: VecDeque<(Duration, Job)>,
     /// For each match, the queued jobs that concern it and when they came in.
     waiting: HashMap<String, VecDeque<(Duration, Attempt)>>,
-    /// Matches whose stored clock stops at a waiting command, and where.
-    held: HashMap<String, Duration>,
-    /// Matches in which something could not be stored, so that what waits may
-    /// end otherwise than foreseen.
-    surprised: HashSet<String>,
+    /// Matches in which this job did something, or tried to.
+    touched: HashSet<String>,
+    /// The time that the stored clock of a match stands for.
+    stored: HashMap<String, Until>,
     /// When to come back to what the Host owes a match by itself, after a
     /// write failed or no search could start.
     retries: HashMap<String, Duration>,
@@ -488,8 +554,8 @@ impl Worker {
             jobs,
             queue: VecDeque::new(),
             waiting: HashMap::new(),
-            held: HashMap::new(),
-            surprised: HashSet::new(),
+            touched: HashSet::new(),
+            stored: HashMap::new(),
             retries: HashMap::new(),
             matches: HashMap::new(),
             turns: HashMap::new(),
@@ -506,10 +572,10 @@ impl Worker {
         loop {
             let now = self.catch_up();
             let Some((came_in, job)) = self.next() else {
-                self.flag_all(now);
-                self.checkpoint_if_due(now);
-                self.retry_due(now);
-                match self.jobs.recv_timeout(self.idle(now)) {
+                let Some(wait) = self.rest(now) else {
+                    continue;
+                };
+                match self.jobs.recv_timeout(wait) {
                     Ok(job) => self.queue_up(job),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -521,6 +587,16 @@ impl Worker {
             }
             self.step(came_in, job);
         }
+    }
+
+    /// With nothing in the queue: does what time alone brings, and returns how
+    /// long there is nothing more to do. `None` if jobs came in meanwhile,
+    /// because every commit takes over what has been sent.
+    fn rest(&mut self, now: Duration) -> Option<Duration> {
+        self.flag_all(now);
+        self.checkpoint_if_due(now);
+        self.retry_due(now);
+        self.queue.is_empty().then(|| self.idle(now))
     }
 
     /// Takes over everything sent so far and returns the time. Whatever comes
@@ -545,6 +621,7 @@ impl Worker {
 
     fn next(&mut self) -> Option<(Duration, Job)> {
         let (came_in, job) = self.queue.pop_front()?;
+        self.inbox.begin(&job);
         if let Some(id) = job.concerns() {
             if let Some(waiting) = self.waiting.get_mut(id) {
                 waiting.pop_front();
@@ -562,10 +639,10 @@ impl Worker {
     ///
     /// Plays through what waits for this match, in order and by the rules that
     /// will judge it, because one job can decide what becomes of the next. Only
-    /// a write that fails is not foreseen; see [`Worker::release`].
-    fn certain(&self, m: &Match, stage: Stage<'_>, now: Duration) -> Duration {
+    /// a failing database is not foreseen; see [`Worker::settle`].
+    fn certain(&self, m: &Match, stage: Stage<'_>, now: Duration) -> Result<Duration, StoreError> {
         let Some(waiting) = self.waiting.get(&m.id).filter(|_| m.running().is_some()) else {
-            return now;
+            return Ok(now);
         };
         let mut m = m.clone();
         let mut seats: HashMap<&str, Option<Seats>> = HashMap::new();
@@ -579,13 +656,13 @@ impl Worker {
             }
             Stage::Stored => self.retried_after(&m.id),
         };
-        let waiting = waiting.iter().take(LOOK_AHEAD).enumerate();
+        let waiting = waiting.iter().enumerate();
         for (n, (came_in, attempt)) in waiting.take_while(|(_, (came_in, _))| *came_in < now) {
             if answers_after.is_some_and(|after| after <= n) {
                 foresee_answer(&mut m);
             }
             let next = match attempt {
-                Attempt::Delete => return now,
+                Attempt::Delete => return Ok(now),
                 Attempt::Seats {
                     actor,
                     seats: given,
@@ -610,29 +687,33 @@ impl Worker {
                     side,
                     command,
                 } => {
-                    let by = (actor.as_str(), request_id.as_str());
-                    seats
-                        .entry(actor)
-                        .or_insert_with(|| self.store.seats(&m.id, actor).ok().flatten())
-                        .and_then(|held| {
-                            judge(&m, held, (*expected_rev, *side, command), *came_in).ok()
-                        })
-                        .filter(|_| {
-                            let earlier = self.store.receipt(&m.id, actor, request_id);
-                            matches!(earlier, Ok(None)) && used.insert(by)
-                        })
+                    let held = match seats.entry(actor) {
+                        Entry::Occupied(known) => *known.get(),
+                        Entry::Vacant(place) => *place.insert(self.store.seats(&m.id, actor)?),
+                    };
+                    let sent = (*expected_rev, *side, command);
+                    let next = held.and_then(|held| judge(&m, held, sent, *came_in).ok());
+                    // An ID that is taken makes nothing happen, whatever for.
+                    if next.is_some()
+                        && (self.store.receipt(&m.id, actor, request_id)?.is_some()
+                            || !used.insert((actor.as_str(), request_id.as_str())))
+                    {
+                        None
+                    } else {
+                        next
+                    }
                 }
             };
             if let Some((next, change)) = next {
                 if change.undone > 0 || next.running() != m.running() {
-                    return *came_in;
+                    return Ok(*came_in);
                 }
                 m = next;
                 m.next_rev(change);
             }
             foresee_answer(&mut m);
         }
-        now
+        Ok(now)
     }
 
     /// If the machine still owes this match an answer because a write failed:
@@ -645,41 +726,41 @@ impl Worker {
     }
 
     /// The clock of `m` for the database, and the time it stands for. Once it
-    /// is written, tell [`Worker::hold`].
-    fn durable(&mut self, m: &Match, stage: Stage<'_>) -> (Option<Clock>, Until) {
+    /// is written, put it in `stored`.
+    fn durable(
+        &mut self,
+        m: &Match,
+        stage: Stage<'_>,
+    ) -> Result<(Option<Clock>, Until), StoreError> {
         let now = self.catch_up();
-        let at = self.certain(m, stage, now);
-        (m.reading(at), Until { at, now })
+        let at = self.certain(m, stage, now)?;
+        Ok((m.reading(at), Until { at, now }))
     }
 
-    fn hold(&mut self, id: &str, until: Until) {
-        if until.at < until.now {
-            self.held.insert(id.to_owned(), until.at);
-        } else {
-            self.held.remove(id);
-        }
-    }
-
-    /// Stores the clock again if what waits turns out otherwise than foreseen:
-    /// the command that held it back is through, or a write has failed.
-    fn release(&mut self, id: &str) {
-        let surprised = self.surprised.remove(id);
-        let held = self.held.get(id).copied();
-        if !surprised && held.is_none() {
+    /// Looks again at the stored clock after a job that may have ended
+    /// otherwise than foreseen, for whatever reason: a write or a read failed,
+    /// or the job that held the clock back is through. Corrects it both ways.
+    fn settle(&mut self, id: &str) {
+        let Some(stored) = self.stored.get(id).copied() else {
             return;
-        }
+        };
         let now = self.catch_up();
-        if let Some(m) = self.matches.get(id) {
-            let certain = self.certain(m, Stage::Stored, now);
-            if surprised || held.is_some_and(|held| certain > held) {
-                self.checkpoint(now, |other| other == id);
-            }
+        let Some(m) = self.matches.get(id) else {
+            return;
+        };
+        let held = stored.at < stored.now;
+        let right = match self.certain(m, Stage::Stored, now) {
+            Ok(certain) => certain == stored.at || certain > stored.at && !held,
+            Err(_) => false,
+        };
+        if !right {
+            self.checkpoint(now, |other| other == id);
         }
     }
 
     fn step(&mut self, came_in: Duration, job: Job) {
         self.flag_all(came_in);
-        let id = job.concerns().map(str::to_owned);
+        self.touched.extend(job.concerns().map(str::to_owned));
         match job {
             Job::Call { actor, call, reply } => self.call(&actor, call, reply, came_in),
             Job::Searched { ticket, report, .. } => self.searched(ticket, report, came_in),
@@ -689,9 +770,8 @@ impl Worker {
             Job::Stop => {}
         }
         self.retry_due(came_in);
-        let surprised: Vec<_> = self.surprised.iter().cloned().collect();
-        for id in id.into_iter().chain(surprised) {
-            self.release(&id);
+        for id in std::mem::take(&mut self.touched) {
+            self.settle(&id);
         }
         let now = self.catch_up();
         self.checkpoint_if_due(now);
@@ -727,32 +807,45 @@ impl Worker {
 
     fn checkpoint_if_due(&mut self, now: Duration) {
         if now >= self.checkpoint_at {
-            self.checkpoint(now, |_| true);
             self.checkpoint_at = now + CHECKPOINT;
+            self.checkpoint(now, |_| true);
         }
     }
 
     /// Writes the running clocks of these matches.
     fn checkpoint(&mut self, now: Duration, which: impl Fn(&str) -> bool) {
-        let clocks: Vec<_> = self
-            .matches
-            .values()
-            .filter(|m| which(&m.id) && m.flag_at().is_some())
-            .map(|m| (m, self.certain(m, Stage::Stored, now)))
-            .filter_map(|(m, until)| {
-                Some((m.id.clone(), until, m.reading(until)?, m.seq_reserved()))
-            })
-            .collect();
+        if let Err(e) = self.try_checkpoint(now, which) {
+            report(&e);
+            self.checkpoint_at = self.checkpoint_at.min(now + RETRY);
+        }
+    }
+
+    /// Writes what it can even if some match cannot be judged.
+    fn try_checkpoint(
+        &mut self,
+        now: Duration,
+        which: impl Fn(&str) -> bool,
+    ) -> Result<(), StoreError> {
+        let mut clocks = Vec::new();
+        let mut unknown = Ok(());
+        for m in self.matches.values().filter(|m| which(&m.id)) {
+            if m.running().is_none() {
+                continue;
+            }
+            match self.certain(m, Stage::Stored, now) {
+                Ok(at) => clocks.extend(m.reading(at).map(|left| (m, at, left))),
+                Err(e) => unknown = Err(e),
+            }
+        }
         let rows: Vec<_> = clocks
             .iter()
-            .map(|(id, _, clock, seq_reserved)| (id.as_str(), *clock, *seq_reserved))
+            .map(|(m, _, left)| (m.id.as_str(), *left, m.seq_reserved()))
             .collect();
-        if let Err(e) = self.store.checkpoint(&rows) {
-            return report(&e);
+        self.store.checkpoint(&rows)?;
+        for (m, at, _) in clocks {
+            self.stored.insert(m.id.clone(), Until { at, now });
         }
-        for (id, until, ..) in clocks {
-            self.hold(&id, Until { at: until, now });
-        }
+        unknown
     }
 
     /// Nobody can send anything once the Host is being dropped, so the time it
@@ -822,13 +915,10 @@ impl Worker {
         let seats = cause.seats;
         let stage = Stage::Storing(cause.actor.zip(cause.request_id));
         let event = next.next_event(cause, change);
-        let (left, until) = self.durable(&next, stage);
-        let seq_reserved = next.seq_reserved();
-        if let Err(e) = self.store.commit(&next.id, &event, left, seq_reserved) {
-            self.surprised.insert(next.id);
-            return Err(e);
-        }
-        self.hold(&next.id, until);
+        let (left, until) = self.durable(&next, stage)?;
+        self.store
+            .commit(&next.id, &event, left, next.seq_reserved())?;
+        self.stored.insert(next.id.clone(), until);
         let response = Response::Receipt {
             snapshot: Box::new(next.snapshot(event.clock, seats)),
             claim: change.claim,
@@ -854,6 +944,7 @@ impl Worker {
         let Some(m) = self.matches.get(id) else {
             return;
         };
+        self.touched.insert(id.to_owned());
         if let Some((next, change)) = machine_declines(m, now) {
             let body = json!({"type": "machine_declines_draw"}).to_string();
             if let Err(e) = self.commit_as_host(next, body, change) {
@@ -920,7 +1011,7 @@ impl Worker {
             .name("tk-search".to_owned())
             .spawn(move || {
                 let report = search::run(engine, &game, budget, &token);
-                inbox.send(Job::Searched {
+                let _ = inbox.send(Job::Searched {
                     ticket,
                     turn,
                     report,
@@ -1041,8 +1132,7 @@ impl Worker {
                 self.finished_hints.retain(|h| h.asked.0 != id);
                 self.matches.remove(&id);
                 self.retries.remove(&id);
-                self.held.remove(&id);
-                self.surprised.remove(&id);
+                self.stored.remove(&id);
                 Ok(known)
             }
             Admin::DeleteStudy(id) => self.store.delete_study(&id),
@@ -1117,6 +1207,8 @@ impl Worker {
                 || retries.contains_key(id)
                 || hints.iter().any(|h| h.asked.0 == *id)
         });
+        let matches = &self.matches;
+        self.stored.retain(|id, _| matches.contains_key(id));
     }
 
     /// Checks that `actor` may see the match and makes sure it is in memory.
@@ -1194,7 +1286,7 @@ impl Worker {
             seats,
         };
         let first = m.event(cause, Change::default());
-        let (left, _) = self.durable(&m, Stage::Storing(None));
+        let (left, until) = self.durable(&m, Stage::Storing(None))?;
         self.store.create_match(
             (&id, actor, request_id),
             &settings,
@@ -1207,6 +1299,7 @@ impl Worker {
             claim: None,
         };
         self.make_room();
+        self.stored.insert(id.clone(), until);
         self.matches.insert(id.clone(), m);
         Ok((id, response))
     }
@@ -1270,9 +1363,9 @@ impl Worker {
         let reserved = m.seq_reserved();
         let sample = m.sample();
         if m.seq_reserved() != reserved {
-            if let (Some(left), until) = self.durable(&m, Stage::Stored) {
+            if let (Some(left), until) = self.durable(&m, Stage::Stored)? {
                 self.store.checkpoint(&[(id, left, m.seq_reserved())])?;
-                self.hold(id, until);
+                self.stored.insert(id.to_owned(), until);
             }
         }
         let snapshot = Box::new(m.snapshot(sample, seats));
@@ -1556,10 +1649,7 @@ mod tests {
         fn new(folder: &Folder) -> Self {
             let (sender, jobs) = mpsc::channel();
             let time = Arc::new(TestTime::default());
-            let inbox = Inbox {
-                queue: Arc::new(Mutex::new(sender)),
-                time: time.clone(),
-            };
+            let inbox = Inbox::new(sender, time.clone());
             let store = Store::open(&folder.db()).unwrap();
             let engines = Arc::new(Silence::default());
             Self {
@@ -1585,6 +1675,11 @@ mod tests {
             self.worker.step(self.time.now(), job);
         }
 
+        /// Puts a job in the queue as of now. There must be a place for it.
+        fn put(&self, job: Job) {
+            assert!(self.worker.inbox.send(job).is_ok());
+        }
+
         /// Puts a request in the queue as of now.
         fn queue(&mut self, message: Value) -> Receiver<Value> {
             self.queue_as("me", message)
@@ -1599,7 +1694,7 @@ mod tests {
             let call = wire::decode(message.to_string().as_bytes()).unwrap();
             let id = call.request_id.clone();
             let (sender, answer) = mpsc::channel();
-            self.worker.inbox.send(Job::Call {
+            self.put(Job::Call {
                 actor: actor.to_owned(),
                 call,
                 reply: Box::new(move |response| {
@@ -1643,7 +1738,7 @@ mod tests {
 
         /// The latest search ends now with this move.
         fn found(&mut self, uci: &str) {
-            self.worker.inbox.send(Job::Searched {
+            self.put(Job::Searched {
                 ticket: self.worker.tickets,
                 turn: self.worker.turns.keys().next().cloned(),
                 report: Some(report(uci)),
@@ -1677,6 +1772,19 @@ mod tests {
                  CREATE TEMP TRIGGER note AFTER UPDATE ON main.matches
                  BEGIN INSERT INTO written VALUES (NEW.white_ms, NEW.black_ms); END;",
             );
+        }
+
+        /// From now on this kind of write to this table fails.
+        fn refuse(&self, write: &str, table: &str) {
+            self.worker.store.sql(&format!(
+                "CREATE TEMP TRIGGER refuse_{write}_{table} BEFORE {write} ON main.{table}
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+            ));
+        }
+
+        fn accept(&self, write: &str, table: &str) {
+            let sql = format!("DROP TRIGGER refuse_{write}_{table}");
+            self.worker.store.sql(&sql);
         }
 
         fn accept_events(&self) {
@@ -2077,7 +2185,7 @@ mod tests {
         let m = b.create(json!({"type": "local"}));
         b.pass(1000);
         let answer = b.queue(json!({"type": "get_snapshot", "match_id": m}));
-        b.worker.inbox.send(Job::Stop);
+        b.put(Job::Stop);
         b.pass(100_000);
         let Bench { worker, .. } = b;
         worker.run();
@@ -2138,7 +2246,7 @@ mod tests {
             id.unwrap().0.clone(),
             id.unwrap().1.running.as_ref().unwrap().0,
         );
-        b.worker.inbox.send(Job::Searched {
+        b.put(Job::Searched {
             ticket,
             turn: Some(id),
             report: Some(report("e2e4")),
@@ -2393,19 +2501,51 @@ mod tests {
         assert_eq!(answer.try_recv().unwrap()["code"], "stale_revision");
     }
 
-    /// Past the limit nobody gets time back, and the work stays bounded.
+    /// The queue has an end, and up to that end every job counts. Nobody can
+    /// fill the places of the Host's own jobs or keep a revocation out.
     #[test]
-    fn a_long_queue_is_looked_at_only_so_far() {
-        let folder = Folder::new("look-ahead");
+    fn a_full_queue_is_looked_at_to_its_end() {
+        let folder = Folder::new("full-queue");
         let mut b = Bench::new(&folder);
-        for (others, left) in [(LOOK_AHEAD - 1, 55_000), (LOOK_AHEAD, 35_000)] {
-            let m = b.create(json!({"type": "local"}));
-            let mut waiting = vec![command_body(&m, 9, "white", play("e2e4")); others];
-            waiting.push(command_body(&m, 0, "white", play("e2e4")));
-            let (stored, answer) = stored_while_waiting(&mut b, &m, waiting);
-            assert_eq!(stored, (left, 60_000));
-            assert_eq!(answer["type"], "receipt");
+        let m = b.create(json!({"type": "local"}));
+        b.pass(5000);
+        let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
+        for _ in 2..MAX_WAITING {
+            let _ = b.queue(command_body(&m, 9, "white", play("e2e4")));
         }
+        let nobody = || {
+            let seats = Admin::Seats(m.clone(), "nobody".to_owned(), None);
+            Job::Admin(seats, mpsc::channel().0)
+        };
+        for _ in 0..MAX_ADMIN_WAITING {
+            b.put(nobody());
+        }
+        assert!(b.worker.inbox.send(nobody()).is_err());
+        let mv = b.queue(command_body(&m, 0, "white", play("e2e4")));
+        let call = || {
+            let message = json!({"version": 1, "request_id": "late", "type": "get_study",
+                                 "study_id": "none"});
+            Job::Call {
+                actor: "me".to_owned(),
+                call: wire::decode(message.to_string().as_bytes()).unwrap(),
+                reply: Box::new(|_| ()),
+            }
+        };
+        assert!(b.worker.inbox.send(call()).is_err());
+        b.put(Job::Searched {
+            ticket: 0,
+            turn: Some(m.clone()),
+            report: None,
+        });
+        b.pass(20_000);
+        b.serve();
+        assert_eq!(b.stored(&m), (55_000, 60_000));
+        b.put(call());
+        assert!(b.worker.inbox.send(call()).is_err());
+        b.serve_all();
+        assert_eq!(mv.try_recv().unwrap()["type"], "receipt");
+        let line = b.worker.inbox.lock();
+        assert_eq!((line.requests, line.admin), (0, 0));
     }
 
     #[test]
@@ -2419,7 +2559,7 @@ mod tests {
             b.pass(5000);
             let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
             let seats = Admin::Seats(m.clone(), "guest".to_owned(), then);
-            b.worker.inbox.send(Job::Admin(seats, mpsc::channel().0));
+            b.put(Job::Admin(seats, mpsc::channel().0));
             let answer = b.queue_as("guest", command_body(&m, 0, "white", play("e2e4")));
             b.pass(20_000);
             b.serve();
@@ -2433,7 +2573,7 @@ mod tests {
         b.pass(5000);
         let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
         let gone = Job::Admin(Admin::DeleteMatch(m.clone()), mpsc::channel().0);
-        b.worker.inbox.send(gone);
+        b.put(gone);
         let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
         b.pass(20_000);
         b.serve();
@@ -2447,12 +2587,44 @@ mod tests {
     fn what_the_host_foresees_is_what_it_does() {
         let mut held = 0;
         for seed in 1..=300 {
-            held += foresee(seed);
+            held += foresee(seed, false);
         }
         assert!(held > 200, "only {held} queues ended a turn");
     }
 
-    fn foresee(seed: u64) -> usize {
+    /// The same while reads and any kind of write may fail during any job. No
+    /// failure can be foreseen, but after each the stored time must be right
+    /// again.
+    #[test]
+    fn what_fails_is_put_right() {
+        let mut held = 0;
+        for seed in 1..=300 {
+            held += foresee(seed, true);
+        }
+        assert!(held > 100, "only {held} queues ended a turn");
+    }
+
+    /// What a job in such a queue did.
+    struct Done {
+        came_in: Duration,
+        /// Whether it stopped the clock that ran.
+        ended: bool,
+        /// Whether something could not be read or written meanwhile.
+        failing: bool,
+        m: Match,
+        /// The times stored meanwhile, or after a failure only the last.
+        written: Vec<(i64, i64)>,
+    }
+
+    const WRITES: [(&str, &str); 5] = [
+        ("INSERT", "events"),
+        ("UPDATE", "matches"),
+        ("INSERT", "access"),
+        ("UPDATE", "access"),
+        ("DELETE", "access"),
+    ];
+
+    fn foresee(seed: u64, faulty: bool) -> usize {
         let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
         let mut roll = move |sides: usize| {
             random ^= random << 13;
@@ -2460,9 +2632,11 @@ mod tests {
             random ^= random << 17;
             (random % sides as u64) as usize
         };
-        let folder = Folder::new(&format!("foresee-{seed}"));
+        let folder = Folder::new(&format!("foresee-{faulty}-{seed}"));
         let mut b = Bench::new(&folder);
         b.note_writes();
+        // This test would have no match left.
+        b.refuse("DELETE", "matches");
         let mode = match roll(3) {
             0 => json!({"type": "machine", "human_side": "white", "level": "easy"}),
             1 => json!({"type": "machine", "human_side": "black", "level": "easy"}),
@@ -2493,6 +2667,11 @@ mod tests {
                 let mv = moves.get(roll(moves.len().max(1))).copied();
                 let mv = mv.map_or("e2e4".to_owned(), |mv| mv.to_string());
                 let actor = ["me", "me", "me", "guest"][roll(4)];
+                if faulty && roll(12) == 0 {
+                    let gone = Admin::DeleteMatch(id.clone());
+                    b.put(Job::Admin(gone, mpsc::channel().0));
+                    continue;
+                }
                 if roll(8) == 0 {
                     let seats = [
                         None,
@@ -2501,7 +2680,7 @@ mod tests {
                         Some(Seats::only(Side::Black)),
                     ][roll(4)];
                     let seats = Admin::Seats(id.clone(), actor.to_owned(), seats);
-                    b.worker.inbox.send(Job::Admin(seats, mpsc::channel().0));
+                    b.put(Job::Admin(seats, mpsc::channel().0));
                     continue;
                 }
                 if roll(6) == 0 {
@@ -2511,7 +2690,7 @@ mod tests {
                     if !answered.insert(ticket) {
                         continue;
                     }
-                    b.worker.inbox.send(Job::Searched {
+                    b.put(Job::Searched {
                         ticket,
                         turn: Some(id.clone()),
                         report: Some(Report {
@@ -2542,33 +2721,62 @@ mod tests {
             }
             b.pass(1);
             let now = b.worker.catch_up();
-            // After each job: when it came in, whether the clock that ran now
-            // stands, the match, and the times written meanwhile.
-            let mut done = vec![(
-                Duration::ZERO,
-                false,
-                b.worker.matches[&id].clone(),
-                Vec::new(),
-            )];
-            b.worker.store.written();
             b.worker.checkpoint(now, |_| true);
-            done[0].3 = b.worker.store.written();
-            while let Some(&(came_in, _)) = b.worker.queue.front() {
+            b.worker.store.written();
+            let mut done = vec![Done {
+                came_in: Duration::ZERO,
+                ended: false,
+                failing: false,
+                m: b.worker.matches[&id].clone(),
+                written: vec![b.stored(&id)],
+            }];
+            while let Some((came_in, job)) = b.worker.queue.front() {
+                let came_in = *came_in;
+                let deletes = matches!(job, Job::Admin(Admin::DeleteMatch(_), _));
+                let failing = (0..WRITES.len()).filter(|_| faulty && roll(8) == 0);
+                let failing: Vec<_> = failing.map(|n| WRITES[n]).collect();
+                let blind = faulty && failing.is_empty() && roll(8) == 0;
+                for (write, table) in &failing {
+                    b.refuse(write, table);
+                }
+                if blind {
+                    b.worker.store.sql("ALTER TABLE access RENAME TO hidden");
+                }
                 b.serve();
+                if blind {
+                    b.worker.store.sql("ALTER TABLE hidden RENAME TO access");
+                }
+                for (write, table) in &failing {
+                    b.accept(write, table);
+                }
+                let failed = !failing.is_empty() || deletes || blind;
                 let m = b.worker.matches[&id].clone();
                 let turn = |m: &Match| (m.running(), m.game().moves().len());
-                let ended = turn(&m) != turn(&done.last().unwrap().2);
-                done.push((came_in, ended, m, b.worker.store.written()));
+                let mut written = b.worker.store.written();
+                if failed {
+                    written.clear();
+                }
+                if !failing.contains(&("UPDATE", "matches")) && !blind {
+                    written.push(b.stored(&id));
+                }
+                done.push(Done {
+                    came_in,
+                    ended: turn(&m) != turn(&done.last().unwrap().m),
+                    failing: failed,
+                    m,
+                    written,
+                });
             }
-            for (n, (.., m, written)) in done.iter().enumerate() {
-                if m.running().is_none() {
+            for (n, job) in done.iter().enumerate() {
+                let next = done[n + 1..].iter().find(|job| job.ended || job.failing);
+                if job.m.running().is_none() || next.is_some_and(|job| !job.ended) {
                     continue;
                 }
-                let end = done[n + 1..].iter().find(|(_, ended, ..)| *ended);
-                let certain = m.reading(end.map_or(now, |e| e.0)).unwrap();
-                held += usize::from(end.is_some() && !written.is_empty());
-                for &left in written {
-                    let expected = (certain.white_ms, certain.black_ms);
+                let end = next.map_or(now, |job| job.came_in);
+                let certain = job.m.reading(end).unwrap();
+                let expected = (certain.white_ms as i64, certain.black_ms as i64);
+                held += usize::from(next.is_some() && !job.written.is_empty());
+                for &left in &job.written {
                     assert_eq!(left, expected, "seed {seed}, job {n}");
                 }
             }
@@ -2601,7 +2809,7 @@ mod tests {
         assert!(b.worker.tickets > cancelled);
         b.pass(5000);
         let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
-        b.worker.inbox.send(Job::Searched {
+        b.put(Job::Searched {
             ticket: cancelled,
             turn: Some(m.clone()),
             report: Some(report("e7e5")),
@@ -2669,6 +2877,254 @@ mod tests {
         b.accept_events();
         b.serve();
         assert_eq!(mv.try_recv().unwrap()["type"], "receipt");
+    }
+
+    /// Team A found these two: what stands before a move may fail to be stored
+    /// even if it is no command, and then the move counts after all.
+    fn move_after_a_failed(name: &str, table: &str, admin: impl Fn(&str) -> Admin) {
+        let folder = Folder::new(name);
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        b.pass(5000);
+        let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
+        let (done, failed) = mpsc::channel();
+        b.put(Job::Admin(admin(&m), done));
+        let mv = b.queue(command_body(&m, 0, "white", play("e2e4")));
+        b.pass(20_000);
+        b.serve();
+        assert_eq!(b.stored(&m), (35_000, 60_000));
+        b.refuse("DELETE", table);
+        b.serve();
+        assert!(failed.try_recv().unwrap().is_err());
+        assert_eq!(b.stored(&m), (55_000, 60_000));
+        b.serve();
+        assert_eq!(mv.try_recv().unwrap()["type"], "receipt");
+    }
+
+    /// The Host was busy with a fallen flag when this came in, and nothing else
+    /// comes after it. Found by an independent review.
+    #[test]
+    fn a_job_that_comes_in_during_a_rest_is_not_forgotten() {
+        let folder = Folder::new("rest");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        b.pass(61_000);
+        let now = b.worker.catch_up();
+        assert!(b.worker.next().is_none());
+        let answer = b.queue(json!({"type": "get_snapshot", "match_id": m}));
+        assert!(b.worker.rest(now).is_none());
+        b.serve();
+        assert_eq!(answer.try_recv().unwrap()["type"], "snapshot");
+        assert!(b.worker.rest(now).is_some());
+    }
+
+    /// A `create_match` sent again lets the machine try its answer again. If
+    /// that fails once more, a waiting move gets its chance.
+    #[test]
+    fn a_repeated_create_is_looked_at_too() {
+        let folder = Folder::new("repeated-create");
+        let mut b = Bench::new(&folder);
+        let machine = json!({"type": "machine", "human_side": "white", "level": "easy"});
+        let mut create = settings(machine, "casual_v1");
+        create["request_id"] = json!("create");
+        let created = b.ask(create.clone());
+        let m = created["snapshot"]["match_id"].as_str().unwrap().to_owned();
+        b.command(&m, 0, "white", play("e2e4"));
+        b.searched("e7e5");
+        b.refuse_events("NEW.body LIKE '%machine_declines%'");
+        b.command(&m, 2, "white", json!({"type": "offer_draw"}));
+        let read = json!({"type": "get_study", "study_id": "none"});
+        b.pass(400);
+        let _ = b.queue(read.clone());
+        b.pass(100);
+        let _ = b.queue(create);
+        b.pass(600);
+        let _ = b.queue(read);
+        b.pass(100);
+        let mv = b.queue(command_body(&m, 3, "white", play("g1f3")));
+        b.pass(20_000);
+        for _ in 0..3 {
+            b.serve();
+        }
+        assert_eq!(b.stored(&m), (59_800, 61_000));
+        b.serve();
+        assert_eq!(mv.try_recv().unwrap()["type"], "receipt");
+    }
+
+    /// The answer the machine owes is tried again after a job of some other
+    /// match. If that fails too, the move that waits is still good.
+    #[test]
+    fn an_answer_that_fails_again_is_looked_at_too() {
+        let folder = Folder::new("fails-again");
+        let mut b = Bench::new(&folder);
+        let machine = json!({"type": "machine", "human_side": "white", "level": "easy"});
+        let m = opened(&mut b, machine);
+        b.refuse_events("NEW.body LIKE '%machine_declines%'");
+        b.command(&m, 2, "white", json!({"type": "offer_draw"}));
+        let read = json!({"type": "get_study", "study_id": "none"});
+        b.pass(500);
+        let _ = b.queue(read.clone());
+        b.pass(1000);
+        let _ = b.queue(read);
+        b.pass(500);
+        let mv = b.queue(command_body(&m, 3, "white", play("g1f3")));
+        b.pass(20_000);
+        b.serve();
+        // The answer was going to come first and make the move stale.
+        assert_eq!(b.stored(&m), (39_000, 61_000));
+        b.serve();
+        assert_eq!(b.stored(&m), (59_000, 61_000));
+        b.serve();
+        assert_eq!(mv.try_recv().unwrap()["type"], "receipt");
+    }
+
+    /// Not knowing whether a job will be accepted is no reason to charge for
+    /// the wait. The Host looks again a second later.
+    #[test]
+    fn a_failed_read_charges_nobody() {
+        let folder = Folder::new("failed-read");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        b.pass(5000);
+        for _ in 0..2 {
+            let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
+        }
+        let mv = b.queue(command_body(&m, 0, "white", play("e2e4")));
+        b.pass(20_000);
+        let store = &b.worker.store;
+        store.sql("ALTER TABLE access RENAME TO hidden");
+        b.serve();
+        assert_eq!(b.stored(&m), (60_000, 60_000));
+        // Nor does it wait for the next checkpoint if that was not the cause.
+        b.worker.checkpoint_at = Duration::MAX;
+        b.worker.settle(&m);
+        assert_eq!(b.worker.checkpoint_at, b.time.now() + RETRY);
+        let store = &b.worker.store;
+        store.sql("ALTER TABLE hidden RENAME TO access");
+        b.pass(1000);
+        b.serve();
+        assert_eq!(b.stored(&m), (55_000, 60_000));
+        b.serve();
+        assert_eq!(mv.try_recv().unwrap()["type"], "receipt");
+    }
+
+    /// Looking again is not writing again.
+    #[test]
+    fn nothing_is_written_without_need() {
+        let folder = Folder::new("needless");
+        let mut b = Bench::new(&folder);
+        b.note_writes();
+        let m = b.create(json!({"type": "local"}));
+        b.worker.store.written();
+        for n in 0..200 {
+            let _ = b.queue(match n % 4 {
+                0 => command_body(&m, 9, "white", play("e2e4")),
+                1 => command_body(&m, 0, "black", play("e2e4")),
+                2 => json!({"type": "get_snapshot", "match_id": m}),
+                _ => command_body(&m, 0, "white", play("e2e5")),
+            });
+            b.pass(3);
+        }
+        b.worker.catch_up();
+        while !b.worker.queue.is_empty() {
+            b.serve();
+            b.pass(10);
+        }
+        // Less than three seconds, so no more than one checkpoint was due.
+        assert!(b.worker.store.written().len() <= 1);
+    }
+
+    #[test]
+    fn a_stopped_host_is_not_busy() {
+        let folder = Folder::new("stopped");
+        let host = Host::open(&folder.db(), None).unwrap();
+        let _ = host.inbox.send(Job::Stop);
+        let message = json!({"version": 1, "request_id": "r", "type": "get_study",
+                             "study_id": "none"});
+        let message = message.to_string();
+        for _ in 0..=MAX_WAITING {
+            let call = wire::decode(message.as_bytes()).unwrap();
+            let Response::Error { code, .. } = host.handle("me", call) else {
+                panic!("no error");
+            };
+            assert!(matches!(code, ErrorCode::Unavailable));
+        }
+    }
+
+    /// The correction may fail too. Then it is tried again a second later, not
+    /// at the next checkpoint, and without waiting for another command.
+    #[test]
+    fn a_failed_correction_is_tried_again() {
+        let folder = Folder::new("failed-correction");
+        let mut b = Bench::new(&folder);
+        let m = b.create(json!({"type": "local"}));
+        b.pass(5000);
+        let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
+        let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
+        b.pass(20_000);
+        b.serve();
+        assert_eq!(b.stored(&m), (55_000, 60_000));
+        b.refuse("INSERT", "events");
+        b.refuse("UPDATE", "matches");
+        b.serve();
+        assert_eq!(b.stored(&m), (55_000, 60_000));
+        b.accept("INSERT", "events");
+        b.accept("UPDATE", "matches");
+        b.pass(1000);
+        b.worker.checkpoint_if_due(b.time.now());
+        assert_eq!(b.stored(&m), (34_000, 60_000));
+    }
+
+    #[test]
+    fn a_failed_revocation_does_not_cost_the_mover_time() {
+        move_after_a_failed("failed-revocation", "access", |m| {
+            Admin::Seats(m.to_owned(), "me".to_owned(), None)
+        });
+    }
+
+    /// The Host must know what every write of a clock stood for, also that of a
+    /// snapshot which needs new sample numbers, and also when it makes room.
+    #[test]
+    fn every_write_of_a_clock_is_remembered() {
+        for room in [false, true] {
+            let folder = Folder::new(&format!("remembered-{room}"));
+            let mut b = Bench::new(&folder);
+            let m = b.create(json!({"type": "local"}));
+            let look = json!({"type": "get_snapshot", "match_id": m});
+            let mut untimed = settings(json!({"type": "local"}), "casual_v1");
+            untimed["settings"]["time_control"] = Value::Null;
+            if room {
+                for _ in 1..MATCHES_KEPT {
+                    b.ask(untimed.clone());
+                }
+                assert_eq!(b.worker.matches.len(), MATCHES_KEPT);
+            } else {
+                while b.worker.matches[&m].seq_left() > 0 {
+                    b.ask(look.clone());
+                }
+                b = b.without_checkpoints();
+            }
+            b.pass(5000);
+            let _ = b.queue(look);
+            let _ = b.queue(untimed);
+            let seats = Admin::Seats(m.clone(), "me".to_owned(), None);
+            b.put(Job::Admin(seats, mpsc::channel().0));
+            let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
+            b.pass(20_000);
+            b.serve();
+            b.serve();
+            assert_eq!(b.stored(&m), (35_000, 60_000));
+            b.refuse("DELETE", "access");
+            b.serve();
+            assert_eq!(b.stored(&m), (55_000, 60_000));
+        }
+    }
+
+    #[test]
+    fn a_failed_deletion_does_not_cost_the_mover_time() {
+        move_after_a_failed("failed-deletion", "matches", |m| {
+            Admin::DeleteMatch(m.to_owned())
+        });
     }
 
     #[test]
@@ -2806,7 +3262,7 @@ mod tests {
                                 ..report("e2e4")
                             }),
                         };
-                        b.worker.inbox.send(job);
+                        b.put(job);
                     }
                 }
                 12 => {
@@ -2827,7 +3283,9 @@ mod tests {
                         let Some(m) = b.worker.matches.get(id) else {
                             continue;
                         };
-                        let used = m.reading(b.worker.certain(m, Stage::Stored, now)).unwrap();
+                        let used = m
+                            .reading(b.worker.certain(m, Stage::Stored, now).unwrap())
+                            .unwrap();
                         let (white, black) = b.stored(id);
                         let back = (white - used.white_ms as i64, black - used.black_ms as i64);
                         assert!(back.0 >= 0 && back.1 >= 0, "seed {seed}: takes {back:?}");
@@ -2838,7 +3296,7 @@ mod tests {
                     }
                     let Bench { worker, .. } = b;
                     if clean {
-                        worker.inbox.send(Job::Stop);
+                        let _ = worker.inbox.send(Job::Stop);
                         worker.run();
                     } else {
                         drop(worker);
