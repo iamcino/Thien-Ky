@@ -705,6 +705,20 @@ pub(crate) mod tests {
         pub(crate) fn sql(&self, sql: &str) {
             self.0.execute_batch(sql).unwrap();
         }
+
+        /// Takes what a test had noted down in its own table `written`.
+        pub(crate) fn written(&self) -> Vec<(u64, u64)> {
+            let mut rows = self.0.prepare("SELECT * FROM written").unwrap();
+            let times = rows
+                .query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+                })
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect();
+            self.sql("DELETE FROM written");
+            times
+        }
     }
 
     fn left(event: &Event) -> Option<Clock> {

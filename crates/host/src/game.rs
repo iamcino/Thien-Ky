@@ -1,7 +1,7 @@
 //! One match in memory: rules, clock, pause and undo. No storage, no threads.
 use std::time::Duration;
 
-use tk_protocol::{Clock, FinishReason, Move, Outcome, Ruleset, Side, START_FEN};
+use tk_protocol::{Clock, FinishReason, Move, Outcome, Side, START_FEN};
 use tk_rules::{opponent, Applied, Game, GameClock, GameRecord, Position, RuleError};
 
 use crate::{
@@ -162,6 +162,11 @@ impl Match {
             .is_some_and(|side| self.game.draw_offer() == Some(opponent(side)))
     }
 
+    /// The side whose clock is running.
+    pub fn running(&self) -> Option<Side> {
+        Clock::from(&self.clock.as_ref()?.clock).running
+    }
+
     /// Host time at which the running side has no time left.
     pub fn flag_at(&self) -> Option<Duration> {
         let c = self.clock.as_ref()?;
@@ -230,34 +235,6 @@ impl Match {
                 Ok(Change::default())
             }
             Command::Rules(rules) => self.apply_rules(side, rules),
-        }
-    }
-
-    /// Whether this command, sent now, would be accepted and stop the clock
-    /// that is running. Cheaper than trying it on a copy.
-    pub fn ends_turn(&self, side: Side, command: &Command) -> bool {
-        use tk_protocol::Command as Rules;
-        if self.finished() {
-            return false;
-        }
-        let policy = self.settings.policy;
-        let position = self.game.position();
-        let on_turn = !self.paused && side == position.side_to_move();
-        match command {
-            Command::Pause => policy.pause && !self.paused,
-            Command::Resume => false,
-            Command::Undo => policy.undo && self.kept_after_undo().is_some(),
-            Command::Rules(Rules::Resign) => true,
-            Command::Rules(Rules::OfferDraw | Rules::AnswerDraw { accept: false }) => false,
-            Command::Rules(Rules::AnswerDraw { accept: true }) => {
-                self.game.draw_offer() == Some(opponent(side))
-            }
-            Command::Rules(Rules::Play(mv)) => on_turn && position.is_legal(*mv),
-            Command::Rules(Rules::ClaimDraw { reason, intended }) => {
-                let holds = self.game.claim_holds(*reason, *intended);
-                let binds = policy.ruleset == Ruleset::Fide2023 && intended.is_some();
-                on_turn && (holds == Ok(true) || holds == Ok(false) && binds)
-            }
         }
     }
 
@@ -369,12 +346,17 @@ impl Match {
         })
     }
 
-    /// Moves on to the next revision and describes it.
-    pub fn next_event(&mut self, cause: Cause<'_>, change: Change) -> Event {
+    /// Moves on to the next revision.
+    pub fn next_rev(&mut self, change: Change) {
         self.rev += 1;
         if !change.same_turn {
             self.turn_rev = self.rev;
         }
+    }
+
+    /// Moves on to the next revision and describes it.
+    pub fn next_event(&mut self, cause: Cause<'_>, change: Change) -> Event {
+        self.next_rev(change);
         self.event(cause, change)
     }
 

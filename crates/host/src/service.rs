@@ -8,7 +8,7 @@
 //! the request's arrival. The database gets it as of now ([`Worker::durable`]),
 //! because that is where a crash resumes the game.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::{self, Write},
     path::Path,
     sync::{
@@ -46,6 +46,10 @@ const MATCHES_KEPT: usize = 256;
 const MAX_TURNS: usize = 64;
 /// Useless searches for one machine turn before the Host gives up on it.
 const MAX_ATTEMPTS: u8 = 3;
+/// How many waiting jobs of one match are looked at to tell whose time is
+/// used. Every commit does this, so without a limit a long queue would cost
+/// the square of its length. `tk-host` never has more than this waiting.
+const LOOK_AHEAD: usize = 256;
 /// Pause before the Host tries again what it could not store or start.
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -87,15 +91,17 @@ enum Admin {
 }
 
 impl Job {
-    /// The match in which this job may end somebody's turn.
-    fn may_move_in(&self) -> Option<&str> {
+    /// The match in which this job may end somebody's turn, or change what
+    /// later jobs may do there.
+    fn concerns(&self) -> Option<&str> {
         match self {
             Self::Call { call, .. } => match &call.request {
                 Request::Command { match_id, .. } => Some(match_id),
                 _ => None,
             },
             Self::Searched { turn, .. } => turn.as_deref(),
-            Self::Admin(..) | Self::Stop => None,
+            Self::Admin(Admin::Seats(id, ..) | Admin::DeleteMatch(id), _) => Some(id),
+            Self::Admin(Admin::DeleteStudy(_), _) | Self::Stop => None,
         }
     }
 
@@ -110,6 +116,7 @@ impl Job {
                     ..
                 } => Some(Attempt::Command {
                     actor: actor.clone(),
+                    request_id: call.request_id.clone(),
                     expected_rev: *expected_rev,
                     side: *as_side,
                     command: command.clone(),
@@ -118,9 +125,14 @@ impl Job {
             },
             Self::Searched { ticket, report, .. } => Some(Attempt::Machine {
                 ticket: *ticket,
-                best: report.as_ref()?.best?,
+                best: report.as_ref().and_then(|r| r.best),
             }),
-            Self::Admin(..) | Self::Stop => None,
+            Self::Admin(Admin::Seats(_, actor, seats), _) => Some(Attempt::Seats {
+                actor: actor.clone(),
+                seats: *seats,
+            }),
+            Self::Admin(Admin::DeleteMatch(_), _) => Some(Attempt::Delete),
+            Self::Admin(Admin::DeleteStudy(_), _) | Self::Stop => None,
         }
     }
 }
@@ -128,14 +140,20 @@ impl Job {
 enum Attempt {
     Command {
         actor: String,
+        request_id: String,
         expected_rev: u64,
         side: Side,
         command: Command,
     },
     Machine {
         ticket: u64,
-        best: Move,
+        best: Option<Move>,
     },
+    Seats {
+        actor: String,
+        seats: Option<Seats>,
+    },
+    Delete,
 }
 
 #[derive(Clone)]
@@ -330,6 +348,65 @@ fn may_send(m: &Match, held: Seats, side: Side, command: &Command) -> bool {
     held.without(m.machine_side()).holds(side) && (!shared || matches!(command, Command::Rules(_)))
 }
 
+/// The match still stands at `expected_rev` with time on its clock.
+fn stands_at(m: &Match, expected_rev: u64, now: Duration) -> Result<(), Refusal> {
+    if m.rev != expected_rev {
+        return Err(refuse(ErrorCode::StaleRevision, Some(m.rev)));
+    }
+    if m.time_is_up(now) {
+        return Err(refuse(ErrorCode::Unavailable, Some(m.rev)));
+    }
+    Ok(())
+}
+
+/// What a command sent at `now` under a new request ID makes of the match.
+fn judge(
+    m: &Match,
+    held: Seats,
+    (expected_rev, side, command): (u64, Side, &Command),
+    now: Duration,
+) -> Result<(Match, Change), Refusal> {
+    stands_at(m, expected_rev, now)?;
+    if !may_send(m, held, side, command) {
+        return Err(refuse(ErrorCode::Forbidden, Some(m.rev)));
+    }
+    let mut next = m.clone();
+    next.charge(now);
+    let change = next
+        .apply(side, command)
+        .map_err(|code| refuse(code, Some(m.rev)))?;
+    Ok((next, change))
+}
+
+/// What the machine's move makes of the match. The rules decide again: an
+/// illegal move changes nothing.
+fn machine_plays(m: &Match, mv: Move, now: Duration) -> Option<(Match, Change)> {
+    let machine = m.machine_side().filter(|_| m.machine_to_move())?;
+    let mut next = m.clone();
+    next.charge(now);
+    let play = Command::Rules(tk_protocol::Command::Play(mv));
+    let change = next.apply(machine, &play).ok()?;
+    Some((next, change))
+}
+
+/// The machine turns down every draw offer.
+fn machine_declines(m: &Match, now: Duration) -> Option<(Match, Change)> {
+    let machine = m.machine_side().filter(|_| m.offered_to_machine())?;
+    let mut next = m.clone();
+    next.charge(now);
+    let decline = Command::Rules(tk_protocol::Command::AnswerDraw { accept: false });
+    let change = next.apply(machine, &decline).ok()?;
+    Some((next, change))
+}
+
+/// The match once the machine has answered an open offer, if there is one.
+fn foresee_answer(m: &mut Match) {
+    if let Some((mut next, change)) = machine_declines(m, Duration::ZERO) {
+        next.next_rev(change);
+        *m = next;
+    }
+}
+
 /// The search for one machine turn.
 struct Turn {
     turn_rev: u64,
@@ -354,6 +431,15 @@ struct FinishedHint {
     response: Response,
 }
 
+/// Where the match stands whose waiting jobs are looked at.
+#[derive(Clone, Copy)]
+enum Stage<'a> {
+    Stored,
+    /// Its latest revision is only being stored, for this actor's request. If
+    /// it is a draw offer to the machine, the answer follows at once.
+    Storing(Option<(&'a str, &'a str)>),
+}
+
 #[derive(Clone, Copy)]
 struct Until {
     at: Duration,
@@ -367,10 +453,13 @@ struct Worker {
     jobs: Receiver<(Duration, Job)>,
     /// Jobs taken from the channel but not handled yet, oldest first.
     queue: VecDeque<(Duration, Job)>,
-    /// For each match, when the queued jobs came in that may end a turn.
-    waiting: HashMap<String, VecDeque<(Duration, Option<Attempt>)>>,
+    /// For each match, the queued jobs that concern it and when they came in.
+    waiting: HashMap<String, VecDeque<(Duration, Attempt)>>,
     /// Matches whose stored clock stops at a waiting command, and where.
     held: HashMap<String, Duration>,
+    /// Matches in which something could not be stored, so that what waits may
+    /// end otherwise than foreseen.
+    surprised: HashSet<String>,
     /// When to come back to what the Host owes a match by itself, after a
     /// write failed or no search could start.
     retries: HashMap<String, Duration>,
@@ -400,6 +489,7 @@ impl Worker {
             queue: VecDeque::new(),
             waiting: HashMap::new(),
             held: HashMap::new(),
+            surprised: HashSet::new(),
             retries: HashMap::new(),
             matches: HashMap::new(),
             turns: HashMap::new(),
@@ -446,16 +536,16 @@ impl Worker {
     }
 
     fn queue_up(&mut self, (came_in, job): (Duration, Job)) {
-        if let Some(id) = job.may_move_in() {
+        if let Some((id, attempt)) = job.concerns().zip(job.attempt()) {
             let waiting = self.waiting.entry(id.to_owned()).or_default();
-            waiting.push_back((came_in, job.attempt()));
+            waiting.push_back((came_in, attempt));
         }
         self.queue.push_back((came_in, job));
     }
 
     fn next(&mut self) -> Option<(Duration, Job)> {
         let (came_in, job) = self.queue.pop_front()?;
-        if let Some(id) = job.may_move_in() {
+        if let Some(id) = job.concerns() {
             if let Some(waiting) = self.waiting.get_mut(id) {
                 waiting.pop_front();
                 if waiting.is_empty() {
@@ -467,52 +557,98 @@ impl Worker {
     }
 
     /// Up to when the running side's time is certainly used: until now, or
-    /// until a command came in that stops that clock and only waits for the
-    /// Host. `now` must be from [`Worker::catch_up`].
-    fn certain(&self, m: &Match, now: Duration) -> Duration {
-        let waiting = self.waiting.get(&m.id).into_iter().flatten();
-        let first = waiting
-            .take_while(|(came_in, _)| *came_in < now)
-            .find(|(_, attempt)| attempt.as_ref().is_some_and(|a| self.will_do(m, a)));
-        first.map_or(now, |(came_in, _)| *came_in)
+    /// until a job came in that stops that clock and only waits for the Host.
+    /// `now` must be from [`Worker::catch_up`].
+    ///
+    /// Plays through what waits for this match, in order and by the rules that
+    /// will judge it, because one job can decide what becomes of the next. Only
+    /// a write that fails is not foreseen; see [`Worker::release`].
+    fn certain(&self, m: &Match, stage: Stage<'_>, now: Duration) -> Duration {
+        let Some(waiting) = self.waiting.get(&m.id).filter(|_| m.running().is_some()) else {
+            return now;
+        };
+        let mut m = m.clone();
+        let mut seats: HashMap<&str, Option<Seats>> = HashMap::new();
+        let mut used = HashSet::new();
+        // After how many of these jobs the machine answers an open offer even
+        // if none of them makes it.
+        let answers_after = match stage {
+            Stage::Storing(by) => {
+                used.extend(by);
+                Some(0)
+            }
+            Stage::Stored => self.retried_after(&m.id),
+        };
+        let waiting = waiting.iter().take(LOOK_AHEAD).enumerate();
+        for (n, (came_in, attempt)) in waiting.take_while(|(_, (came_in, _))| *came_in < now) {
+            if answers_after.is_some_and(|after| after <= n) {
+                foresee_answer(&mut m);
+            }
+            let next = match attempt {
+                Attempt::Delete => return now,
+                Attempt::Seats {
+                    actor,
+                    seats: given,
+                } => {
+                    if given.is_none_or(|s| s == s.without(m.machine_side())) {
+                        seats.insert(actor, *given);
+                    }
+                    continue;
+                }
+                Attempt::Machine { ticket, best } => {
+                    let turn = self.turns.get(&m.id);
+                    let running = turn.and_then(|t| t.running.as_ref());
+                    if running.is_none_or(|(running, _)| running != ticket) {
+                        continue;
+                    }
+                    best.and_then(|mv| machine_plays(&m, mv, *came_in))
+                }
+                Attempt::Command {
+                    actor,
+                    request_id,
+                    expected_rev,
+                    side,
+                    command,
+                } => {
+                    let by = (actor.as_str(), request_id.as_str());
+                    seats
+                        .entry(actor)
+                        .or_insert_with(|| self.store.seats(&m.id, actor).ok().flatten())
+                        .and_then(|held| {
+                            judge(&m, held, (*expected_rev, *side, command), *came_in).ok()
+                        })
+                        .filter(|_| {
+                            let earlier = self.store.receipt(&m.id, actor, request_id);
+                            matches!(earlier, Ok(None)) && used.insert(by)
+                        })
+                }
+            };
+            if let Some((next, change)) = next {
+                if change.undone > 0 || next.running() != m.running() {
+                    return *came_in;
+                }
+                m = next;
+                m.next_rev(change);
+            }
+            foresee_answer(&mut m);
+        }
+        now
     }
 
-    /// Whether the Host is going to accept this, as far as the match stands
-    /// now, and it stops the running clock. Anyone can queue what it refuses.
-    fn will_do(&self, m: &Match, attempt: &Attempt) -> bool {
-        match attempt {
-            Attempt::Command {
-                actor,
-                expected_rev,
-                side,
-                command,
-            } => {
-                *expected_rev == m.rev
-                    && m.ends_turn(*side, command)
-                    && self
-                        .store
-                        .seats(&m.id, actor)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|held| may_send(m, held, *side, command))
-            }
-            Attempt::Machine { ticket, best } => {
-                let play = Command::Rules(tk_protocol::Command::Play(*best));
-                self.turns
-                    .get(&m.id)
-                    .and_then(|t| t.running.as_ref())
-                    .is_some_and(|(running, _)| running == ticket)
-                    && m.machine_side()
-                        .is_some_and(|side| m.ends_turn(side, &play))
-            }
-        }
+    /// If the machine still owes this match an answer because a write failed:
+    /// how many of the jobs waiting for the match come before the next try.
+    fn retried_after(&self, id: &str) -> Option<usize> {
+        let due = self.retries.get(id)?;
+        let last = self.queue.iter().position(|(at, _)| at >= due)?;
+        let before = self.queue.iter().take(last + 1);
+        Some(before.filter(|(_, job)| job.concerns() == Some(id)).count())
     }
 
     /// The clock of `m` for the database, and the time it stands for. Once it
     /// is written, tell [`Worker::hold`].
-    fn durable(&mut self, m: &Match) -> (Option<Clock>, Until) {
+    fn durable(&mut self, m: &Match, stage: Stage<'_>) -> (Option<Clock>, Until) {
         let now = self.catch_up();
-        let at = self.certain(m, now);
+        let at = self.certain(m, stage, now);
         (m.reading(at), Until { at, now })
     }
 
@@ -524,15 +660,18 @@ impl Worker {
         }
     }
 
-    /// The command that held this clock back may have failed after all. Then
-    /// the time since is used, and must not wait for the next checkpoint.
+    /// Stores the clock again if what waits turns out otherwise than foreseen:
+    /// the command that held it back is through, or a write has failed.
     fn release(&mut self, id: &str) {
-        let Some(&held) = self.held.get(id) else {
+        let surprised = self.surprised.remove(id);
+        let held = self.held.get(id).copied();
+        if !surprised && held.is_none() {
             return;
-        };
+        }
         let now = self.catch_up();
         if let Some(m) = self.matches.get(id) {
-            if self.certain(m, now) > held {
+            let certain = self.certain(m, Stage::Stored, now);
+            if surprised || held.is_some_and(|held| certain > held) {
                 self.checkpoint(now, |other| other == id);
             }
         }
@@ -540,7 +679,7 @@ impl Worker {
 
     fn step(&mut self, came_in: Duration, job: Job) {
         self.flag_all(came_in);
-        let id = job.may_move_in().map(str::to_owned);
+        let id = job.concerns().map(str::to_owned);
         match job {
             Job::Call { actor, call, reply } => self.call(&actor, call, reply, came_in),
             Job::Searched { ticket, report, .. } => self.searched(ticket, report, came_in),
@@ -550,7 +689,8 @@ impl Worker {
             Job::Stop => {}
         }
         self.retry_due(came_in);
-        if let Some(id) = id {
+        let surprised: Vec<_> = self.surprised.iter().cloned().collect();
+        for id in id.into_iter().chain(surprised) {
             self.release(&id);
         }
         let now = self.catch_up();
@@ -598,7 +738,7 @@ impl Worker {
             .matches
             .values()
             .filter(|m| which(&m.id) && m.flag_at().is_some())
-            .map(|m| (m, self.certain(m, now)))
+            .map(|m| (m, self.certain(m, Stage::Stored, now)))
             .filter_map(|(m, until)| {
                 Some((m.id.clone(), until, m.reading(until)?, m.seq_reserved()))
             })
@@ -680,10 +820,14 @@ impl Worker {
         change: Change,
     ) -> Result<Response, StoreError> {
         let seats = cause.seats;
+        let stage = Stage::Storing(cause.actor.zip(cause.request_id));
         let event = next.next_event(cause, change);
-        let (left, until) = self.durable(&next);
-        self.store
-            .commit(&next.id, &event, left, next.seq_reserved())?;
+        let (left, until) = self.durable(&next, stage);
+        let seq_reserved = next.seq_reserved();
+        if let Err(e) = self.store.commit(&next.id, &event, left, seq_reserved) {
+            self.surprised.insert(next.id);
+            return Err(e);
+        }
         self.hold(&next.id, until);
         let response = Response::Receipt {
             snapshot: Box::new(next.snapshot(event.clock, seats)),
@@ -710,16 +854,11 @@ impl Worker {
         let Some(m) = self.matches.get(id) else {
             return;
         };
-        if let (true, Some(machine)) = (m.offered_to_machine(), m.machine_side()) {
-            let mut next = m.clone();
-            next.charge(now);
-            let decline = tk_protocol::Command::AnswerDraw { accept: false };
-            if let Ok(change) = next.apply(machine, &Command::Rules(decline)) {
-                let body = json!({"type": "machine_declines_draw"}).to_string();
-                if let Err(e) = self.commit_as_host(next, body, change) {
-                    report(&e);
-                    self.retries.insert(id.to_owned(), now + RETRY);
-                }
+        if let Some((next, change)) = machine_declines(m, now) {
+            let body = json!({"type": "machine_declines_draw"}).to_string();
+            if let Err(e) = self.commit_as_host(next, body, change) {
+                report(&e);
+                self.retries.insert(id.to_owned(), now + RETRY);
             }
         }
         self.think(id, now);
@@ -848,14 +987,7 @@ impl Worker {
         let (Some(m), Some(mv), Some(found)) = (self.matches.get(id), best, found) else {
             return Ok(());
         };
-        let Some(machine) = m.machine_side().filter(|_| m.machine_to_move()) else {
-            return Ok(());
-        };
-        let mut next = m.clone();
-        next.charge(now);
-        // The rules decide again; an illegal move changes nothing.
-        let play = Command::Rules(tk_protocol::Command::Play(mv));
-        let Ok(change) = next.apply(machine, &play) else {
+        let Some((next, change)) = machine_plays(m, mv, now) else {
             return Ok(());
         };
         let body = json!({
@@ -910,6 +1042,7 @@ impl Worker {
                 self.matches.remove(&id);
                 self.retries.remove(&id);
                 self.held.remove(&id);
+                self.surprised.remove(&id);
                 Ok(known)
             }
             Admin::DeleteStudy(id) => self.store.delete_study(&id),
@@ -1022,12 +1155,7 @@ impl Worker {
     ) -> Result<&Match, Refusal> {
         self.enter(actor, id, now)?;
         let m = &self.matches[id];
-        if m.rev != expected_rev {
-            return Err(refuse(ErrorCode::StaleRevision, Some(m.rev)));
-        }
-        if m.time_is_up(now) {
-            return Err(refuse(ErrorCode::Unavailable, Some(m.rev)));
-        }
+        stands_at(m, expected_rev, now)?;
         Ok(m)
     }
 
@@ -1066,7 +1194,7 @@ impl Worker {
             seats,
         };
         let first = m.event(cause, Change::default());
-        let (left, _) = self.durable(&m);
+        let (left, _) = self.durable(&m, Stage::Storing(None));
         self.store.create_match(
             (&id, actor, request_id),
             &settings,
@@ -1118,14 +1246,8 @@ impl Worker {
             }
             return self.replay(id, at);
         }
-        let mut next = self.enter_at(actor, id, expected_rev, now)?.clone();
-        if !may_send(&next, seats, side, command) {
-            return Err(refuse(ErrorCode::Forbidden, Some(rev)));
-        }
-        next.charge(now);
-        let change = next
-            .apply(side, command)
-            .map_err(|code| refuse(code, Some(rev)))?;
+        let sent = (expected_rev, side, command);
+        let (next, change) = judge(&self.matches[id], seats, sent, now)?;
         let cause = Cause {
             actor: Some(actor),
             request_id: Some(request_id),
@@ -1148,7 +1270,7 @@ impl Worker {
         let reserved = m.seq_reserved();
         let sample = m.sample();
         if m.seq_reserved() != reserved {
-            if let (Some(left), until) = self.durable(&m) {
+            if let (Some(left), until) = self.durable(&m, Stage::Stored) {
                 self.store.checkpoint(&[(id, left, m.seq_reserved())])?;
                 self.hold(id, until);
             }
@@ -1546,6 +1668,15 @@ mod tests {
                 "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.events WHEN {when}
                  BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
             ));
+        }
+
+        /// From now on `store.written()` tells every time that was stored.
+        fn note_writes(&self) {
+            self.worker.store.sql(
+                "CREATE TEMP TABLE written (white INTEGER, black INTEGER);
+                 CREATE TEMP TRIGGER note AFTER UPDATE ON main.matches
+                 BEGIN INSERT INTO written VALUES (NEW.white_ms, NEW.black_ms); END;",
+            );
         }
 
         fn accept_events(&self) {
@@ -2083,6 +2214,380 @@ mod tests {
         }
     }
 
+    /// Five seconds pass, then all of `messages` come in behind a request that
+    /// has nothing to do with them, and the Host gets to that one 20 seconds
+    /// later. Returns the time stored then and how the last message ended.
+    fn stored_while_waiting(b: &mut Bench, m: &str, messages: Vec<Value>) -> ((i64, i64), Value) {
+        b.pass(5000);
+        let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
+        let answers: Vec<_> = messages.into_iter().map(|m| b.queue(m)).collect();
+        b.pass(20_000);
+        b.serve();
+        let stored = b.stored(m);
+        b.serve_all();
+        (stored, answers.last().unwrap().try_recv().unwrap())
+    }
+
+    /// A match after 1. e4 e5, when draws may be offered.
+    fn opened(b: &mut Bench, mode: Value) -> String {
+        let local = mode["type"] == "local";
+        let m = b.create(mode);
+        b.command(&m, 0, "white", play("e2e4"));
+        if local {
+            b.command(&m, 1, "black", play("e7e5"));
+        } else {
+            b.searched("e7e5");
+        }
+        assert_eq!(b.stored_rev(&m), 2);
+        m
+    }
+
+    /// Team A found this one: the ID already belongs to another command.
+    #[test]
+    fn a_used_request_id_does_not_hold_time_back() {
+        let folder = Folder::new("used-id");
+        let mut b = Bench::new(&folder);
+        let with_id = |id: &str, mut message: Value| {
+            message["request_id"] = json!(id);
+            message
+        };
+        let m = b.create(json!({"type": "local"}));
+        let first = with_id("used", command_body(&m, 0, "white", play("e2e4")));
+        assert_eq!(b.ask(first.clone())["type"], "receipt");
+        let again = with_id("used", command_body(&m, 1, "black", play("e7e5")));
+        let (stored, answer) = stored_while_waiting(&mut b, &m, vec![again]);
+        assert_eq!(answer["code"], "request_conflict");
+        assert_eq!(stored, (61_000, 35_000));
+
+        // Asking for the old receipt again moves nothing either.
+        let m = b.create(json!({"type": "local"}));
+        let first = with_id("used", command_body(&m, 0, "white", play("e2e4")));
+        b.ask(first.clone());
+        let (stored, answer) = stored_while_waiting(&mut b, &m, vec![first]);
+        assert_eq!(answer["type"], "receipt");
+        assert_eq!(stored, (61_000, 35_000));
+
+        // The command that uses the ID may itself still be waiting.
+        let m = opened(&mut b, json!({"type": "local"}));
+        let offer = json!({"type": "offer_draw"});
+        let offer = with_id("twice", command_body(&m, 2, "white", offer));
+        let mv = with_id("twice", command_body(&m, 3, "white", play("g1f3")));
+        let (stored, answer) = stored_while_waiting(&mut b, &m, vec![offer, mv]);
+        assert_eq!(answer["code"], "request_conflict");
+        assert_eq!(stored, (36_000, 61_000));
+    }
+
+    /// What waits is judged in order, so an earlier command may spoil a later
+    /// one, or be what makes it possible.
+    #[test]
+    fn earlier_commands_in_the_queue_count_too() {
+        let offer = json!({"type": "offer_draw"});
+        let machine = json!({"type": "machine", "human_side": "white", "level": "easy"});
+        // Against the machine an offer makes two revisions: it is turned down.
+        for (n, (mode, rev, holds)) in [
+            (json!({"type": "local"}), 2, false),
+            (json!({"type": "local"}), 3, true),
+            (machine.clone(), 2, false),
+            (machine.clone(), 3, false),
+            (machine, 4, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let folder = Folder::new(&format!("in-order-{n}"));
+            let mut b = Bench::new(&folder);
+            let m = opened(&mut b, mode);
+            let waiting = vec![
+                command_body(&m, 2, "white", offer.clone()),
+                command_body(&m, rev, "white", play("g1f3")),
+            ];
+            let (stored, answer) = stored_while_waiting(&mut b, &m, waiting);
+            let left = if holds { 56_000 } else { 36_000 };
+            assert_eq!(stored, (left, 61_000), "{n}");
+            if holds {
+                assert_eq!(answer["type"], "receipt");
+            } else {
+                assert_eq!(answer["code"], "stale_revision");
+            }
+        }
+    }
+
+    /// A crash may come between two writes of one job, so the first must be
+    /// right already: it knows the ID it is about to store, and that the
+    /// machine is about to turn an offer down.
+    #[test]
+    fn the_first_write_of_a_job_is_right() {
+        let machine = json!({"type": "machine", "human_side": "white", "level": "easy"});
+        let offer = json!({"type": "offer_draw"});
+        for (n, (mode, first, id, rev, code, left)) in [
+            (
+                json!({"type": "local"}),
+                offer.clone(),
+                "same",
+                3,
+                "request_conflict",
+                40_000,
+            ),
+            (
+                machine.clone(),
+                offer.clone(),
+                "new",
+                3,
+                "stale_revision",
+                40_000,
+            ),
+            (machine, offer, "new", 4, "", 60_000),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let folder = Folder::new(&format!("first-write-{n}"));
+            let mut b = Bench::new(&folder);
+            let m = opened(&mut b, mode);
+            let mut b = b.without_checkpoints();
+            b.note_writes();
+            let mut first = command_body(&m, 2, "white", first);
+            first["request_id"] = json!("same");
+            let _ = b.queue(first);
+            b.pass(1000);
+            let mut second = command_body(&m, rev, "white", play("g1f3"));
+            second["request_id"] = json!(id);
+            let answer = b.queue(second);
+            b.pass(20_000);
+            b.serve();
+            let written = b.worker.store.written();
+            assert!(!written.is_empty());
+            assert!(
+                written.iter().all(|w| *w == (left, 61_000)),
+                "{n} {written:?}"
+            );
+            b.serve();
+            let answer = answer.try_recv().unwrap();
+            assert_eq!(answer["code"].as_str().unwrap_or(""), code, "{n}");
+        }
+    }
+
+    /// The machine's answer to an offer could not be written, and the next try
+    /// is due before the move that waits: that move will be stale.
+    #[test]
+    fn an_answer_that_is_due_first_counts_too() {
+        let folder = Folder::new("due-first");
+        let mut b = Bench::new(&folder);
+        let machine = json!({"type": "machine", "human_side": "white", "level": "easy"});
+        let m = opened(&mut b, machine);
+        b.refuse_events("NEW.body LIKE '%machine_declines%'");
+        b.command(&m, 2, "white", json!({"type": "offer_draw"}));
+        b.accept_events();
+        assert_eq!(b.stored_rev(&m), 3);
+        let read = json!({"type": "get_study", "study_id": "none"});
+        b.pass(500);
+        let _ = b.queue(read.clone());
+        b.pass(1500);
+        let _ = b.queue(read);
+        b.pass(500);
+        let answer = b.queue(command_body(&m, 3, "white", play("g1f3")));
+        b.pass(20_000);
+        b.serve();
+        assert_eq!(b.stored(&m), (38_500, 61_000));
+        b.serve_all();
+        assert_eq!(answer.try_recv().unwrap()["code"], "stale_revision");
+    }
+
+    /// Past the limit nobody gets time back, and the work stays bounded.
+    #[test]
+    fn a_long_queue_is_looked_at_only_so_far() {
+        let folder = Folder::new("look-ahead");
+        let mut b = Bench::new(&folder);
+        for (others, left) in [(LOOK_AHEAD - 1, 55_000), (LOOK_AHEAD, 35_000)] {
+            let m = b.create(json!({"type": "local"}));
+            let mut waiting = vec![command_body(&m, 9, "white", play("e2e4")); others];
+            waiting.push(command_body(&m, 0, "white", play("e2e4")));
+            let (stored, answer) = stored_while_waiting(&mut b, &m, waiting);
+            assert_eq!(stored, (left, 60_000));
+            assert_eq!(answer["type"], "receipt");
+        }
+    }
+
+    #[test]
+    fn seats_that_change_before_a_command_count_too() {
+        let folder = Folder::new("seats-first");
+        let mut b = Bench::new(&folder);
+        let white = Some(Seats::only(Side::White));
+        for (before, then, holds) in [(white, None, false), (None, white, true)] {
+            let m = b.create(json!({"type": "local"}));
+            b.worker.store.set_seats(&m, "guest", before).unwrap();
+            b.pass(5000);
+            let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
+            let seats = Admin::Seats(m.clone(), "guest".to_owned(), then);
+            b.worker.inbox.send(Job::Admin(seats, mpsc::channel().0));
+            let answer = b.queue_as("guest", command_body(&m, 0, "white", play("e2e4")));
+            b.pass(20_000);
+            b.serve();
+            let left = if holds { 55_000 } else { 35_000 };
+            assert_eq!(b.stored(&m), (left, 60_000));
+            b.serve_all();
+            let accepted = answer.try_recv().unwrap()["type"] == "receipt";
+            assert_eq!(accepted, holds);
+        }
+        let m = b.create(json!({"type": "local"}));
+        b.pass(5000);
+        let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
+        let gone = Job::Admin(Admin::DeleteMatch(m.clone()), mpsc::channel().0);
+        b.worker.inbox.send(gone);
+        let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
+        b.pass(20_000);
+        b.serve();
+        assert_eq!(b.stored(&m), (35_000, 60_000));
+        b.serve_all();
+    }
+
+    /// Random queues: every time the Host writes must run up to the arrival of
+    /// the first job that then really stops the running clock, or up to now.
+    #[test]
+    fn what_the_host_foresees_is_what_it_does() {
+        let mut held = 0;
+        for seed in 1..=300 {
+            held += foresee(seed);
+        }
+        assert!(held > 200, "only {held} queues ended a turn");
+    }
+
+    fn foresee(seed: u64) -> usize {
+        let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut roll = move |sides: usize| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random % sides as u64) as usize
+        };
+        let folder = Folder::new(&format!("foresee-{seed}"));
+        let mut b = Bench::new(&folder);
+        b.note_writes();
+        let mode = match roll(3) {
+            0 => json!({"type": "machine", "human_side": "white", "level": "easy"}),
+            1 => json!({"type": "machine", "human_side": "black", "level": "easy"}),
+            _ => json!({"type": "local"}),
+        };
+        let rules = ["casual_v1", "fide_2023"][roll(2)];
+        let created = b.ask(settings(mode, rules));
+        let id = created["snapshot"]["match_id"].as_str().unwrap().to_owned();
+        let (mut held, mut answered) = (0, HashSet::new());
+        for _ in 0..12 {
+            if roll(6) == 0 {
+                // The machine may start by owing an answer.
+                b.refuse_events("NEW.body LIKE '%machine_declines%'");
+                let m = &b.worker.matches[&id];
+                let (rev, side) = (m.rev, m.machine_side().map(tk_rules::opponent));
+                let side = wire::side(side.unwrap_or(Side::White));
+                b.command(&id, rev, side, json!({"type": "offer_draw"}));
+                b.accept_events();
+            }
+            // A match as it will be once the jobs so far are done, more or less.
+            let mut ahead = b.worker.matches[&id].clone();
+            for _ in 0..=roll(5) {
+                let most = if roll(12) == 0 { 9000 } else { 300 };
+                b.pass(1 + roll(most) as u64);
+                let side = wire::side(ahead.game().position().side_to_move());
+                let side = if roll(8) == 0 { "black" } else { side };
+                let moves = ahead.game().legal_moves();
+                let mv = moves.get(roll(moves.len().max(1))).copied();
+                let mv = mv.map_or("e2e4".to_owned(), |mv| mv.to_string());
+                let actor = ["me", "me", "me", "guest"][roll(4)];
+                if roll(8) == 0 {
+                    let seats = [
+                        None,
+                        Some(Seats::BOTH),
+                        Some(Seats::only(Side::White)),
+                        Some(Seats::only(Side::Black)),
+                    ][roll(4)];
+                    let seats = Admin::Seats(id.clone(), actor.to_owned(), seats);
+                    b.worker.inbox.send(Job::Admin(seats, mpsc::channel().0));
+                    continue;
+                }
+                if roll(6) == 0 {
+                    let best = moves.get(roll(moves.len() + 1)).copied();
+                    let ticket = b.worker.tickets.saturating_sub(u64::from(roll(5) == 0));
+                    // A search answers once.
+                    if !answered.insert(ticket) {
+                        continue;
+                    }
+                    b.worker.inbox.send(Job::Searched {
+                        ticket,
+                        turn: Some(id.clone()),
+                        report: Some(Report {
+                            best,
+                            ..report("e2e4")
+                        }),
+                    });
+                    continue;
+                }
+                let offer = json!({"type": "offer_draw"});
+                let command = match roll(12) {
+                    0..=3 => offer.clone(),
+                    4 => json!({"type": "answer_draw", "accept": false}),
+                    5 => json!({"type": "answer_draw", "accept": roll(6) == 0}),
+                    6 => json!({"type": (["undo", "pause", "resume"][roll(3)])}),
+                    7 => json!({"type": "claim_draw", "reason": "threefold", "intended": mv}),
+                    8 => json!({"type": "claim_draw", "reason": "fifty_move", "intended": null}),
+                    _ => play(&mv),
+                };
+                let mut message = command_body(&id, ahead.rev, side, command.clone());
+                if roll(4) == 0 {
+                    message["request_id"] = json!(format!("shared-{}", roll(6)));
+                }
+                if command == offer || roll(8) == 0 {
+                    ahead.rev += 1 + u64::from(ahead.machine_side().is_some());
+                }
+                let _ = b.queue_as(actor, message);
+            }
+            b.pass(1);
+            let now = b.worker.catch_up();
+            // After each job: when it came in, whether the clock that ran now
+            // stands, the match, and the times written meanwhile.
+            let mut done = vec![(
+                Duration::ZERO,
+                false,
+                b.worker.matches[&id].clone(),
+                Vec::new(),
+            )];
+            b.worker.store.written();
+            b.worker.checkpoint(now, |_| true);
+            done[0].3 = b.worker.store.written();
+            while let Some(&(came_in, _)) = b.worker.queue.front() {
+                b.serve();
+                let m = b.worker.matches[&id].clone();
+                let turn = |m: &Match| (m.running(), m.game().moves().len());
+                let ended = turn(&m) != turn(&done.last().unwrap().2);
+                done.push((came_in, ended, m, b.worker.store.written()));
+            }
+            for (n, (.., m, written)) in done.iter().enumerate() {
+                if m.running().is_none() {
+                    continue;
+                }
+                let end = done[n + 1..].iter().find(|(_, ended, ..)| *ended);
+                let certain = m.reading(end.map_or(now, |e| e.0)).unwrap();
+                held += usize::from(end.is_some() && !written.is_empty());
+                for &left in written {
+                    let expected = (certain.white_ms, certain.black_ms);
+                    assert_eq!(left, expected, "seed {seed}, job {n}");
+                }
+            }
+            if b.worker.matches[&id].finished() {
+                break;
+            }
+            if b.worker.matches[&id].paused() {
+                let rev = b.worker.matches[&id].rev;
+                let actor_side = if created["snapshot"]["controlled_sides"][0] == "black" {
+                    "black"
+                } else {
+                    "white"
+                };
+                b.command(&id, rev, actor_side, json!({"type": "resume"}));
+            }
+        }
+        held
+    }
+
     #[test]
     fn a_result_nobody_wants_does_not_hold_time_back() {
         let folder = Folder::new("unwanted");
@@ -2140,6 +2645,30 @@ mod tests {
         b.serve();
         assert_eq!(answer.try_recv().unwrap()["code"], "unavailable");
         assert_eq!(b.stored(&m), (61_000, 35_000));
+    }
+
+    /// The other way round: a move seemed too late for its revision, but the
+    /// command before it could not be stored.
+    #[test]
+    fn a_failed_write_can_save_a_later_command() {
+        let folder = Folder::new("saved-by-failure");
+        let mut b = Bench::new(&folder);
+        let m = opened(&mut b, json!({"type": "local"}));
+        b.pass(5000);
+        let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
+        let offer = json!({"type": "offer_draw"});
+        let offer = b.queue(command_body(&m, 2, "white", offer));
+        let mv = b.queue(command_body(&m, 2, "white", play("g1f3")));
+        b.pass(20_000);
+        b.serve();
+        assert_eq!(b.stored(&m), (36_000, 61_000));
+        b.refuse_events("1");
+        b.serve();
+        assert_eq!(offer.try_recv().unwrap()["code"], "unavailable");
+        assert_eq!(b.stored(&m), (56_000, 61_000));
+        b.accept_events();
+        b.serve();
+        assert_eq!(mv.try_recv().unwrap()["type"], "receipt");
     }
 
     #[test]
@@ -2298,7 +2827,7 @@ mod tests {
                         let Some(m) = b.worker.matches.get(id) else {
                             continue;
                         };
-                        let used = m.reading(b.worker.certain(m, now)).unwrap();
+                        let used = m.reading(b.worker.certain(m, Stage::Stored, now)).unwrap();
                         let (white, black) = b.stored(id);
                         let back = (white - used.white_ms as i64, black - used.black_ms as i64);
                         assert!(back.0 >= 0 && back.1 >= 0, "seed {seed}: takes {back:?}");
