@@ -10,8 +10,10 @@ use std::{
     time::Duration,
 };
 
-use tk_engine::{has_clock, use_clock, Finish, Limits, Line, Options, Player, Searcher};
-use tk_protocol::Ruleset;
+use tk_engine::{
+    has_clock, review, use_clock, Finish, Grade, Limits, Line, Options, Player, Searcher,
+};
+use tk_protocol::{Ruleset, Side};
 use tk_rules::{Game, Position};
 use tk_search_api::{Budget, SearchEngine, SearchError, StopToken};
 
@@ -46,6 +48,14 @@ pub fn check() -> u8 {
         if fingerprint(4) != SAME {
             return 4;
         }
+        // Refused, and not a review in which nothing is clear.
+        if judged(Some(Duration::from_secs(1))) != Err(SearchError::Unavailable) {
+            return 10;
+        }
+    }
+    // The queen that takes on f7 is lost.
+    if judged(None) != Ok(Some(Grade::Blunder)) {
+        return 11;
     }
 
     // A clock that moves on by 20 ms whenever somebody looks.
@@ -70,6 +80,22 @@ pub fn check() -> u8 {
         return 9;
     }
     0
+}
+
+/// The grade of White's third move in a short game.
+fn judged(time: Option<Duration>) -> Result<Option<Grade>, SearchError> {
+    let mut line = Line::new(Position::start());
+    for mv in ["e2e4", "e7e5", "d1h5", "b8c6", "h5f7", "e8f7"] {
+        line.play(mv.parse().unwrap()).unwrap();
+    }
+    let limits = Limits {
+        nodes: 20_000,
+        time,
+        ..Limits::default()
+    };
+    let stop = StopToken::default();
+    let out = review(&line, Side::White, limits, &stop, |_, _| {})?;
+    Ok(out.moves.last().map(|verdict| verdict.grade))
 }
 
 /// Moves, scores and nodes of a few searches in one number.
