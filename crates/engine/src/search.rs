@@ -7,7 +7,7 @@ use std::{
         LazyLock,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use tk_protocol::{Move, Promotion, Side};
@@ -20,6 +20,7 @@ use crate::{
     line::Line,
     table::{Bound, Entry, Table},
     tune::Tune,
+    watch::Watch,
 };
 
 /// A game won at this very node. A win after `n` plies scores `MATE - n`.
@@ -39,6 +40,8 @@ const MAX_CAPTURES: usize = 16;
 const RETAKE: usize = 6;
 /// Plenty for [`MAX_PLY`], also in a debug build, which needs well under 1 MB.
 pub const STACK: usize = 4 << 20;
+/// Whether this system can start threads. WebAssembly in a browser cannot.
+const THREADS: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
 /// Rounds that must confirm a mate before the search ends early.
 const SURE: u32 = 4;
 
@@ -53,14 +56,16 @@ pub struct Limits {
     pub depth: u32,
     /// Exact with one thread; never exceeded by more than the helpers' tally.
     pub nodes: u64,
-    /// Stops dead at this time.
+    /// Stops dead at this time. Without a clock, see [`crate::use_clock`], limits
+    /// in time count as passed at once.
     pub time: Option<Duration>,
     /// Starts no new round after this time, a little earlier when the best move
     /// has long been settled and later when it has just changed.
     pub aim: Option<Duration>,
     /// A win within this many plies is enough.
     pub mate: Option<u32>,
-    /// With more than one thread the same input may give different results.
+    /// With more than one thread the same input may give different results. Where
+    /// there are no threads, as in a browser, the search always runs on one.
     pub threads: usize,
 }
 
@@ -353,7 +358,7 @@ impl Searcher {
         stop: &StopToken,
         mut on_depth: impl FnMut(&Report),
     ) -> Finish {
-        let started = Instant::now();
+        let started = Watch::start();
         let mut roots = line.position().legal_moves().to_vec();
         if let Some(only) = only {
             roots.retain(|mv| only.contains(mv));
@@ -366,7 +371,11 @@ impl Searcher {
             && last.is_some_and(|(last, same)| same == options && line.continues(&last));
         self.table.start_search(keep);
         self.memory.renew(keep);
-        let helpers = limits.threads.saturating_sub(1);
+        let helpers = if THREADS {
+            limits.threads.max(1) - 1
+        } else {
+            0
+        };
         self.others.resize_with(helpers, Memory::default);
 
         let table = &self.table;
@@ -378,26 +387,31 @@ impl Searcher {
         };
         let memory = mem::take(&mut self.memory);
         let others = &mut self.others;
-        let (report, mut run) = thread::scope(|scope| {
-            // Helpers must stop even if the main thread panics.
-            let _done = Done(&team);
-            for (index, memory) in others.iter_mut().enumerate() {
-                let begin = &begin;
-                // Where no thread can be started, the main thread searches alone.
-                let _ = thread::Builder::new()
-                    .name("tk-engine-helper".into())
-                    .stack_size(STACK)
-                    .spawn_scoped(scope, move || {
-                        memory.renew(keep);
-                        let mut run = begin(mem::take(memory));
-                        run.helper = Some(index);
-                        run.deepen(&mut |_| {});
-                        *memory = run.memory;
-                    });
-            }
+        let (report, mut run) = if helpers == 0 {
             let mut run = begin(memory);
             (run.deepen(&mut on_depth), run)
-        });
+        } else {
+            thread::scope(|scope| {
+                // Helpers must stop even if the main thread panics.
+                let _done = Done(&team);
+                for (index, memory) in others.iter_mut().enumerate() {
+                    let begin = &begin;
+                    // Where no thread can be started, the main thread searches alone.
+                    let _ = thread::Builder::new()
+                        .name("tk-engine-helper".into())
+                        .stack_size(STACK)
+                        .spawn_scoped(scope, move || {
+                            memory.renew(keep);
+                            let mut run = begin(mem::take(memory));
+                            run.helper = Some(index);
+                            run.deepen(&mut |_| {});
+                            *memory = run.memory;
+                        });
+                }
+                let mut run = begin(memory);
+                (run.deepen(&mut on_depth), run)
+            })
+        };
         let report = report.unwrap_or_else(|| run.fallback());
         self.memory = run.memory;
         if options.carry_over {
@@ -452,7 +466,7 @@ struct Run<'a> {
     limits: Limits,
     options: Options,
     stop: &'a StopToken,
-    started: Instant,
+    started: Watch,
     nodes: u64,
     stopped: bool,
     /// Depth of the round under way.
@@ -480,7 +494,7 @@ impl<'a> Run<'a> {
         limits: Limits,
         options: Options,
         stop: &'a StopToken,
-        started: Instant,
+        started: Watch,
         memory: Memory,
         team: &'a Team,
     ) -> Self {
@@ -592,7 +606,7 @@ impl<'a> Run<'a> {
                     1..=3 => aim,
                     _ => aim * 3 / 4,
                 };
-                if self.roots.len() == 1 || self.started.elapsed() >= aim {
+                if self.roots.len() == 1 || self.started.passed(aim) {
                     break;
                 }
             }
@@ -829,7 +843,7 @@ impl<'a> Run<'a> {
                 self.team.nodes.fetch_add(TALLY, Ordering::Relaxed);
             }
         }
-        let late = |limit: Duration| self.started.elapsed() >= limit;
+        let late = |limit: Duration| self.started.passed(limit);
         self.stopped = self.stopped
             || self.total() >= self.limits.nodes
             || self.stop.cancelled()
@@ -1658,7 +1672,7 @@ mod tests {
             Limits::default(),
             Options::default(),
             &stop,
-            Instant::now(),
+            Watch::start(),
             memory,
             &team,
         ));
