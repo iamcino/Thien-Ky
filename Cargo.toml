@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/rules", "crates/search-api", "crates/host", "crates/cli"]
+members = ["crates/protocol", "crates/rules", "crates/search-api", "crates/engine", "crates/uci", "crates/host", "crates/cli"]
 resolver = "2"
 
 [workspace.package]
@@ -11,3 +11,9 @@ license-file = "LICENSE"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Searching in tests is slow without this. Overflow checks and debug assertions
+# stay on.
+[profile.dev.package]
+tk-rules = { opt-level = 2 }
+tk-engine = { opt-level = 2 }

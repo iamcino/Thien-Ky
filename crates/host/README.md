@@ -1,6 +1,6 @@
 # tk-host: Host của Thiên Kỳ
 
-Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../contracts/v1/README.md), hỏi `tk-rules` mọi câu về luật và ghi từng revision vào SQLite trước khi trả lời. Chưa có engine: ván với máy ở mọi mức, kể cả `sovereign`, và hint trả `unavailable`.
+Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../contracts/v1/README.md), hỏi `tk-rules` mọi câu về luật và ghi từng revision vào SQLite trước khi trả lời. Chưa nối với `tk-engine`: ván với máy ở mọi mức, kể cả `sovereign`, và hint trả `unavailable`.
 
 | Phần | Việc |
 |---|---|
@@ -8,7 +8,7 @@ Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../cont
 | `game` | Một ván trong bộ nhớ: luật, đồng hồ, pause, undo; dựng lại ván và receipt từ event |
 | `store` | SQLite: event, trạng thái, đồng hồ và receipt trong một transaction; migration |
 | `service` | Một luồng giữ mọi ván; quyền theo ghế, idempotency, hint, lượt máy |
-| `search` | Chỗ cắm engine (`Engines`), dành cho B3 |
+| `search` | Chỗ cắm engine (`Engines`); nối `tk-engine` ở PR sau |
 
 ## Dùng
 Trong cùng tiến trình: `Host::open(path, None)`, rồi `handle` (kiểu Rust) hoặc `submit_wire` (JSON). `actor` do transport xác định, không bao giờ lấy từ message.
@@ -70,7 +70,7 @@ Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Lu�
 
 ## Chưa có
 - **Cờ thế:** contract riêng theo quyết định ngày 30/12/2026.
-- **UCI:** đi cùng engine ở B3, vì chưa có gì để trả `bestmove`.
+- **Engine:** `tk-engine` đã có trong repo nhưng chưa nối vào Host; "B3" trong bảng trên là chờ bước nối đó.
 - **Thử thật:** ngủ/thức máy (đồng hồ hệ thống có thể tính hoặc không tính lúc ngủ tùy hệ điều hành), mất điện, đĩa đầy trên phần cứng thật.
 
 ## Thư viện ngoài

@@ -169,6 +169,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tk-engine"
+version = "0.1.0"
+dependencies = [
+ "tk-protocol",
+ "tk-rules",
+ "tk-search-api",
+]
+
+[[package]]
 name = "tk-host"
 version = "0.1.0"
 dependencies = [
@@ -194,6 +203,16 @@ dependencies = [
 [[package]]
 name = "tk-search-api"
 version = "0.1.0"
+
+[[package]]
+name = "tk-uci"
+version = "0.1.0"
+dependencies = [
+ "tk-engine",
+ "tk-protocol",
+ "tk-rules",
+ "tk-search-api",
+]
 
 [[package]]
 name = "unicode-ident"

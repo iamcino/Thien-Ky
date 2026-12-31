@@ -81,7 +81,27 @@ impl Position {
     }
 
     pub fn has_legal_move(&self) -> bool {
-        !self.legal_moves().is_empty()
+        self.has_simple_move() || !self.legal_moves().is_empty()
+    }
+
+    /// A shortcut for most positions: out of check, a pawn or knight that is not
+    /// pinned can move. `false` proves nothing.
+    fn has_simple_move(&self) -> bool {
+        if self.in_check() {
+            return false;
+        }
+        let us = self.side;
+        let (own, enemy) = (self.side_pieces(us), self.side_pieces(opponent(us)));
+        let occupied = own | enemy;
+        let free = !self.pinned(self.king(us), own, enemy, occupied);
+        let pawns = self.pieces(us, Kind::Pawn) & free;
+        let steps = match us {
+            Side::White => pawns << 8,
+            Side::Black => pawns >> 8,
+        };
+        steps & !occupied != 0
+            || Squares(self.pieces(us, Kind::Knight) & free)
+                .any(|from| KNIGHT[ix(from)] & !own != 0)
     }
 
     pub fn is_checkmate(&self) -> bool {
@@ -94,6 +114,18 @@ impl Position {
 
     /// Every legal move, in a fixed order for a given position.
     pub fn legal_moves(&self) -> MoveList {
+        self.moves_to(!0, true)
+    }
+
+    /// The legal moves that capture or promote, in the order of
+    /// [`Position::legal_moves`].
+    pub fn legal_captures(&self) -> MoveList {
+        self.moves_to(self.side_pieces(opponent(self.side)), false)
+    }
+
+    /// Legal moves onto `targets`. En passant and promotions are always included,
+    /// castling only on request.
+    fn moves_to(&self, targets: Bitboard, castling: bool) -> MoveList {
         let mut list = MoveList::new();
         let us = self.side;
         let them = opponent(us);
@@ -105,7 +137,7 @@ impl Position {
 
         // The king must not hide behind itself from a line piece.
         let without_king = occupied ^ bit(king);
-        for to in Squares(KING[ix(king)] & !own) {
+        for to in Squares(KING[ix(king)] & !own & targets) {
             if self.attackers(to, without_king) & enemy == 0 {
                 list.push(king, to, None);
             }
@@ -128,21 +160,25 @@ impl Position {
             }
         };
 
+        let reachable = |from: Square| allowed(from) & targets;
         for from in Squares(self.pieces(us, Kind::Knight)) {
-            push_all(&mut list, from, KNIGHT[ix(from)] & allowed(from));
+            push_all(&mut list, from, KNIGHT[ix(from)] & reachable(from));
         }
         for from in Squares(self.pieces(us, Kind::Bishop)) {
-            push_all(&mut list, from, bishop(from, occupied) & allowed(from));
+            push_all(&mut list, from, bishop(from, occupied) & reachable(from));
         }
         for from in Squares(self.pieces(us, Kind::Rook)) {
-            push_all(&mut list, from, rook(from, occupied) & allowed(from));
+            push_all(&mut list, from, rook(from, occupied) & reachable(from));
         }
         for from in Squares(self.pieces(us, Kind::Queen)) {
             let reach = rook(from, occupied) | bishop(from, occupied);
-            push_all(&mut list, from, reach & allowed(from));
+            push_all(&mut list, from, reach & reachable(from));
         }
-        self.pawn_moves(&mut list, enemy, occupied, allowed);
-        if checkers == 0 {
+        const LAST_RANKS: Bitboard = 0xFF00_0000_0000_00FF;
+        self.pawn_moves(&mut list, enemy, occupied, |from| {
+            allowed(from) & (targets | LAST_RANKS)
+        });
+        if castling && checkers == 0 {
             self.castling_moves(&mut list, king, occupied, enemy);
         }
         list

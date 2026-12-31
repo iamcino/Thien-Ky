@@ -8,6 +8,7 @@
 //! Rules follow the FIDE Laws of Chess in force from 1 January 2023
 //! (<https://handbook.fide.com/chapter/e012023>). Article numbers in comments
 //! refer to that text. Chess960 is out of scope.
+pub mod attacks;
 mod bitboard;
 mod clock;
 mod dead;
@@ -24,7 +25,7 @@ pub use clock::GameClock;
 pub use fen::FenError;
 pub use game::{Applied, ClaimDecision, Game, GameRecord, RecordError, RuleError};
 pub use movegen::MoveList;
-pub use position::{IllegalMove, Kind, Piece, Position, RepetitionKey, Undo, Wing};
+pub use position::{IllegalMove, Kind, Pass, Piece, Position, RepetitionKey, Undo, Wing};
 pub use san::SanError;
 
 use tk_protocol::Side;

@@ -28,7 +28,7 @@ fn main() -> ExitCode {
     if flag != "--db" {
         return fail("usage: tk-host --db FILE");
     }
-    // No engine exists yet, so machine games and hints answer `unavailable`.
+    // Not joined to `tk-engine` yet: machine games and hints are `unavailable`.
     let host = match Host::open(Path::new(path), None) {
         Ok(host) => host,
         Err(e) => return fail(&e.to_string()),
