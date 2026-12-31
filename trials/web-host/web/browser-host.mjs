@@ -21,7 +21,10 @@ export class BrowserHost {
       await self.#lock(takeOver ? patience : 0);
       await self.#start();
     } catch (e) { self.#letGo(); throw e; }
-    self.#channel.onmessage = () => self.close().then(() => self.onlost());
+    const leave = () => { removeEventListener('pagehide', leave); return self.close().then(() => self.onlost()); };
+    self.#channel.onmessage = leave;
+    // Without this, a reload gives back the clock time since the last checkpoint.
+    addEventListener('pagehide', leave);
     return self;
   }
 

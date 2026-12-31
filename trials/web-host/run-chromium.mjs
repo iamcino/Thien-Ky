@@ -40,6 +40,24 @@ const checks = {
     assert.deepEqual(await on(one, 'send', sent), first);
     await b.context.close();
   },
+  // Reloading must not give time back.
+  async reload(profile) {
+    const b = await browser(profile), p = await b.tab();
+    assert.equal(await on(p, 'hold'), 'open');
+    const id = await on(p, 'create', 60000), given = [];
+    await on(p, 'send', command(id, 0, 'e2e4'));
+    for (let i = 0; i < 5; i++) {
+      await sleep(400);
+      const before = (await on(p, 'read', id)).snapshot.clock.black_ms;
+      await p.reload(); await p.waitForFunction(() => window.trial);
+      let state; for (let n = 0; n < 40 && state !== 'open'; n++) { state = await on(p, 'hold'); if (state !== 'open') await sleep(25); }
+      assert.equal(state, 'open');
+      given.push((await on(p, 'read', id)).snapshot.clock.black_ms - before);
+    }
+    await b.context.close();
+    assert.ok(Math.max(...given) <= 0, `ms given back: ${given}`);
+    return {ms_given_back: given};
+  },
   async full(profile) {
     const b = await browser(profile), p = await b.tab(), cdp = await b.context.newCDPSession(p);
     assert.equal(await on(p, 'hold'), 'open');
