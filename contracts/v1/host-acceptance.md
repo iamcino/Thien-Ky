@@ -21,7 +21,7 @@ Dataset fixture chỉ phục vụ test; dấu ✓ chỉ sau evidence exact head.
 | A1-14 | Import PGN hợp lệ/malformed/illegal, biến RAV, retry ID, reopen study, export exact rev | Một study riêng immutable, cùng ID/payload replay, khác payload conflict; warning variations_ignored, get_study đúng quyền; UTF-8 byte limit; round-trip mainline; invalid không import/rank |
 | A1-15 | Viewer bị thu hồi quyền trước replay; duplicate ID, xóa ván/study | Không để receipt cũ vượt quyền; retention tới xóa, test qua restart |
 | A1-16 | Clock poll song song cùng rev; restart; UI giữ n+2 nhận receipt n+1 hoặc sample cũ cùng rev | sample_seq tăng qua restart, replay giữ sample cũ; UI không rollback rev/clock; thời gian/zero chỉ authoritative server |
-| A1-17 | Windows/Linux real entry point, 2 màu × 5 mức, save/reopen | Bằng chứng exact head, run thực; Sovereign chơi hết sức, không điều chỉnh theo người chơi; Auto vẫn adaptive. Native GPU/touch/render chưa dựa vào Headless |
+| A1-17 | Windows/Linux real entry point, 2 màu × 5 mức, save/reopen | Bằng chứng exact head, run thực; Sovereign chơi hết sức, không điều chỉnh theo sức người chơi; Auto vẫn adaptive. Native GPU/touch/render chưa dựa vào Headless |
 
 Đội B review exact head và Cino quyết định, chưa có Host để xác nhận.
 Không mở Web Full, public intake hoặc kho training bởi test này.
