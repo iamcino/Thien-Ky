@@ -1,0 +1,10 @@
+PASS opening is complete
+PASS white and black axes are true 180-degree orientation
+PASS samples use UCI board-space coordinates not screen index
+PASS promotion q
+PASS promotion r
+PASS promotion b
+PASS promotion n
+PASS promotion rejects invalid or missing suffix
+PASS three board materials and four piece materials, 12 independent combinations
+9 model checks passed; not a chess rules engine.
