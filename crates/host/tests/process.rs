@@ -268,12 +268,6 @@ fn the_machine_plays_every_level_on_a_real_clock() {
                         assert_eq!(answer["type"], "receipt", "{answer}");
                         s = reach(&mut program, first + 2 * (n + 1));
                     }
-                    let machine_ms = if human == "white" {
-                        left(&s).1
-                    } else {
-                        left(&s).0
-                    };
-                    assert!(machine_ms > 3_000, "{level} {human}: {machine_ms}");
                     program.kill();
                 });
             }

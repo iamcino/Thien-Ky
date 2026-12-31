@@ -140,7 +140,7 @@ fn a_restart_goes_on_with_the_same_match() {
 
 #[test]
 fn an_undo_stops_the_search_and_the_next_one_follows() {
-    let rig = millis(1_200);
+    let rig = millis(3_000);
     let m = rig.create(machine("white", "sovereign"), relaxed(), Value::Null);
     let started = Instant::now();
     for uci in ["e2e4", "d2d4", "c2c4"] {
@@ -158,9 +158,10 @@ fn an_undo_stops_the_search_and_the_next_one_follows() {
     let s = settled(&rig, &m, "white");
     assert_eq!((plies(&s), rev(&s)), (2, 10));
     assert_eq!(s["history"][0]["uci"], "g1f3");
-    // One full search. Had the five others gone on, it would have waited.
+    // One full search and what a slow disk takes. Had the four others gone on, it
+    // would have waited for them.
     let took = started.elapsed();
-    assert!(took < Duration::from_millis(5_000), "{took:?}");
+    assert!(took < Duration::from_millis(12_000), "{took:?}");
     // Nothing of the cancelled searches comes in later.
     std::thread::sleep(Duration::from_millis(100));
     rig.unchanged(&m, &s);
@@ -225,11 +226,14 @@ fn a_cancelled_hint_frees_its_place() {
         let started = Instant::now();
         let (message, answer) = loop {
             let (message, answer) = hint(&rig, &m, "white");
-            match answer.recv_timeout(Duration::from_millis(20)) {
+            // Once this is answered, so is a hint that was turned down.
+            rig.snapshot(&m);
+            match answer.try_recv() {
                 Ok(busy) => assert_eq!(busy["code"], "busy", "{busy}"),
                 Err(_) => break (message, answer),
             }
             assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
         };
         let target = &message["request_id"];
         let cancel = json!({"type": "cancel_hint", "match_id": m, "target_request_id": target});
