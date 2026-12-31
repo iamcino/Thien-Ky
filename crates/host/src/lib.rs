@@ -13,5 +13,5 @@ mod store;
 pub mod wire;
 
 pub use search::{Engine, Engines, Need, Purpose};
-pub use service::{Host, Reply, Time, MAX_WAITING};
+pub use service::{Host, Pump, Reply, Time, MAX_WAITING};
 pub use store::{Seats, StoreError};

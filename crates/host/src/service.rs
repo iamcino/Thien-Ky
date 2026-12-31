@@ -243,7 +243,38 @@ pub struct Host {
     worker: Option<JoinHandle<()>>,
 }
 
+/// The work of a Host that has no thread of its own, as in a browser. Whoever
+/// holds it must call [`Pump::run`] after every request and when the time that
+/// `run` returned is over.
+pub struct Pump(Worker);
+
+impl Pump {
+    /// Answers everything that waits and returns how long there is nothing
+    /// more to do. `None` once the [`Host`] has been dropped and all is written.
+    pub fn run(&mut self) -> Option<Duration> {
+        self.0.pump()
+    }
+}
+
 impl Host {
+    /// A Host without a thread. [`Host::handle`], [`Host::set_seats`] and the
+    /// deletions wait for the [`Pump`], so on its thread they would never end.
+    pub fn without_thread(
+        path: &Path,
+        engines: Option<Arc<dyn Engines>>,
+        time: Arc<dyn Time>,
+    ) -> Result<(Self, Pump), StoreError> {
+        let store = Store::open(path)?;
+        let (sender, jobs) = mpsc::channel();
+        let inbox = Inbox::new(sender, time);
+        let pump = Pump(Worker::new(store, engines, inbox.clone(), jobs));
+        let host = Self {
+            inbox,
+            worker: None,
+        };
+        Ok((host, pump))
+    }
+
     /// Opens or creates the database, upgrading an older one.
     pub fn open(path: &Path, engines: Option<Arc<dyn Engines>>) -> Result<Self, StoreError> {
         Self::with_time(path, engines, Arc::new(Monotonic(Instant::now())))
@@ -569,21 +600,29 @@ impl Worker {
     }
 
     fn run(mut self) {
+        while let Some(wait) = self.pump() {
+            match self.jobs.recv_timeout(wait) {
+                Ok(job) => self.queue_up(job),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    /// Does all there is to do, and returns how long there is nothing more.
+    /// `None` when the Host has stopped.
+    fn pump(&mut self) -> Option<Duration> {
         loop {
             let now = self.catch_up();
             let Some((came_in, job)) = self.next() else {
-                let Some(wait) = self.rest(now) else {
-                    continue;
-                };
-                match self.jobs.recv_timeout(wait) {
-                    Ok(job) => self.queue_up(job),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
+                if let Some(wait) = self.rest(now) {
+                    return Some(wait);
                 }
                 continue;
             };
             if matches!(job, Job::Stop) {
-                return self.stop(came_in);
+                self.stop(came_in);
+                return None;
             }
             self.step(came_in, job);
         }
@@ -850,7 +889,7 @@ impl Worker {
 
     /// Nobody can send anything once the Host is being dropped, so the time it
     /// then takes to answer the queue is not charged to anyone.
-    fn stop(mut self, came_in: Duration) {
+    fn stop(&mut self, came_in: Duration) {
         self.flag_all(came_in);
         self.checkpoint(came_in, |_| true);
         for turn in self.turns.values() {
