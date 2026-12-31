@@ -1,0 +1,18 @@
+[package]
+name = "tk-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+serde_core = "1"
+serde_json = "1"
+tk-protocol = { path = "../protocol" }
+tk-rules = { path = "../rules" }
+tk-search-api = { path = "../search-api" }
+
+[lints]
+workspace = true
