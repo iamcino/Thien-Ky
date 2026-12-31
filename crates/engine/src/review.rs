@@ -3,10 +3,10 @@
 //!
 //! The way of judging comes from `review.rs` of Dịch Trận (d11c2b2).
 use tk_protocol::{Move, Side};
-use tk_search_api::StopToken;
+use tk_search_api::{SearchError, StopToken};
 
 use crate::{
-    mate_distance,
+    has_clock, mate_distance,
     scoring::{contested, grade, loss, mean_quality, move_quality, Grade},
     Limits, Line, Options, Report, Searcher,
 };
@@ -96,21 +96,21 @@ impl Review {
 }
 
 /// Judges every move of `side`. `limits` holds for each search, and a move takes
-/// two at most. With a limit in nodes the same game gives the same review.
-/// `on_move` gets the moves done and their number. `None` when `stop` came first:
-/// half a review would mislead.
+/// two at most; an aim counts as a limit in time, whichever is less. With one
+/// thread and limits in nodes or depth only, the same game gives the same review.
+/// `on_move` gets the moves done and their number.
+///
+/// `Cancelled` when `stop` came first: half a review would mislead. `Unavailable`
+/// for a limit in time where there is no clock, see [`crate::use_clock`].
 pub fn review(
     game: &Line,
     side: Side,
     limits: Limits,
     stop: &StopToken,
     mut on_move: impl FnMut(usize, usize),
-) -> Option<Review> {
+) -> Result<Review, SearchError> {
+    let limits = each_search(limits, has_clock())?;
     let mut searcher = Searcher::new(16 << 20);
-    let limits = Limits {
-        depth: limits.depth.min(DEPTH),
-        ..limits
-    };
     let mut out = Review::default();
     let mut line = Line::new(game.start().clone());
     // The sides take turns, so half of the moves, one more for who began.
@@ -118,10 +118,11 @@ pub fn review(
     let all = (game.moves().len() + usize::from(begins)) / 2;
     for (ply, &played) in game.moves().iter().enumerate() {
         if stop.cancelled() {
-            return None;
+            return Err(SearchError::Cancelled);
         }
         if line.position().side_to_move() != side {
-            line.play(played).ok()?;
+            line.play(played)
+                .map_err(|_| SearchError::InvalidPosition)?;
             continue;
         }
         on_move(out.moves.len(), all);
@@ -137,7 +138,7 @@ pub fn review(
         if line.position().legal_moves().len() > 1 {
             let found = compare(&mut searcher, &line, played, limits, stop);
             if stop.cancelled() {
-                return None;
+                return Err(SearchError::Cancelled);
             }
             verdict.grade = Grade::Unclear;
             if let Some((best, chosen)) = found {
@@ -156,10 +157,35 @@ pub fn review(
             stage(&mut out, &line, ply).add(loss);
         }
         out.moves.push(verdict);
-        line.play(played).ok()?;
+        line.play(played)
+            .map_err(|_| SearchError::InvalidPosition)?;
     }
     on_move(all, all);
-    (!stop.cancelled()).then_some(out)
+    if stop.cancelled() {
+        return Err(SearchError::Cancelled);
+    }
+    Ok(out)
+}
+
+/// What ends one search of a review. A search for a move to play may stop early,
+/// at a soft aim or at the first win that will do, and at once when it has only one
+/// move to look at. A move that is to be judged needs its score, so none of that
+/// is left here.
+fn each_search(limits: Limits, clock: bool) -> Result<Limits, SearchError> {
+    let time = match (limits.time, limits.aim) {
+        (Some(time), Some(aim)) => Some(time.min(aim)),
+        (time, aim) => time.or(aim),
+    };
+    if time.is_some() && !clock {
+        return Err(SearchError::Unavailable);
+    }
+    Ok(Limits {
+        depth: limits.depth.min(DEPTH),
+        time,
+        aim: None,
+        mate: None,
+        ..limits
+    })
 }
 
 fn finding(report: Report) -> Finding {
@@ -289,6 +315,8 @@ fn judge(best: i32, played: i32, depth: u32) -> (Grade, Vec<Note>, Option<u32>) 
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::MATE;
 
@@ -425,7 +453,7 @@ mod tests {
             let stop = StopToken::default();
             stop.cancel();
             let out = review(&game, Side::Black, Limits::default(), &stop, |_, _| {});
-            assert_eq!(out, None);
+            assert_eq!(out, Err(SearchError::Cancelled));
         }
         let stop = StopToken::default();
         let game = read(None, "e2e4 e7e5 g1f3 b8c6");
@@ -434,7 +462,7 @@ mod tests {
             seen.push((done, all));
             stop.cancel();
         });
-        assert_eq!((out, seen), (None, vec![(0, 2)]));
+        assert_eq!((out, seen), (Err(SearchError::Cancelled), vec![(0, 2)]));
         let empty = read(None, "");
         let out = review(
             &empty,
@@ -443,6 +471,80 @@ mod tests {
             &StopToken::default(),
             |_, _| {},
         );
-        assert_eq!(out, Some(Review::default()));
+        assert_eq!(out, Ok(Review::default()));
+    }
+
+    /// Found by team A: an aim ended the search of the move played after one round,
+    /// so the lost queen was neither graded nor counted.
+    #[test]
+    fn a_limit_in_time_does_not_hide_a_blunder() {
+        let game = read(None, "e2e4 e7e5 d1h5 b8c6 h5f7 e8f7 g1f3 g8f6");
+        let plain = ask(&game, Side::White);
+        let long = Some(Duration::from_secs(600));
+        for (aim, time) in [(long, None), (None, long), (long, long)] {
+            let limits = Limits {
+                nodes: 60_000,
+                aim,
+                time,
+                ..Limits::default()
+            };
+            let stop = StopToken::default();
+            let timed = review(&game, Side::White, limits, &stop, |_, _| {}).unwrap();
+            assert_eq!(timed, plain, "aim {aim:?}, time {time:?}");
+        }
+    }
+
+    /// A win that is good enough to play is not enough to compare with.
+    #[test]
+    fn a_mate_wanted_does_not_change_the_review() {
+        let game = read(Some("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"), "a1a8");
+        let limits = Limits {
+            nodes: 60_000,
+            mate: Some(50),
+            ..Limits::default()
+        };
+        let stop = StopToken::default();
+        let asked = review(&game, Side::White, limits, &stop, |_, _| {});
+        assert_eq!(asked, Ok(ask(&game, Side::White)));
+    }
+
+    #[test]
+    fn the_limits_of_each_search() {
+        let [short, long] = [25, 70].map(|ms| Some(Duration::from_millis(ms)));
+        for (aim, time, least) in [
+            (None, None, None),
+            (short, None, short),
+            (None, long, long),
+            (short, long, short),
+            (long, short, short),
+            (Some(Duration::ZERO), long, Some(Duration::ZERO)),
+        ] {
+            let asked = Limits {
+                nodes: 123,
+                threads: 2,
+                mate: Some(3),
+                aim,
+                time,
+                ..Limits::default()
+            };
+            let each = Limits {
+                depth: DEPTH,
+                nodes: 123,
+                threads: 2,
+                time: least,
+                ..Limits::default()
+            };
+            assert_eq!(each_search(asked, true), Ok(each));
+            let blind = match least {
+                Some(_) => Err(SearchError::Unavailable),
+                None => Ok(each),
+            };
+            assert_eq!(each_search(asked, false), blind);
+        }
+        let shallow = Limits {
+            depth: 3,
+            ..Limits::default()
+        };
+        assert_eq!(each_search(shallow, true), Ok(shallow));
     }
 }
