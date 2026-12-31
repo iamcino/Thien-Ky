@@ -1,6 +1,6 @@
 # tk-engine: engine cờ vua của Thiên Kỳ
 
-Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy hoàn toàn từ `tk-rules`. Đánh giá viết tay, tìm kiếm alpha-beta, năm mức chơi và phong cách riêng khi đánh với người. Chưa có NNUE, chưa có kho khai cuộc, chưa nối vào Host.
+Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy hoàn toàn từ `tk-rules`. Đánh giá viết tay, tìm kiếm alpha-beta, năm mức chơi và phong cách riêng khi đánh với người. Chưa có NNUE, chưa có kho khai cuộc. [`tk-host`](../host/README.md) dùng engine này để chơi với người và cho hint.
 
 | Phần | Việc |
 |---|---|
@@ -62,6 +62,8 @@ Thang sức: 400 điểm là chừng mười ván thắng một ván thua khi m�
 **Auto trong ván:** `Judge` tìm hai lần cho mỗi nước của người chơi, bằng số nút cố định, để biết nước đó mất bao nhiêu điểm. Mất ít hơn thường lệ thì máy lên dần, nhiều hơn thì xuống dần, mỗi nước nhiều nhất 30 điểm sức. Cả ván không lên quá 600 so với lúc đầu, nên Auto có thể mạnh hơn Khó với người chơi giỏi. Máy chỉ xuống dưới sức ban đầu khi người chơi đang kém, và không quá 200, nên cố tình đi dở lúc chưa thua thì không lợi gì. `Judge` không phân biệt được những người mạnh hơn chính nó, nên với người rất mạnh Auto gần như giữ nguyên sức ban đầu.
 
 ### Host cần gì
+`tk-host` đã làm các điểm dưới đây trong `engine.rs`, trừ việc chờ cho máy trông như đang nghĩ. Host khác cũng cần như vậy.
+
 - Giữ một `Machine` cho mỗi ván, tạo với mức, điểm người chơi lúc tạo ván và một `seed` cố định của ván. Ba thứ này cần lưu cùng ván.
 - Sau mỗi nước máy, lưu `used()` cùng nước đó. Khởi động lại thì dựng `Machine` mới rồi gọi `resume` với số đã lưu. Sức của Auto tính lại được từ các nước trong ván, nhưng đọc lại một ván dài mất vài trăm mili giây; trong lúc chưa đọc xong máy giữ số đã lưu. Undo không cần làm gì thêm: sức máy tính lại được, còn phong cách nhớ được khi lùi một nước của người chơi, lùi xa hơn thì làm quen lại từ đầu.
 - Đọc nước của người chơi không tính vào hạn nút, chỉ tính vào hạn giờ và dùng nhiều nhất một phần ba. Phần còn lại luôn dành cho nước của máy. Đọc chưa xong thì máy giữ sức đang dùng và đọc tiếp ở nước sau; lần đọc bị hết giờ cắt ngang thì bỏ, không lưu. Còn quá ít giờ thì máy có thể chơi kém hơn sức ghi trong `used()`.

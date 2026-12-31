@@ -184,6 +184,7 @@ dependencies = [
  "rusqlite",
  "serde_core",
  "serde_json",
+ "tk-engine",
  "tk-protocol",
  "tk-rules",
  "tk-search-api",

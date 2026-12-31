@@ -1,7 +1,7 @@
 //! What the Host does around a search: when it starts one, what it accepts,
 //! what it throws away. The "engine" here is the test itself, answering by
-//! hand. **It proves nothing about machine play**, which `host-acceptance.md`
-//! wants from a real engine; those rows stay open until package B3.
+//! hand. **It proves nothing about machine play**; `machine.rs` has the real
+//! engine for that.
 mod common;
 
 use std::{
@@ -15,7 +15,7 @@ use std::{
 
 use common::*;
 use serde_json::{json, Value};
-use tk_host::{wire::Level, Engine, Engines, Need, Purpose, Seats};
+use tk_host::{wire::Level, Engine, Engines, Need, Purpose, Seats, Thinker};
 use tk_protocol::{Move, Side};
 use tk_rules::Game;
 use tk_search_api::{Budget, Report, SearchEngine, SearchError, StopToken};
@@ -62,7 +62,7 @@ impl SearchEngine for ByHand {
     ) -> Result<Report<Move>, SearchError> {
         let (answer, answers) = mpsc::channel();
         let search = Search {
-            need: self.need,
+            need: self.need.clone(),
             moves: text(game.moves()),
             stop: stop.clone(),
             answer,
@@ -94,6 +94,8 @@ impl SearchEngine for ByHand {
         })
     }
 }
+
+impl Thinker for ByHand {}
 
 struct Hands {
     started: Mutex<Sender<Search>>,
@@ -194,7 +196,10 @@ fn the_machine_moves_once_per_turn() {
         assert_eq!(first["snapshot"]["rev"], 0);
         assert_eq!(first["snapshot"]["controlled_sides"], json!(["black"]));
         let search = t.search();
-        assert_eq!(search.need.purpose, Purpose::Machine(level));
+        let Purpose::Machine(opponent) = search.need.purpose else {
+            panic!("not for the machine");
+        };
+        assert_eq!((opponent.level, &search.need.match_id), (level, &m));
         assert_eq!(search.need.clock.unwrap().0.white_ms, 300_000);
         assert_eq!(t.rig.call(ME, &message), first);
         // Its seat is not the human's to use.

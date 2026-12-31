@@ -11,7 +11,7 @@ use std::{
     thread,
 };
 
-use tk_host::{Host, MAX_WAITING};
+use tk_host::{Host, TkEngines, MAX_WAITING};
 
 const ACTOR: &str = "local";
 /// Room for the largest PGN with every character escaped.
@@ -28,8 +28,8 @@ fn main() -> ExitCode {
     if flag != "--db" {
         return fail("usage: tk-host --db FILE");
     }
-    // Not joined to `tk-engine` yet: machine games and hints are `unavailable`.
-    let host = match Host::open(Path::new(path), None) {
+    let engines = Arc::new(TkEngines::new());
+    let host = match Host::open(Path::new(path), Some(engines)) {
         Ok(host) => host,
         Err(e) => return fail(&e.to_string()),
     };

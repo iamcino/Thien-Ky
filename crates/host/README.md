@@ -1,6 +1,6 @@
 # tk-host: Host của Thiên Kỳ
 
-Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../contracts/v1/README.md), hỏi `tk-rules` mọi câu về luật và ghi từng revision vào SQLite trước khi trả lời. Chưa nối với `tk-engine`: ván với máy ở mọi mức, kể cả `sovereign`, và hint trả `unavailable`.
+Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../contracts/v1/README.md), hỏi `tk-rules` mọi câu về luật và ghi từng revision vào SQLite trước khi trả lời. Chơi với máy ở cả năm mức và xin hint chạy bằng [`tk-engine`](../engine/README.md).
 
 | Phần | Việc |
 |---|---|
@@ -8,10 +8,11 @@ Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../cont
 | `game` | Một ván trong bộ nhớ: luật, đồng hồ, pause, undo; dựng lại ván và receipt từ event |
 | `store` | SQLite: event, trạng thái, đồng hồ và receipt trong một transaction; migration |
 | `service` | Một luồng giữ mọi ván; quyền theo ghế, idempotency, hint, lượt máy |
-| `search` | Chỗ cắm engine (`Engines`); nối `tk-engine` ở PR sau |
+| `search` | Chỗ cắm engine (`Engines`) |
+| `engine` | `TkEngines`: cắm `tk-engine` vào chỗ đó, không tự mở luồng, không tự đọc đồng hồ |
 
 ## Dùng
-Trong cùng tiến trình: `Host::open(path, None)`, rồi `handle` (kiểu Rust) hoặc `submit_wire` (JSON). `actor` do transport xác định, không bao giờ lấy từ message.
+Trong cùng tiến trình: `Host::open(path, Some(Arc::new(TkEngines::new())))`, rồi `handle` (kiểu Rust) hoặc `submit_wire` (JSON). Đưa `None` thay cho engine thì ván với máy và hint trả `unavailable`. `actor` do transport xác định, không bao giờ lấy từ message.
 
 Ngoài tiến trình: `tk-host --db FILE`, mỗi dòng một message JSON qua stdin/stdout. Ai mở tiến trình là chủ duy nhất. Dòng không trả lời được trên wire thì báo ở stderr. Client không đọc stdout thì Host vẫn chạy đồng hồ, chỉ thôi nhận thêm request khi có 256 câu trả lời chưa được đọc; vì thế ở đây không ai nhận `busy` do hàng đợi đầy. Request kiểu Rust chịu đúng các giới hạn của wire, sai thì trả `invalid_request`. Mỗi file DB chỉ một Host mở được; đường dẫn rỗng hoặc `:memory:` bị từ chối vì không giữ được gì.
 
@@ -28,7 +29,11 @@ Wire v1 không có lệnh xóa ván hay chia quyền xem, nên hai việc đó l
 - **Receipt** không lưu nguyên văn mà dựng lại từ event, gồm cả clock sample cũ và ghế lúc đó. Receipt không bao giờ bị sửa lại. Người đã mất một ghế có trong receipt thì nhận `forbidden` khi phát lại; UI bỏ receipt cũ và gọi `get_snapshot` theo quyền hiện tại (Đội A đã chốt).
 - **`sample_seq`** cấp theo khối 1024 đã ghi trước xuống đĩa, nên vẫn tăng sau khi bị tắt đột ngột.
 - **Máy:** kết quả search chỉ được dùng khi đúng lượt đã hỏi còn trên bàn, và được kiểm luật lại. Đề nghị hòa không làm máy nghĩ lại từ đầu. Máy từ chối mọi đề nghị hòa bằng một event riêng. Search hỏng ba lần trong một lượt thì Host thôi thử tới lượt khác hoặc khi mở lại ván. Không ghi được nước máy, hoặc chưa mở được search, thì mỗi giây thử lại và không tính là hỏng. Tối đa 64 ván cùng nghĩ, ván khác chờ tới lượt.
-- **Hint:** mỗi người một hint mỗi ván, tối đa 4 search cùng lúc, quá thì `busy`.
+- **Hint:** mỗi người một hint mỗi ván, tối đa 4 search cùng lúc, quá thì `busy`. Hint luôn là nước tốt nhất engine tìm được, không theo mức của ván.
+- **Thời gian nghĩ:** máy nghĩ tối đa 5 giây một nước, hint tối đa 1 giây. Ván có đồng hồ thì ít hơn, theo giờ còn lại của bên đến lượt. Các mức dưới Thiên Vương dừng theo số nút nên thường trả lời trong vài chục mili giây; muốn máy trông như đang nghĩ thì UI tự chờ thêm.
+- **Sức máy:** event tạo ván giữ điểm luyện tập của người chơi lúc đó, mỗi event nước máy giữ sức đã dùng (`strength`). `seed` của ván tính từ ID ván. Mở lại Host thì máy đi tiếp từ sức đã lưu. Wire v1 không có trường cho các số này.
+- **Điểm luyện tập** của người tạo ván tính lại từ mọi ván đã xong với máy của họ mỗi khi tạo ván với máy, theo thứ tự tạo, như Dịch Trận. Xóa ván nào thì ván đó thôi tính. Ván dưới 10 ply không tính. Ván có dùng undo hay hint **vẫn tính**, nên ai thắng nhờ hint sẽ gặp máy mạnh hơn ở ván sau. Mất chừng 30 ms cho 1.000 ván đã xong; Host chung cho nhiều người thì cần cách nhanh hơn.
+- **Bộ nhớ:** mỗi ván đang chơi với máy giữ một engine chừng 35 MB, nhiều nhất 8 ván gần nhất; ván xong hay bị xóa thì bỏ ngay. Quá 8 ván cùng lúc thì engine của ván cũ được dựng lại từ sức đã lưu; khi đó, nếu đồng hồ còn ít giờ, Auto có thể không kịp đọc lại ván và giữ nguyên sức. 64 ván cùng nghĩ một lúc cần chừng 2,3 GB.
 
 Mã lỗi ở những chỗ giao ước để ngỏ:
 
@@ -46,31 +51,33 @@ Mã lỗi ở những chỗ giao ước để ngỏ:
 `events` là lịch sử chỉ thêm; `matches` giữ trạng thái hiện tại. WAL, `synchronous = FULL`. Khi nâng version, Host chạy thử trên bản sao, replay lại mọi ván, giữ bản gốc ở `<file>.v<N>.bak`, rồi mới nâng file thật trong một transaction. Quay lại: đóng Host và đặt file `.bak` về tên cũ. Host cũ từ chối file của Host mới hơn.
 
 ## Nghiệm thu A1
-Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Luồng máy" là `tests/engine_seam.rs`: test tự tay trả nước thay engine, chỉ kiểm cách Host xử lý search, **không** tính là nghiệm thu.
+Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Máy thật" là `tests/machine.rs` và `tests/process.rs`, chạy với `tk-engine`. Cột "Luồng máy" là `tests/engine_seam.rs`: test tự tay trả nước thay engine, chỉ kiểm cách Host xử lý search, **không** tính là nghiệm thu.
 
-| Mục | Host thật | Luồng máy | Còn thiếu |
-|---|---|---|---|
-| A1-01 | Local | Có | Máy thật (B3) |
-| A1-02 | Đủ | | |
-| A1-03 | Đủ | | |
-| A1-04 | Lệnh và lần đọc cũ | Kết quả search cũ | Máy thật (B3) |
-| A1-05 | Đủ cho local, gồm tắt đột ngột | Máy không đi hai lần | Máy thật (B3) |
-| A1-06 | Đủ | | |
-| A1-07 | Đủ | | |
-| A1-08 | Hai người | Máy từ chối hòa | Máy thật (B3) |
-| A1-09 | Đủ, trừ thế khóa | Máy hết giờ | Thế khóa còn quân mà `tk-rules` chưa chứng minh được: hết giờ vẫn tính thua |
-| A1-10 | Local | Undo với máy | Máy thật (B3) |
-| A1-11 | Đủ | | |
-| A1-12 | Đủ | | |
-| A1-13 | Chỉ các mã lỗi | Có | Engine thật (B3) |
-| A1-14 | Đủ | | |
-| A1-15 | Đủ | | |
-| A1-16 | Phía Host | | UI không lùi rev (Đội A) |
-| A1-17 | `tk-host` local trên Windows/Linux trong CI | | 2 màu × 5 mức (`easy`, `medium`, `hard`, `sovereign`, `auto`) cần B3; máy thật cần Đội A |
+| Mục | Host thật | Máy thật | Luồng máy | Còn thiếu |
+|---|---|---|---|---|
+| A1-01 | Local | 2 màu × 5 mức | Có | |
+| A1-02 | Đủ | | | |
+| A1-03 | Đủ | | | |
+| A1-04 | Lệnh và lần đọc cũ | Undo và pause lúc máy đang nghĩ | Kết quả search cũ | |
+| A1-05 | Đủ cho local, gồm tắt đột ngột | Đóng, mở lại và tắt đột ngột khi máy đang nghĩ | Máy không đi hai lần | |
+| A1-06 | Đủ | | | |
+| A1-07 | Đủ | | | |
+| A1-08 | Hai người | Từ chối hòa, chiếu hết | Máy từ chối hòa | |
+| A1-09 | Đủ, trừ thế khóa | | Máy hết giờ | Thế khóa còn quân mà `tk-rules` chưa chứng minh được: hết giờ vẫn tính thua |
+| A1-10 | Local | Undo, pause | Undo với máy | |
+| A1-11 | Đủ | | | |
+| A1-12 | Đủ | | | |
+| A1-13 | Các mã lỗi | Hint và hủy hint | Có | |
+| A1-14 | Đủ | | | |
+| A1-15 | Đủ | | | |
+| A1-16 | Phía Host | | | UI không lùi rev (Đội A) |
+| A1-17 | `tk-host` local trên Windows/Linux trong CI | 2 màu × 5 mức qua `tk-host`, đồng hồ thật, trong CI | | Chạy qua UI trên thiết bị thật (Đội A) |
 
 ## Chưa có
 - **Cờ thế:** contract riêng theo quyết định ngày 30/12/2026.
-- **Engine:** `tk-engine` đã có trong repo nhưng chưa nối vào Host; "B3" trong bảng trên là chờ bước nối đó.
+- **Đo với người thật:** tỉ lệ người chơi được ở mỗi mức mới đo bằng máy giả lập người, xem README của engine.
+- **Máy hỏng:** wire v1 chưa có trường báo máy không tìm được nước sau ba lần thử; ván khi đó đứng ở lượt máy. Nước máy đến không kèm báo hiệu, UI phải đọc lại trạng thái.
+- **Host trên Web:** cần đưa đồng hồ cho engine bằng `tk_engine::use_clock`, nếu không search có hạn giờ trả `Unavailable`.
 - **Thử thật:** ngủ/thức máy (đồng hồ hệ thống có thể tính hoặc không tính lúc ngủ tùy hệ điều hành), mất điện, đĩa đầy trên phần cứng thật.
 
 ## Thư viện ngoài

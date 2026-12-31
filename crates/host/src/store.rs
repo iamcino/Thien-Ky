@@ -8,6 +8,7 @@ use std::{
 use rusqlite::{
     params, Connection, ErrorCode as Sqlite, OpenFlags, OptionalExtension, Row, Transaction,
 };
+use tk_engine::{Rating, Strength};
 use tk_protocol::{Clock, Move, Outcome, Side};
 
 use crate::{
@@ -138,6 +139,9 @@ pub struct StudyRow {
     pub result: String,
     pub variations: bool,
 }
+
+/// A shorter game says nothing about how well anybody plays.
+const LEAST_PLIES: u64 = 10;
 
 /// Entry `n` upgrades version `n` to `n + 1`. Never edit a released entry.
 const MIGRATIONS: &[&str] = &[include_str!("schema_v1.sql")];
@@ -278,6 +282,46 @@ impl Store {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    /// The practice points of `creator`, from all their finished matches against
+    /// the machine in the order in which these began. A deleted match does not
+    /// count any more, nor does one that cannot be read.
+    pub fn rating(&self, creator: &str) -> Result<Rating> {
+        let mut query = self.0.prepare(
+            "SELECT m.settings, last.winner,
+                    (SELECT count(move) - sum(undone) FROM events WHERE match_id = m.id),
+                    (SELECT avg(iif(json_valid(body), json_extract(body, '$.strength'), NULL))
+                     FROM events WHERE match_id = m.id AND actor IS NULL)
+             FROM matches m JOIN events last ON last.match_id = m.id AND last.rev = m.rev
+             WHERE m.creator = ?1 AND last.reason IS NOT NULL
+             ORDER BY m.rowid",
+        )?;
+        let games = query.query_map([creator], |r| {
+            let settings: String = r.get(0)?;
+            let settings = serde_json::from_str(&settings).ok();
+            let settings = settings.and_then(wire::settings_from);
+            let winner = opt_parsed(r, 1, wire::side_from)?;
+            Ok((settings, winner, uint(r, 2)?, r.get::<_, Option<f64>>(3)?))
+        })?;
+        let mut rating = Rating::default();
+        for game in games {
+            let (settings, winner, plies, strength) = game?;
+            let machine = settings.and_then(|s| s.machine_side());
+            let (Some(machine), Some(strength)) = (machine, strength) else {
+                continue;
+            };
+            if plies < LEAST_PLIES {
+                continue;
+            }
+            let half = match winner {
+                None => 1,
+                Some(winner) if winner == machine => 0,
+                Some(_) => 2,
+            };
+            rating = rating.after(Strength::new(strength.round() as i32), half);
+        }
+        Ok(rating)
     }
 
     /// Events up to and including `rev`, oldest first.
