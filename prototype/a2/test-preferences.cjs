@@ -1,0 +1,15 @@
+"use strict";
+const assert=require("node:assert/strict"),P=require("./preferences.js");
+const d=P.defaults(true);
+assert.deepEqual(d,{version:1,lang:"vi",theme:"dark",board:"wood",piece:"boxwood",tilt:30,contrast:true});
+for(const bad of [null,"", "bad", "[]", '{"version":2,"lang":"en"}',"x".repeat(1025)])assert.deepEqual(P.decode(bad,d),d);
+const v={version:1,lang:"en",theme:"light",board:"slate",piece:"metal",tilt:40,contrast:false,match:{},clock:1,request_id:"secret"};
+const want={version:1,lang:"en",theme:"light",board:"slate",piece:"metal",tilt:40,contrast:false};
+assert.deepEqual(P.normalize(v,d),want);
+assert.deepEqual(P.normalize({version:1,lang:"bad",theme:2,board:"__proto__",piece:"other",tilt:"40",contrast:"false"},d),d);
+const map=new Map(),store={getItem:k=>map.get(k),setItem:(k,v)=>map.set(k,v)};
+assert.equal(P.write(store,v,d),true);assert.deepEqual(P.read(store,d),{value:want,available:true});assert.equal(map.size,1);assert.deepEqual(JSON.parse(map.get(P.KEY)),want);
+assert.deepEqual(P.read(null,d),{value:d,available:false});assert.equal(P.write(null,v,d),false);
+const blocked={getItem(){throw new Error("blocked")},setItem(){throw new Error("quota")}};
+assert.deepEqual(P.read(blocked,d),{value:d,available:false});assert.equal(P.write(blocked,v,d),false);
+console.log("PASS versioned appearance whitelist, malformed/oversize, exact allowed keys, no match/clock/id, missing/blocked store");

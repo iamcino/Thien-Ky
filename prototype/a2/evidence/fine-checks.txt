@@ -1,0 +1,10 @@
+PASS K triangles 11128 height 1.8 base ratio 0.478
+PASS Q triangles 12408 height 1.62 base ratio 0.481
+PASS B triangles 17328 height 1.46 base ratio 0.479
+PASS N triangles 13652 height 1.359 base ratio 0.508
+PASS R triangles 10200 height 1.224 base ratio 0.52
+PASS P triangles 9504 height 1.035 base ratio 0.493
+PASS height order K>Q>B>N>R>P; base ratio near 40–50% design target
+PASS 48 distinct, valid RGBA PNGs; supersampled 280x406
+PASS smooth interpolated normal map
+9 fine geometry/asset checks passed.
