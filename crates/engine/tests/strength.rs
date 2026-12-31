@@ -325,6 +325,45 @@ fn a_glance_that_cannot_be_checked_is_not_played() {
     assert_eq!(moves.len(), 1);
 }
 
+/// An aim ends a search with a single move after one round. The check of a glanced
+/// move is such a search, and must be as good as without a clock.
+#[test]
+fn a_clock_does_not_weaken_the_check() {
+    let limits = |aim| Limits {
+        aim,
+        ..nodes(100_000)
+    };
+    let mut rival = Rival::new(1 << 20);
+    for fen in [
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5",
+        "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 0 3",
+        "6k1/5p2/6p1/8/8/5PP1/R5K1/8 w - - 0 1",
+    ] {
+        let line = line(fen);
+        for seed in 0..40 {
+            let [plain, timed] = [None, Some(Duration::from_secs(600))].map(|aim| {
+                rival.new_game();
+                let stop = StopToken::default();
+                let options = Options::default();
+                match rival.choose(
+                    &line,
+                    None,
+                    Strength::new(0),
+                    seed,
+                    limits(aim),
+                    options,
+                    &stop,
+                    |_| {},
+                ) {
+                    Finish::Best { mv, report, .. } => (mv, report.value),
+                    Finish::NoMove => panic!("no move"),
+                }
+            });
+            assert_eq!(timed, plain, "{fen}, seed {seed}");
+        }
+    }
+}
+
 #[test]
 fn a_new_machine_reads_a_long_game_within_its_time() {
     let long = record(Strength::new(900), 2, 160);

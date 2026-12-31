@@ -178,7 +178,7 @@ impl Rival {
         }
         let mut wanted = first;
         if glances {
-            let look = rest(spent, GLANCE);
+            let look = whole(rest(spent, GLANCE));
             let (glanced, nodes) = self.glance(line, only, manner, luck, look, stop);
             spent += nodes;
             wanted = glanced.unwrap_or(first);
@@ -194,7 +194,7 @@ impl Rival {
         let check = manner.nodes.max(CHECK);
         let mut weigh = |only: Option<&[Move]>, spent: &mut u64| {
             self.glancer.new_game();
-            let look = rest(*spent, check);
+            let look = whole(rest(*spent, check));
             match self.glancer.search(line, only, look, plain, stop, |_| {}) {
                 Finish::Best {
                     mv,
@@ -202,8 +202,10 @@ impl Rival {
                     cancelled,
                 } => {
                     *spent += report.nodes;
-                    // Without a finished round there is nothing to go by.
-                    (report.depth > 0 && !cancelled).then_some((mv, report))
+                    // Without a finished round there is nothing to go by, and one
+                    // cut short by the clock is not weighed with the same care.
+                    let late = limits.time.is_some_and(|time| started.passed(time));
+                    (report.depth > 0 && !cancelled && !late).then_some((mv, report))
                 }
                 Finish::NoMove => None,
             }
@@ -295,6 +297,16 @@ impl Rival {
             Finish::Best { mv, report, .. } => (Some(mv), report.nodes),
             Finish::NoMove => (None, 0),
         }
+    }
+}
+
+/// The same limits without what ends a search early once its move is clear. With a
+/// single move to look at that would be after one round, and here its score counts.
+fn whole(limits: Limits) -> Limits {
+    Limits {
+        aim: None,
+        mate: None,
+        ..limits
     }
 }
 
