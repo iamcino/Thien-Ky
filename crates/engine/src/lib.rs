@@ -16,6 +16,7 @@ mod strength;
 mod style;
 mod table;
 mod tune;
+mod watch;
 
 pub use clock::{Clock, Share};
 pub use eval::{evaluate_position, EVAL_VERSION};
@@ -27,3 +28,4 @@ pub use search::{mate_distance, Finish, Limits, Options, Report, Searcher, MATE,
 pub use strength::{Manner, Rival, Strength};
 pub use style::{Advice, Style};
 pub use tune::Tune;
+pub use watch::{has_clock, use_clock, Now};

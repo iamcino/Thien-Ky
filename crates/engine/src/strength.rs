@@ -12,14 +12,13 @@
 //! The scheme and the shape of these numbers come from `gentle.rs` and `level.rs`
 //! of Dịch Trận (d11c2b2). The scale is measured anew for chess, the limits on a
 //! glanced move are tighter, and [`Auto`] adjusting during a game is new.
-use std::time::Instant;
-
 use tk_protocol::Move;
 use tk_search_api::StopToken;
 
 use crate::{
     mate_distance,
     search::{mix, Finish, Limits, Options, Report, Searcher},
+    watch::Watch,
     Line, Style,
 };
 
@@ -150,7 +149,7 @@ impl Rival {
             // Style needs a deep search first and would only take nodes from it.
             options.tune.style = 0;
         }
-        let started = Instant::now();
+        let started = Watch::start();
         let mut spent = 0;
         // What is left for all that comes after the search.
         let rest = |spent: u64, most: u64| Limits {
@@ -309,7 +308,7 @@ fn least(top: i32, slack: i32) -> i32 {
 }
 
 /// The result of several searches together.
-fn together(finish: Finish, nodes: u64, started: Instant, stop: &StopToken) -> Finish {
+fn together(finish: Finish, nodes: u64, started: Watch, stop: &StopToken) -> Finish {
     match finish {
         Finish::Best { mv, report, .. } => Finish::Best {
             mv,

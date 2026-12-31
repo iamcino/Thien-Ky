@@ -1,13 +1,13 @@
 //! The seam to the Host: one engine behind `tk-search-api`.
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tk_protocol::Move;
 use tk_rules::{opponent, Game};
 use tk_search_api::{Budget, Score, SearchEngine, SearchError, StopToken};
 
 use crate::{
-    mate_distance, search::mix, Finish, Judge, Level, Limits, Line, Options, Rating, Rival,
-    Searcher, Strength,
+    has_clock, mate_distance, search::mix, watch::Watch, Finish, Judge, Level, Limits, Line,
+    Options, Rating, Rival, Searcher, Strength,
 };
 
 /// Names the evaluation and search in every report. Change it with either.
@@ -55,7 +55,8 @@ impl SearchEngine for Player {
 
     /// A finished game has no best move. `Cancelled` only when the token was set
     /// before the search began; later the best move so far comes back with
-    /// `stopped` set.
+    /// `stopped` set. `Unavailable` for a budget in time where there is no clock,
+    /// see [`crate::use_clock`].
     fn search(
         &mut self,
         game: &Game,
@@ -68,7 +69,7 @@ impl SearchEngine for Player {
         // Empty once the game is over, one move when a claim made it binding.
         let roots = game.legal_moves();
         let line = Line::from(game);
-        let limits = limits(budget, self.threads);
+        let limits = limits(budget, self.threads)?;
         let finish = self
             .searcher
             .search(&line, Some(&roots), limits, self.options, stop, |_| {});
@@ -149,8 +150,8 @@ impl SearchEngine for Machine {
         if stop.cancelled() {
             return Err(SearchError::Cancelled);
         }
-        let started = Instant::now();
-        let mut limits = limits(budget, self.threads);
+        let started = Watch::start();
+        let mut limits = limits(budget, self.threads)?;
         let line = Line::from(game);
         let roots = game.legal_moves();
         if roots.is_empty() {
@@ -205,16 +206,17 @@ fn with_style(seed: u64) -> Options {
     options
 }
 
-fn limits(budget: Budget, threads: usize) -> Limits {
+fn limits(budget: Budget, threads: usize) -> Result<Limits, SearchError> {
     let mut limits = Limits {
         threads,
         ..Limits::default()
     };
     match budget {
         Budget::Nodes(nodes) => limits.nodes = nodes.get(),
+        Budget::Millis(_) if !has_clock() => return Err(SearchError::Unavailable),
         Budget::Millis(ms) => limits.time = Some(Duration::from_millis(ms.get())),
     }
-    limits
+    Ok(limits)
 }
 
 fn report(game: &Game, finish: Finish) -> tk_search_api::Report<Move> {

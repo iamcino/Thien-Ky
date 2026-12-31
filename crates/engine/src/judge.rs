@@ -3,7 +3,7 @@
 //! Everything here follows from the moves of the game alone. So the same game
 //! always gives the same reading, also after a move was taken back or the
 //! program was started again.
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tk_protocol::Side;
 use tk_search_api::StopToken;
@@ -11,6 +11,7 @@ use tk_search_api::StopToken;
 use crate::{
     mate_distance,
     search::{Finish, Limits, Options, Searcher},
+    watch::Watch,
     Line,
 };
 
@@ -66,7 +67,7 @@ impl Judge {
         time: Option<Duration>,
         stop: &StopToken,
     ) -> bool {
-        let started = Instant::now();
+        let started = Watch::start();
         let over = || time.is_some_and(|time| started.elapsed() + ONE > time);
         let mut at = Line::new(line.start().clone());
         let known = match self.read.take() {
