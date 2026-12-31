@@ -10,6 +10,7 @@ Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy
 | `Level`, `Rating`, `Strength` | Năm mức, điểm luyện tập của người chơi, sức của máy |
 | `Style` | Chọn nước khó đáp trong các nước gần ngang nhau |
 | `Judge` | Đọc mỗi nước của người chơi mất bao nhiêu điểm |
+| `review` | Chấm từng nước của một ván đã xong: mất bao nhiêu, xếp loại, chỗ lỡ chiếu hết, bước ngoặt, chất lượng theo giai đoạn |
 | `Clock::share` | Chia đồng hồ cho một nước |
 | `evaluate_position` | Điểm tĩnh, nhìn từ bên đến lượt |
 | `Options`, `Tune` | Bật tắt từng phần và các con số, để đo |
@@ -98,7 +99,7 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 | `trap.rs`, `weave.rs` | `style.rs`, `sight.rs` | Mang cách làm và các con số ban đầu; phần nhìn bàn cờ viết mới. Hai kỹ năng ngồi sang ghế đối phương bên đó đang tắt nên chưa mang |
 | `path.rs` | chưa có | Bên đó đang tắt; để sau |
 | `gentle.rs`, `level.rs` | `strength.rs`, `level.rs`, `judge.rs` | Mang cách làm; thang sức đo lại, nước nhìn vội bị giới hạn chặt hơn, Auto trong ván viết mới |
-| `review.rs`, `scoring.rs` | chưa có | Ở PR riêng |
+| `review.rs`, `scoring.rs` | `review.rs`, `scoring.rs` | Mang cách chấm; mốc điểm đặt lại cho cờ vua. Chưa có giao ước để UI gọi, và phần điểm Giải thế chờ cờ thế |
 | `puzzle/`, `known.rs`, `tactics.rs`, `bin/puzzle.rs` | chưa có | Sau; cờ thế chờ giao ước riêng. Kho thế cờ tướng không dùng được |
 | `plan.rs` | chưa có | Sau, kho khai cuộc tự dựng |
 | `shapes.rs` | chưa có | Sau, cần ván tự đấu để học |
