@@ -2,7 +2,10 @@
 //! single test, for it changes the clock of the whole program.
 use std::{
     num::NonZeroU64,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 
@@ -12,11 +15,19 @@ use tk_rules::{Game, Position};
 use tk_search_api::{Budget, SearchEngine, StopToken};
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
+/// A search to cancel, and at which tick.
+static CANCEL: Mutex<Option<(u64, StopToken)>> = Mutex::new(None);
 
 /// A millisecond goes by whenever somebody looks. A search looks every 64 nodes, so
 /// one of the two that judge a move takes about a hundred.
 fn now() -> Duration {
-    Duration::from_millis(TICKS.fetch_add(1, Ordering::Relaxed))
+    let tick = TICKS.fetch_add(1, Ordering::Relaxed);
+    if let Some((at, stop)) = &*CANCEL.lock().unwrap() {
+        if tick >= *at {
+            stop.cancel();
+        }
+    }
+    Duration::from_millis(tick)
 }
 
 const MOVES: &str = "e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d3 h7h6 e1g1 a7a6 f1e1 g7g5 c2c3 g5g4";
@@ -161,4 +172,25 @@ fn a_slow_machine_keeps_its_time() {
         }
     }
     assert!(halves > 100, "{halves}");
+
+    // A cancel while Auto still reads the player. The move owed then is a small
+    // search on one thread, however many the machine may use.
+    let owed = |threads, after| {
+        let mut machine =
+            Machine::new(1 << 20, Level::Auto, Rating::default(), 1).with_threads(threads);
+        let stop = StopToken::default();
+        let at = TICKS.load(Ordering::Relaxed) + after;
+        *CANCEL.lock().unwrap() = Some((at, stop.clone()));
+        let budget = Budget::Millis(NonZeroU64::new(10_000).unwrap());
+        let report = machine.search(&game, budget, &stop).unwrap();
+        *CANCEL.lock().unwrap() = None;
+        report
+    };
+    for after in [5, 50, 150] {
+        let one = owed(1, after);
+        assert!(one.stopped && one.depth > 0 && one.nodes <= 2_000);
+        for threads in [2, 8, 8, 8, 32] {
+            assert_eq!(owed(threads, after), one, "{threads} threads, {after} ms");
+        }
+    }
 }

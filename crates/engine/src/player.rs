@@ -178,9 +178,11 @@ impl SearchEngine for Machine {
             .map(|time| time.saturating_sub(started.elapsed()));
         if stop.cancelled() {
             // Nothing was searched yet, but a move is owed. This takes a few
-            // milliseconds and nothing that waits for the cancel notices.
+            // milliseconds and nothing that waits for the cancel notices. Starting
+            // threads would take longer than that.
             let owed = Limits {
                 nodes: limits.nodes.min(OWED),
+                threads: 1,
                 ..limits
             };
             let finish = self.rival.quick(&line, &roots, owed);
