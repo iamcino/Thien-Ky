@@ -11,20 +11,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [engine, plain]
-        copy: [1, 2, 3, 4]
+        kind: [headless, window]
+        ways: ['session', 'host_left_open', 'host_closed_first,journal']
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download ${{ matrix.host == 'engine' && '53093571407' || '53092065743' }} --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built
-      - if: matrix.host == 'plain'
-        run: mv trials/plain/*.mjs crates/host-web/web/
+        run: gh run download 53092065743 --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built && cp trials/plain/*.mjs crates/host-web/web/
       - env:
           TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
-        run: |
-          xvfb-run -a node trials/pr19/visits.mjs 'pkill -9 chrome' google-chrome --user-data-dir=/tmp/chrome-19 --no-first-run --no-default-browser-check
+        run: timeout 420 xvfb-run -a node trials/pr19/leave.mjs google-chrome 60 ${{ matrix.ways }} ${{ matrix.kind == 'headless' && '--headless=new' || '' }}
