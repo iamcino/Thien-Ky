@@ -79,7 +79,7 @@ async function openFile(file) {
 // A Worker may start others. They end with it.
 function startEngine() {
   const worker = new Worker(new URL('./engine-worker.mjs', import.meta.url), {type: 'module'});
-  worker.postMessage({type: 'open', module: program});
+  try { worker.postMessage({type: 'open', module: program}); } catch (e) { worker.terminate(); throw e; }
   return worker;
 }
 
@@ -98,7 +98,7 @@ function why(e) {
 
 async function open({module, actor}) {
   program = module;
-  engines = new Engines(startEngine, found);
+  engines = new Engines(startEngine, found, note);
   const refuse = (reason) => { host = null; closeFiles(); postMessage({type: 'refused', why: reason}); };
   try { await openFiles(); } catch (e) { note(e); return refuse(why(e)); }
   const {exports} = await WebAssembly.instantiate(module, imports);

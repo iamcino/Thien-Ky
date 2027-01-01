@@ -27,6 +27,8 @@ async function think({ask, late_ms}) {
   engine.think(late_ms);
 }
 
+// The program did not survive the way here.
+globalThis.onmessageerror = () => postMessage(null);
 globalThis.onmessage = ({data}) => {
   (data.type === 'open' ? open : think)(data).catch((e) => { console.warn('tk-engine:', e); postMessage(null); });
 };

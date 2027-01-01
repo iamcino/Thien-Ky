@@ -4,17 +4,23 @@
 // gets to know the match it plays, and hints share one. A search cannot be
 // stopped from outside, so cancelling one ends its Worker; the next search for
 // that match starts a new one.
+//
+// Nothing that goes wrong with such a Worker may reach the Host: the search has
+// failed then, and that is all. So nothing is thrown from here, and `found` is
+// never called from within `search`, where the Host is still at work.
 /// Each takes some 35 MB once it has searched.
 const MOST = 3;
 /// A Worker that gives no sign of itself by then is broken: its file may never
-/// have come. How long it thinks after that is the search's own affair.
-const TIMEOUT = 10_000;
+/// have come. How long it thinks after that is the search's own affair. The page
+/// waits ten seconds for an answer, so a hint can still get one.
+const TIMEOUT = 8_000;
 
 export class Engines {
-  #workers = new Map(); #start; #found;
+  #workers = new Map(); #start; #found; #complain;
   /// `start` makes a Worker. `found(id, text)` gets every result, once, unless
   /// the search was cancelled; the text is empty if the search failed.
-  constructor(start, found) { this.#start = start; this.#found = found; }
+  /// `complain` hears why.
+  constructor(start, found, complain = () => {}) { this.#start = start; this.#found = found; this.#complain = complain; }
 
   /// `false` if all Workers are busy. The Host then tries again a second later.
   search(id, key, ask) {
@@ -26,7 +32,7 @@ export class Engines {
     // A new Worker takes a while to come, and the player's clock does not wait.
     // Only this clock can tell how long: no two Workers need agree on the time.
     const asked = performance.now();
-    known.send = () => known.worker.postMessage({type: 'think', ask, late_ms: performance.now() - asked});
+    known.send = () => this.#attempt(key, known, () => known.worker.postMessage({type: 'think', ask, late_ms: performance.now() - asked}));
     if (known.ready) known.send();
     return true;
   }
@@ -43,29 +49,45 @@ export class Engines {
       if (!idle) return null;
       this.#end(idle[0]);
     }
-    const known = {worker: this.#start(), id: null, ready: false};
-    known.timer = setTimeout(() => this.#done(key, known, null), TIMEOUT);
-    known.worker.onmessage = ({data}) => {
-      if (this.#workers.get(key) !== known) return; // ended meanwhile
-      clearTimeout(known.timer);
-      if (data !== 'ready') return this.#done(key, known, data);
-      known.ready = true; known.send();
-    };
-    known.worker.onerror = (e) => { e.preventDefault?.(); this.#done(key, known, null); };
+    const known = {worker: null, id: null, ready: false};
     this.#workers.set(key, known);
+    known.timer = setTimeout(() => this.#broken(key, known, 'no sign of it in time'), TIMEOUT);
+    this.#attempt(key, known, () => {
+      const worker = known.worker = this.#start();
+      worker.onmessage = ({data}) => {
+        if (this.#workers.get(key) !== known) return; // ended meanwhile
+        clearTimeout(known.timer);
+        if (data === null) return this.#broken(key, known, 'it cannot go on');
+        if (data !== 'ready') return this.#done(known, data);
+        known.ready = true; known.send();
+      };
+      // Unless it is prevented, an error goes on to the page, as the Host's own.
+      worker.onerror = (e) => { e.preventDefault?.(); this.#broken(key, known, e.message || 'it cannot run'); };
+      worker.onmessageerror = () => this.#broken(key, known, 'nobody can read what it says');
+    });
     return known;
   }
-  /// `null` says that the Worker is broken.
-  #done(key, known, text) {
+  /// If this fails the Worker is broken, but the Host hears of it only later.
+  #attempt(key, known, action) {
+    try { action(); } catch (e) {
+      clearTimeout(known.timer);
+      known.timer = setTimeout(() => this.#broken(key, known, e), 0);
+    }
+  }
+  #broken(key, known, why) {
     if (this.#workers.get(key) !== known) return; // ended meanwhile
+    this.#complain(`tk-engine: ${why}`);
+    this.#end(key);
+    this.#done(known, '');
+  }
+  #done(known, text) {
     const {id} = known;
     known.id = null;
-    if (text === null) this.#end(key);
-    if (id !== null) this.#found(id, text ?? '');
+    if (id !== null) this.#found(id, text);
   }
   #end(key) {
     const known = this.#workers.get(key);
-    clearTimeout(known?.timer); known?.worker.terminate();
+    clearTimeout(known?.timer); known?.worker?.terminate();
     this.#workers.delete(key);
   }
 }

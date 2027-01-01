@@ -59,7 +59,7 @@ Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` l
 ## Engine
 - **Mỗi ván với máy một Worker**, vì engine nhớ ván đang chơi; hint dùng chung một Worker. Nhiều nhất ba Worker, cái rảnh lâu nhất nhường chỗ. Cả ba đang bận thì máy thử lại sau một giây, hint trả `unavailable`. Mỗi Worker dùng chừng 35 MB khi đã nghĩ.
 - **Hủy là tắt Worker**, không cần chờ và không cần `SharedArrayBuffer`. Undo lúc máy đang nghĩ thì máy bắt đầu lại từ sức đã lưu trong ván, và phải làm quen lại với lối chơi của đối thủ. Undo lúc tới lượt người thì không mất gì.
-- **Worker engine chết** thì Host tìm lại, ba lần cho một lượt như bản native.
+- **Worker engine hỏng kiểu gì cũng không làm dừng Host**: không tạo được, không tải được, 8 giây không lên, không gửi được thế cờ, hay lỗi lúc nghĩ. Lần tìm đó coi như thất bại: hint trả `unavailable`, máy thử lại, ba lần cho một lượt như bản native. Ván local đi tiếp. Lý do tới `onnote`, mở đầu bằng `tk-engine:`.
 - Thời gian mở Worker được trừ vào giờ của bên đang đi trước khi engine chia giờ. Worker của Host đo khoảng đó bằng đồng hồ của chính nó, vì hai Worker có thể hiểu giờ khác nhau.
 
 ## Giữ ván an toàn
@@ -84,9 +84,9 @@ node crates/host-web/tests/chrome.mjs google-chrome
 node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ ...   # Firefox, Safari
 ```
 - `host-worker.test.mjs` chạy dưới Node, **không** phải trình duyệt: WASM và SQLite thật, ổ đĩa giả có thể hết chỗ và mất điện ở bất kỳ bước ghi nào. Phần chưa `flush` lúc đó có thể còn, mất hoặc còn một nửa. Sau 400 lần mất điện, mọi receipt đã trả vẫn còn nguyên và không lệnh nào được làm hai lần.
-- `engines.test.mjs` cũng chạy dưới Node, mỗi Worker là một luồng: máy chơi tới hết ván ở 2 màu × 5 mức, hint, hủy hint, undo và sập giữa lúc máy đang nghĩ.
+- `engines.test.mjs` cũng chạy dưới Node, mỗi Worker là một luồng: máy chơi tới hết ván ở 2 màu × 5 mức, hint, hủy hint, undo và sập giữa lúc máy đang nghĩ, Worker engine hỏng theo sáu kiểu.
 - `browser-host.test.mjs` cũng chạy dưới Node, với trình duyệt giả và đồng hồ giả: tải treo trước hay giữa chừng, tải chậm, sai file, Worker không lên, rời trang ở từng bước.
-- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván qua session của `clients/web`, ván với máy tới hết ở 2 màu × 5 mức, tải file bị treo, đứt hay sai, tải lại trang giữa lúc gửi lệnh, hai tab, hết chỗ lưu, tắt ngang cả trình duyệt.
+- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván qua session của `clients/web`, ván với máy tới hết ở 2 màu × 5 mức, file engine thiếu hoặc hỏng, tải file bị treo, đứt hay sai, tải lại trang giữa lúc gửi lệnh, hai tab, hết chỗ lưu, tắt ngang cả trình duyệt.
 - `visits.mjs` mở trang trong trình duyệt bất kỳ rồi để trang tự chạy và báo về.
 
 ## Chưa có

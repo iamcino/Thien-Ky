@@ -68,6 +68,7 @@ const checks = {
     await b.kill(); return results;
   },
   async machine(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('machine'); await b.kill(); return result; },
+  async no_engine(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('no_engine'); await b.kill(); return result; },
   async trouble(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('trouble'); await b.kill(); return result; },
   async two_tabs(profile) {
     const b = await Browser.start(profile), one = await b.tab(), two = await b.tab();
