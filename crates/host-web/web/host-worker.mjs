@@ -79,11 +79,12 @@ function why(e) {
   return 'storage_blocked'; // SecurityError, or a browser without OPFS
 }
 
-async function open(module) {
+async function open({module, actor}) {
   const refuse = (reason) => { host = null; closeFiles(); postMessage({type: 'refused', why: reason}); };
   try { await openFiles(); } catch (e) { note(e); return refuse(why(e)); }
   const {exports} = await WebAssembly.instantiate(module, imports);
   host = exports;
+  give(actor);
   const refused = REFUSED[host.open()];
   if (refused) return refuse(refused);
   postMessage({type: 'ready'});
@@ -111,11 +112,15 @@ function dead(e) {
   postMessage({type: 'dead'});
 }
 
+/// Puts a text where the next call into the Host looks for it.
+function give(text) {
+  const bytes = new TextEncoder().encode(text), at = host.room(bytes.length);
+  memory(at, bytes.length).set(bytes);
+}
+
 const actions = {
   message({call, text}) {
-    const bytes = new TextEncoder().encode(text);
-    const at = host.room(bytes.length);
-    memory(at, bytes.length).set(bytes);
+    give(text);
     if (!host.message(call)) postMessage({type: 'rejected', call});
     pump();
   },
@@ -130,6 +135,6 @@ const actions = {
 };
 
 globalThis.onmessage = ({data}) => {
-  if (data.type === 'open') open(data.module).catch(dead);
+  if (data.type === 'open') open(data).catch(dead);
   else if (host) guarded(actions[data.type])(data);
 };

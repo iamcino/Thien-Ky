@@ -1,7 +1,7 @@
 // What the tests do inside a page. `chrome.mjs` and `visits.mjs` call it. The
-// MatchClient is the one the site uses.
-import {BrowserHost, HostRefused} from '../web/browser-host.mjs';
-import {MatchClient} from '../../../clients/web/match-client.mjs';
+// session and its client are the ones the site uses.
+import {browserHost} from '../web/browser-host.mjs';
+import {openLocalBrowserSession} from '../../../clients/web/browser-session.mjs';
 
 const text = (x) => JSON.stringify(x);
 const same = (a, b, why) => { if (text(a) !== text(b)) throw Error(`${why}: ${text(a)} is not ${text(b)}`); };
@@ -11,56 +11,51 @@ const settings = (initial_ms = 300_000) => ({mode: {type: 'local'}, policy: {rul
 const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
 const command = (match_id, rev, uci, request_id = `m${rev}`) => ({version: 1, type: 'command', request_id, match_id, expected_rev: rev, as_side: rev % 2 ? 'black' : 'white', command: {type: 'play', uci}});
 
-let host = null, lost = null;
-const notes = [];
-async function open(options) {
-  const opened = await BrowserHost.open('/tk_host_web.wasm', options);
-  opened.onlost = (why) => { lost = why; };
-  opened.onnote = (note) => notes.push(note);
-  lost = null;
-  return host = opened;
+/// `way` may stand between the client and the Host.
+let session = null, host = null, left = 0, way = null;
+const notes = [], real = browserHost('/tk_host_web.wasm', {onleft: () => left++, onnote: (note) => notes.push(note)});
+async function open(openHost = real) {
+  way = null;
+  const opened = await openLocalBrowserSession('player-1', async (actor) => {
+    host = await openHost(actor);
+    return {exchange: (request) => way ? way(request) : host.exchange(request), close: () => host.close()};
+  });
+  return session = opened;
 }
 const ask = (type, body = {}) => host.exchange({version: 1, type, request_id: crypto.randomUUID(), ...body});
-const refusal = (e) => e instanceof HostRefused ? e.why : String(e.stack ?? e);
+const refusal = (e) => e.why ?? String(e.stack ?? e);
 
 const page = window.page = {
   // As `clients/web/host-smoke.mjs` does it with the native Host.
   async flow() {
-    await open();
-    let lose = false, sent = null;
-    const exchange = async (request) => {
-      const answer = await host.exchange(request);
-      if (lose) { lose = false; sent = request; throw Error('receipt lost'); }
-      return answer;
-    };
-    let c = new MatchClient(exchange, {journal: host.journal});
+    let c = (await open()).client, sent = null;
     await c.create(settings());
     const id = c.matchId;
     same([c.snapshot.rev, c.snapshot.legal_moves.length], [0, 20], 'a new match');
-    lose = true;
+    way = async (request) => { await host.exchange(request); sent = request; way = null; throw Error('receipt lost'); };
     await fails(() => c.command('white', {type: 'play', uci: 'e2e4'}), 'the lost receipt');
-    same(await host.journal.load(), sent, 'the journal keeps what is not settled');
     const crashed = ask('get_snapshot', {match_id: id}).catch(() => null);
     host.crash(); // no goodbye, as when a tab dies
     await crashed;
-    c = new MatchClient(exchange, {journal: host.journal});
-    await c.restorePending(); await c.poll();
-    same([c.snapshot.rev, c.playable], [1, false], 'the move had been stored');
+    await c.poll();
+    same([c.snapshot.rev, c.playable], [1, false], 'started anew, and the move had been stored');
+    await session.close();
+    c = (await open()).client;
+    same(c.pending?.request_id, sent.request_id, 'the journal keeps what is not settled');
     const first = await c.retry();
-    same([first.snapshot.rev, await host.journal.load()], [1, null], 'played once');
+    same([first.snapshot.rev, c.pending], [1, null], 'played once');
     same(await host.exchange(sent), first, 'the same receipt every time');
     same((await host.exchange({...sent, as_side: 'black'})).code, 'request_conflict', 'one ID, one request');
     await c.poll();
     await c.command('black', {type: 'play', uci: 'e7e5'});
     same((await c.readPly(0)).fen, c.snapshot.initial_fen, 'an earlier position'); c.live();
     await c.command('white', {type: 'pause'}); await c.command('white', {type: 'resume'});
-    const before = c.snapshot;
-    same([await host.close(), await host.close()], [true, false], 'closed once');
+    const before = c.snapshot, flying = [1, 2, 3].map(() => c.poll().catch(String));
+    await Promise.all([session.close(), host.close()]);
+    await Promise.all(flying);
     await fails(() => host.exchange(sent), 'a closed Host');
-    await fails(() => host.journal.load(), 'the journal of a closed Host');
-    await open();
-    const again = new MatchClient(host.exchange); await again.open(id);
-    same([again.snapshot.rev, again.snapshot.fen], [before.rev, before.fen], 'opened again');
+    const again = (await open()).client; await again.open(id);
+    same([again.pending, again.snapshot.rev, again.snapshot.fen], [null, before.rev, before.fen], 'opened again');
     if (!(again.snapshot.clock.sample_seq > before.clock.sample_seq)) throw Error('sample_seq went back');
     await again.command('white', {type: 'undo'});
     same(again.snapshot.history.length, 1, 'undo');
@@ -70,13 +65,26 @@ const page = window.page = {
     const study = await ask('import_pgn', {pgn: pgn.pgn});
     same((await ask('get_study', {study_id: study.study_id})).type, 'study', 'PGN out and in');
     await fails(() => host.exchange({version: 1}), 'no wire message');
-    await host.close();
-    same([notes.filter((note) => !note.includes('a crash for the tests')), lost], [[], null], 'nothing to complain about');
+    await session.close();
+    same([notes.filter((note) => !note.includes('a crash for the tests')), left], [[], 0], 'nothing to complain about');
+  },
+  // What a refusal looks like through the session, which is free again after it.
+  async refused() {
+    const other = await real('player-1');
+    const why = await open().catch((e) => [e.name, e.why]);
+    await other.close();
+    same(why, ['HostRefused', 'in_use'], 'two Hosts');
+    await open();
+    const id = (await session.client.create(settings())).snapshot.match_id;
+    await session.close();
+    const stranger = await real('player-2');
+    const answer = await stranger.exchange({version: 1, type: 'get_snapshot', request_id: 'r', match_id: id});
+    await stranger.close();
+    same(answer.code, 'forbidden', 'the key of the session is who plays');
   },
   // One local match from the first move to mate, each move on the disk.
   async whole_match() {
-    await open();
-    const c = new MatchClient(host.exchange, {journal: host.journal});
+    const c = (await open()).client;
     await c.create(settings());
     const moves = 'e2e4 e7e5 g1f3 d7d6 d2d4 c8g4 d4e5 g4f3 d1f3 d6e5 f1c4 g8f6 f3b3 d8e7 b1c3 c7c6 c1g5 b7b5 c3b5 c6b5 c4b5 b8d7 e1c1 a8d8 d1d7 d8d7 h1d1 e7e6 b5d7 f6d7 b3b8 d7b8 d1d8'.split(' ');
     const times = [];
@@ -87,26 +95,9 @@ const page = window.page = {
       times.push(performance.now() - started);
     }
     same([c.snapshot.outcome.reason, c.snapshot.history.length], ['checkmate', moves.length], 'mate');
-    await host.close();
+    await session.close();
     times.sort((a, b) => a - b);
     return {move_ms: [times[Math.floor(times.length / 2)], times.at(-1)].map((ms) => +ms.toFixed(1))};
-  },
-  async journal() {
-    await open();
-    const {journal} = host, one = command('m', 0, 'e2e4', 'one'), two = command('m', 0, 'd2d4', 'two');
-    same(await journal.load(), null, 'empty');
-    await journal.clear('one');
-    await journal.save(one); await journal.save(one);
-    await fails(() => journal.save(two), 'a second request');
-    await fails(() => journal.clear('two'), 'another ID');
-    same(await journal.load(), one, 'still the first');
-    await host.close();
-    await fails(() => journal.save(one), 'closed');
-    await open();
-    same(await host.journal.load(), one, 'still there');
-    await host.journal.clear('one');
-    same(await host.journal.load(), null, 'cleared');
-    await host.close();
   },
   // The Host ends a match by itself when time is up.
   async flag() {
@@ -114,7 +105,7 @@ const page = window.page = {
     const {snapshot: {match_id}} = await ask('create_match', {settings: settings(500)});
     await sleep(1000);
     const {snapshot: s} = await ask('get_snapshot', {match_id});
-    await host.close();
+    await session.close();
     same([s.rev, s.outcome?.reason, s.clock.white_ms], [1, 'timeout', 0], 'flag');
   },
   // The browser may keep a page that was left and bring it back. Only the
@@ -123,17 +114,15 @@ const page = window.page = {
     await open();
     dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
     await fails(() => ask('get_study', {study_id: 'none'}), 'left');
-    await open(); // somebody else, or the page itself a moment later
-    const other = host;
-    same(lost, null, 'not before it comes back');
+    await session.close();
+    await open();
+    const before = left;
     dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
-    same([lost, (await other.exchange({version: 1, type: 'get_study', request_id: 'r', study_id: 'none'})).code], ['left', 'not_found'], 'told, and nobody else disturbed');
-    await host.close();
+    same([left - before, (await ask('get_study', {study_id: 'none'})).code], [1, 'not_found'], 'told once, and the next one undisturbed');
+    await session.close();
   },
   // Single steps, for what takes more than one page.
   hold: () => open().then(() => 'open', refusal),
-  take: () => open({takeOver: true}).then(() => 'open', refusal),
-  lost: () => lost,
   notes: () => notes,
   create: async (ms) => (await ask('create_match', {settings: settings(ms)})).snapshot.match_id,
   read: async (match_id) => (await ask('get_snapshot', {match_id})).snapshot,
@@ -144,6 +133,37 @@ const page = window.page = {
     return {request, answer: await host.exchange(request)};
   },
   resend: ({request}) => page.send(request),
+  // Reloads itself in the middle of a command, again and again: as it is sent,
+  // when it has been stored but nobody knows, or at any moment.
+  async reloads() {
+    const state = JSON.parse(sessionStorage.reloads ?? '{"round":0,"unheard":0,"heard":0,"not_sent":0}');
+    const go = () => { location.reload(); return new Promise(() => {}); };
+    const {client: c} = await open();
+    if (state.match) {
+      const {rev} = await page.read(state.match);
+      if (c.pending) {
+        same(c.pending.expected_rev, state.rev, 'what was sent last');
+        same((await c.retry()).snapshot?.rev, state.rev + 1, 'done'); state.unheard++;
+        same((await page.read(state.match)).rev, state.rev + 1, 'once');
+      } else if (rev > state.rev) state.heard++; else state.not_sent++;
+    }
+    if (state.round < 24) {
+      // A new match now and then, before the repetition ends the old one.
+      if (state.round % 8 === 0) state.match = (await c.create(settings(3_600_000))).snapshot.match_id;
+      await c.open(state.match);
+      const how = state.round++ % 3;
+      state.rev = c.snapshot.rev;
+      sessionStorage.reloads = text(state);
+      if (how === 0) way = (request) => { host.exchange(request).catch(() => {}); return go(); };
+      if (how === 1) way = async (request) => { await host.exchange(request); return go(); };
+      if (how === 2) setTimeout(go, Math.random() * 30);
+      c.command(c.snapshot.side_to_move, {type: 'play', uci: MOVES[state.rev % 4]}).catch(() => {});
+      await new Promise(() => {});
+    }
+    delete sessionStorage.reloads;
+    await session.close();
+    return state;
+  },
   // Plays without end and keeps what was last asked and answered, until killed.
   async endless(match_id, rev) {
     for (;; rev++) {
