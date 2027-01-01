@@ -22,11 +22,11 @@ use std::{
 use serde_json::json;
 use tk_protocol::{Clock, Move, Side};
 use tk_rules::{pgn, Position};
-use tk_search_api::{Report, StopToken};
+use tk_search_api::StopToken;
 
 use crate::{
     game::{self, Cause, Change, Match},
-    search::{self, Engines, Need, Purpose},
+    search::{self, Engines, Found, Need, Purpose},
     store::{Seats, Store, StoreError, StudyRow},
     wire::{
         self, command_payload, Call, Command, DecodeError, ErrorCode, Mode, Request, Response,
@@ -85,7 +85,7 @@ enum Job {
         ticket: u64,
         /// The match, if the search was for the machine's move there.
         turn: Option<String>,
-        report: Option<Report<Move>>,
+        found: Option<Found>,
     },
     Admin(Admin, Sender<Result<bool, StoreError>>),
     Stop,
@@ -130,9 +130,9 @@ impl Job {
                 }),
                 _ => None,
             },
-            Self::Searched { ticket, report, .. } => Some(Attempt::Machine {
+            Self::Searched { ticket, found, .. } => Some(Attempt::Machine {
                 ticket: *ticket,
-                best: report.as_ref().and_then(|r| r.best),
+                best: found.as_ref().and_then(|f| f.report.best),
             }),
             Self::Admin(Admin::Seats(_, actor, seats), _) => Some(Attempt::Seats {
                 actor: actor.clone(),
@@ -763,7 +763,7 @@ impl Worker {
         self.touched.extend(job.concerns().map(str::to_owned));
         match job {
             Job::Call { actor, call, reply } => self.call(&actor, call, reply, came_in),
-            Job::Searched { ticket, report, .. } => self.searched(ticket, report, came_in),
+            Job::Searched { ticket, found, .. } => self.searched(ticket, found, came_in),
             Job::Admin(admin, done) => {
                 let _ = done.send(self.admin(admin));
             }
@@ -924,12 +924,22 @@ impl Worker {
             claim: change.claim,
         };
         let (id, rev, turn_rev) = (next.id.clone(), next.rev, next.turn_rev);
+        if next.finished() {
+            self.forget(&id);
+        }
         self.matches.insert(id.clone(), next);
         if self.turns.get(&id).is_some_and(|t| t.turn_rev != turn_rev) {
             self.drop_turn(&id);
         }
         self.end_hints(|h| h.asked.0 == id, ErrorCode::StaleRevision, Some(rev));
         Ok(response)
+    }
+
+    /// Lets go of what the engine keeps for this match.
+    fn forget(&self, id: &str) {
+        if let Some(engines) = &self.engines {
+            engines.forget(id);
+        }
     }
 
     fn drop_turn(&mut self, id: &str) {
@@ -960,7 +970,7 @@ impl Worker {
         let Some(m) = self.matches.get(id).filter(|m| m.machine_to_move()) else {
             return self.drop_turn(id);
         };
-        let Mode::Machine { level, .. } = m.settings.mode else {
+        let Some(opponent) = m.opponent() else {
             return;
         };
         let turn_rev = m.turn_rev;
@@ -973,7 +983,7 @@ impl Worker {
             return;
         }
         let running = if self.turn_threads.len() < MAX_TURNS {
-            self.search(id, Purpose::Machine(level))
+            self.search(id, Purpose::Machine(opponent))
         } else {
             None
         };
@@ -998,6 +1008,7 @@ impl Worker {
         let increment = m.settings.time.map_or(0, |t| t.increment_ms);
         let need = Need {
             purpose,
+            match_id: id.to_owned(),
             // As the engine starts, not as of the request that led here.
             clock: m.reading(self.inbox.time.now()).map(|c| (c, increment)),
         };
@@ -1009,22 +1020,23 @@ impl Worker {
         let turn = matches!(purpose, Purpose::Machine(_)).then(|| id.to_owned());
         thread::Builder::new()
             .name("tk-search".to_owned())
+            .stack_size(tk_engine::STACK)
             .spawn(move || {
-                let report = search::run(engine, &game, budget, &token);
+                let found = search::run(engine, &game, budget, &token);
                 let _ = inbox.send(Job::Searched {
                     ticket,
                     turn,
-                    report,
+                    found,
                 });
             })
             .ok()?;
         Some((ticket, stop))
     }
 
-    fn searched(&mut self, ticket: u64, found: Option<Report<Move>>, now: Duration) {
+    fn searched(&mut self, ticket: u64, found: Option<Found>, now: Duration) {
         self.hint_threads.retain(|&t| t != ticket);
         self.turn_threads.retain(|&t| t != ticket);
-        let best = found.as_ref().and_then(|r| r.best);
+        let best = found.as_ref().and_then(|f| f.report.best);
         if let Some(i) = self.hints.iter().position(|h| h.ticket == ticket) {
             // A hint outlives no revision, so the match still stands as asked.
             let hint = self.hints.swap_remove(i);
@@ -1072,20 +1084,23 @@ impl Worker {
         &mut self,
         id: &str,
         best: Option<Move>,
-        found: Option<Report<Move>>,
+        found: Option<Found>,
         now: Duration,
     ) -> Result<(), StoreError> {
         let (Some(m), Some(mv), Some(found)) = (self.matches.get(id), best, found) else {
             return Ok(());
         };
-        let Some((next, change)) = machine_plays(m, mv, now) else {
+        let Some((mut next, change)) = machine_plays(m, mv, now) else {
             return Ok(());
         };
+        let Found { report, used } = found;
+        next.used = used.or(next.used);
         let body = json!({
             "type": "machine_move",
-            "model_id": found.model_id,
-            "nodes": found.nodes,
-            "depth": found.depth,
+            "model_id": report.model_id,
+            "nodes": report.nodes,
+            "depth": report.depth,
+            "strength": used.map(tk_engine::Strength::points),
         });
         self.commit_as_host(next, body.to_string(), change)
     }
@@ -1128,6 +1143,7 @@ impl Worker {
             Admin::DeleteMatch(id) => {
                 let known = self.store.delete_match(&id)?;
                 self.drop_turn(&id);
+                self.forget(&id);
                 self.end_hints(|h| h.asked.0 == id, ErrorCode::NotFound, None);
                 self.finished_hints.retain(|h| h.asked.0 != id);
                 self.matches.remove(&id);
@@ -1201,11 +1217,16 @@ impl Worker {
             return;
         }
         let (turns, retries, hints) = (&self.turns, &self.retries, &self.hints);
+        let engines = &self.engines;
         self.matches.retain(|id, m| {
-            m.flag_at().is_some()
+            let keep = m.flag_at().is_some()
                 || turns.contains_key(id)
                 || retries.contains_key(id)
-                || hints.iter().any(|h| h.asked.0 == *id)
+                || hints.iter().any(|h| h.asked.0 == *id);
+            if let Some(engines) = engines.as_ref().filter(|_| !keep) {
+                engines.forget(id);
+            }
+            keep
         });
         let matches = &self.matches;
         self.stored.retain(|id, _| matches.contains_key(id));
@@ -1279,10 +1300,17 @@ impl Worker {
         let seats = first_seats(&settings);
         let id = self.store.new_id("m")?;
         let mut m = Match::new(id.clone(), settings, now);
+        let rating = match settings.mode {
+            Mode::Local => m.rating,
+            Mode::Machine { .. } => self.store.rating(actor)?,
+        };
+        let body = game::creation(&settings, rating);
+        // As it will be read after a restart.
+        m.rating = game::created_with(&body).unwrap_or(rating);
         let cause = Cause {
             actor: Some(actor),
             request_id: None,
-            body: json!({"type": "create"}).to_string(),
+            body,
             seats,
         };
         let first = m.event(cause, Change::default());
@@ -1579,10 +1607,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use serde_json::Value;
-    use tk_search_api::{Budget, SearchEngine, SearchError};
+    use tk_engine::{Rating, Strength};
+    use tk_protocol::Outcome;
+    use tk_search_api::{Budget, Report, SearchEngine, SearchError};
 
     use super::*;
-    use crate::{store::tests::Folder, Engine};
+    use crate::{store::tests::Folder, Engine, Thinker};
 
     /// The Host's own thread, stepped by hand. Its database can be made to
     /// refuse a write, and it can be dropped the way a crash would end it.
@@ -1621,9 +1651,12 @@ mod tests {
         }
     }
 
+    impl Thinker for Silent {}
+
     #[derive(Default)]
     struct Silence {
         last: Mutex<Option<Need>>,
+        forgotten: Mutex<Vec<String>>,
     }
 
     impl Engines for Silence {
@@ -1631,17 +1664,24 @@ mod tests {
             *self.last.lock().unwrap() = Some(need);
             Some((Box::new(Silent), Budget::Nodes(1.try_into().unwrap())))
         }
+
+        fn forget(&self, match_id: &str) {
+            self.forgotten.lock().unwrap().push(match_id.to_owned());
+        }
     }
 
-    fn report(uci: &str) -> Report<Move> {
-        Report {
-            best: uci.parse().ok(),
-            pv: Vec::new(),
-            score: None,
-            nodes: 1,
-            depth: 1,
-            stopped: false,
-            model_id: "test".to_owned(),
+    fn found(uci: &str) -> Found {
+        Found {
+            report: Report {
+                best: uci.parse().ok(),
+                pv: Vec::new(),
+                score: None,
+                nodes: 1,
+                depth: 1,
+                stopped: false,
+                model_id: "test".to_owned(),
+            },
+            used: None,
         }
     }
 
@@ -1741,7 +1781,7 @@ mod tests {
             self.put(Job::Searched {
                 ticket: self.worker.tickets,
                 turn: self.worker.turns.keys().next().cloned(),
-                report: Some(report(uci)),
+                found: Some(found(uci)),
             });
         }
 
@@ -2070,7 +2110,8 @@ mod tests {
         assert_eq!(sample(&first.try_recv().unwrap()), (61_000, 60_000));
         // The engine learns what is really left, not what was left when the
         // move came in.
-        let (clock, _) = b.engines.last.lock().unwrap().unwrap().clock.unwrap();
+        let last = b.engines.last.lock().unwrap().clone();
+        let (clock, _) = last.unwrap().clock.unwrap();
         assert_eq!(clock.black_ms, 57_000);
         b.pass(4000);
         let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
@@ -2080,6 +2121,248 @@ mod tests {
         assert_eq!((b.stored_rev(&m), b.stored(&m)), (1, (61_000, 53_000)));
         b.serve();
         assert_eq!((b.stored_rev(&m), b.stored(&m)), (2, (0, 54_000)));
+    }
+
+    #[test]
+    fn practice_points_follow_from_finished_matches() {
+        let folder = Folder::new("practice-points");
+        let mut b = Bench::new(&folder);
+        let machine = |level| json!({"type": "machine", "human_side": "white", "level": level});
+        let opponent = |b: &Bench, m: &str| b.worker.matches[m].opponent().unwrap();
+        // Plays so many moves of each side, the machine at this strength.
+        let moves = |b: &mut Bench, m: &str, count: u64, strength: i32| {
+            let line = "a2a3 a7a6 b2b3 b7b6 c2c3 c7c6 d2d3 d7d6 e2e3 e7e6 f2f3 f7f6";
+            let line: Vec<&str> = line.split(' ').collect();
+            for (n, pair) in line.chunks(2).take(count as usize).enumerate() {
+                let own = json!({"type": "play", "uci": pair[0]});
+                let answer = b.command(m, 2 * n as u64, "white", own);
+                assert_eq!(answer["type"], "receipt", "{answer}");
+                answers(b, m, pair[1], Some(strength));
+            }
+            assert_eq!(b.worker.matches[m].used, Some(Strength::new(strength)));
+        };
+        let newcomer = Rating::default();
+        let mut expected = newcomer;
+
+        // Lost, against the mean of what the machine's moves were played with.
+        let lost = b.create(machine("auto"));
+        assert_eq!(opponent(&b, &lost).rating, newcomer);
+        moves(&mut b, &lost, 5, 500);
+        b.command(&lost, 10, "white", json!({"type": "resign"}));
+        expected = expected.after(Strength::new(500), 0);
+
+        // Won, for the machine's time ran out.
+        let won = b.create(machine("hard"));
+        assert_eq!(opponent(&b, &won).rating, expected);
+        assert!(expected.points() < newcomer.points());
+        moves(&mut b, &won, 5, 900);
+        b.command(&won, 10, "white", json!({"type": "play", "uci": "f2f3"}));
+        b.pass(100_000);
+        b.ask(json!({"type": "get_snapshot", "match_id": won}));
+        assert!(b.worker.matches[&won].finished());
+        expected = expected.after(Strength::new(900), 2);
+
+        // Too short, not finished, between two people: none of these counts.
+        let short = b.create(machine("easy"));
+        moves(&mut b, &short, 4, 100);
+        b.command(&short, 8, "white", json!({"type": "resign"}));
+        let undone = b.create(machine("easy"));
+        moves(&mut b, &undone, 6, 100);
+        for rev in 12..14 {
+            let answer = b.command(&undone, rev, "white", json!({"type": "undo"}));
+            assert_eq!(answer["type"], "receipt", "{answer}");
+        }
+        b.command(&undone, 14, "white", json!({"type": "resign"}));
+        assert!(b.worker.matches[&undone].finished());
+        let open = b.create(machine("easy"));
+        moves(&mut b, &open, 6, 100);
+        let local = b.create(json!({"type": "local"}));
+        b.command(&local, 0, "white", json!({"type": "resign"}));
+        let next = b.create(machine("sovereign"));
+        assert_eq!(opponent(&b, &next).rating, expected);
+        assert_eq!(b.worker.store.rating("somebody else").unwrap(), newcomer);
+        let forgotten = b.engines.forgotten.lock().unwrap().clone();
+        assert_eq!(
+            forgotten,
+            [&lost, &won, &short, &undone, &local].map(String::clone)
+        );
+
+        // A match keeps the points it began with, also after a restart, and goes
+        // on from the last strength.
+        let before = opponent(&b, &open);
+        assert_eq!(before.used, Some(Strength::new(100)));
+        drop(b);
+        let mut b = Bench::new(&folder);
+        for m in [&won, &open, &next] {
+            b.ask(json!({"type": "get_snapshot", "match_id": m}));
+        }
+        assert_eq!(opponent(&b, &open), before);
+        assert_ne!(opponent(&b, &next).seed, before.seed);
+        assert_eq!(opponent(&b, &next).rating, expected);
+
+        // A match that cannot be read any more does not count, but it does not
+        // keep anybody from playing either.
+        b.worker.store.sql(&format!(
+            "UPDATE matches SET settings = 'nonsense' WHERE id = '{won}'"
+        ));
+        let rating = opponent(&b, &open).rating;
+        let after = b.worker.store.rating("me").unwrap();
+        assert_eq!(after, newcomer.after(Strength::new(500), 0));
+        assert_ne!(after, rating);
+
+        // Who deletes a match takes it out of the count.
+        assert!(b.worker.admin(Admin::DeleteMatch(lost)).unwrap());
+        let again = b.create(machine("easy"));
+        assert_eq!(opponent(&b, &again).rating, newcomer);
+    }
+
+    /// The machine's search ends with this move, played at this strength.
+    fn answers(b: &mut Bench, m: &str, uci: &str, strength: Option<i32>) {
+        b.put(Job::Searched {
+            ticket: b.worker.tickets,
+            turn: Some(m.to_owned()),
+            found: Some(Found {
+                used: strength.map(Strength::new),
+                ..found(uci)
+            }),
+        });
+        b.serve_all();
+    }
+
+    #[test]
+    fn an_undone_move_does_not_count_but_is_remembered() {
+        for restart in [false, true] {
+            let folder = Folder::new(&format!("undone-strength-{restart}"));
+            let mut b = Bench::new(&folder);
+            let machine = json!({"type": "machine", "human_side": "white", "level": "auto"});
+            let m = b.create(machine);
+            let line = "a2a3 a7a6 b2b3 b7b6 c2c3 c7c6 d2d3 d7d6 e2e3 e7e6 f2f3 f7f6";
+            let line: Vec<&str> = line.split(' ').collect();
+            for (n, pair) in line.chunks(2).enumerate() {
+                b.command(&m, 2 * n as u64, "white", play(pair[0]));
+                answers(&mut b, &m, pair[1], Some(if n == 5 { 730 } else { 700 }));
+            }
+            let undo = b.command(&m, 12, "white", json!({"type": "undo"}));
+            let history = undo["snapshot"]["history"].as_array().unwrap();
+            assert_eq!(history.len(), 10);
+            if restart {
+                drop(b);
+                b = Bench::new(&folder);
+                b.requests = 1_000;
+                b.ask(json!({"type": "get_snapshot", "match_id": m}));
+            }
+            // What Auto has learnt about the player stays, restart or not.
+            let used = b.worker.matches[&m].opponent().unwrap().used;
+            assert_eq!(used, Some(Strength::new(730)), "restart: {restart}");
+            let end = b.command(&m, 13, "white", json!({"type": "resign"}));
+            assert_eq!(end["type"], "receipt", "{end}");
+            // For the player only the five moves count that they really met.
+            assert_eq!(
+                b.worker.store.rating("me").unwrap(),
+                Rating::default().after(Strength::new(700), 0),
+                "restart: {restart}"
+            );
+        }
+    }
+
+    /// Undoes of one turn and of many, new moves after them, pauses, draw offers
+    /// and restarts, against a list of the moves on the board that this test keeps
+    /// by itself.
+    #[test]
+    fn only_moves_left_on_the_board_count() {
+        let folder = Folder::new("standing-moves");
+        let mut b = Bench::new(&folder);
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut roll = move |sides: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % sides as u64) as usize
+        };
+        let mut expected = Rating::default();
+        let (mut counted, mut taken_back) = (0, 0);
+        for game in 0..60 {
+            // Many commits, and nothing here depends on the disk.
+            b.worker.store.sql("PRAGMA synchronous = OFF");
+            let human = ["white", "black"][game % 2];
+            let machine = json!({"type": "machine", "human_side": human, "level": "auto"});
+            let m = b.create(machine);
+            // For each move on the board what the machine played it with.
+            let mut board: Vec<Option<i32>> = Vec::new();
+            let machine_moves = |b: &mut Bench, board: &mut Vec<Option<i32>>, roll: usize| {
+                if !b.worker.matches[&m].machine_to_move() {
+                    return;
+                }
+                let moves = b.worker.matches[&m].game().legal_moves();
+                // Once in a while an engine that does not say.
+                let strength = (!roll.is_multiple_of(17)).then_some((roll % 2_000) as i32);
+                answers(b, &m, &moves[roll % moves.len()].to_string(), strength);
+                board.push(strength);
+            };
+            machine_moves(&mut b, &mut board, roll(1 << 20));
+            for _ in 0..12 + roll(30) {
+                let at = &b.worker.matches[&m];
+                if at.finished() {
+                    break;
+                }
+                let (rev, moves) = (at.rev, at.game().legal_moves());
+                match roll(12) {
+                    0..=2 => {
+                        for _ in 0..1 + roll(4) {
+                            let rev = b.worker.matches[&m].rev;
+                            let answer = b.command(&m, rev, human, json!({"type": "undo"}));
+                            if answer["type"] == "receipt" {
+                                let left = answer["snapshot"]["history"].as_array().unwrap();
+                                assert!(left.len() < board.len());
+                                taken_back += board.len() - left.len();
+                                board.truncate(left.len());
+                            }
+                        }
+                    }
+                    3 => {
+                        b.command(&m, rev, human, json!({"type": "pause"}));
+                        b.command(&m, rev + 1, human, json!({"type": "resume"}));
+                    }
+                    4 => {
+                        b.command(&m, rev, human, json!({"type": "offer_draw"}));
+                    }
+                    5 => {
+                        drop(b);
+                        b = Bench::new(&folder);
+                        b.worker.store.sql("PRAGMA synchronous = OFF");
+                        b.requests = 1_000_000 * (game as u32 + 1) + 1_000 * rev as u32;
+                        b.ask(json!({"type": "get_snapshot", "match_id": m}));
+                    }
+                    _ => {
+                        let mv = moves[roll(moves.len())].to_string();
+                        let answer = b.command(&m, rev, human, play(&mv));
+                        assert_eq!(answer["type"], "receipt", "{answer}");
+                        board.push(None);
+                        machine_moves(&mut b, &mut board, roll(1 << 20));
+                    }
+                }
+                let at = &b.worker.matches[&m];
+                assert_eq!(at.game().moves().len(), board.len());
+            }
+            let at = &b.worker.matches[&m];
+            if !at.finished() {
+                let rev = at.rev;
+                b.command(&m, rev, human, json!({"type": "resign"}));
+            }
+            let half = match b.worker.matches[&m].game().outcome().unwrap() {
+                Outcome::Draw { .. } => 1,
+                Outcome::Win { winner, .. } if wire::side(winner) == human => 2,
+                Outcome::Win { .. } => 0,
+            };
+            let met: Vec<f64> = board.iter().flatten().map(|&s| f64::from(s)).collect();
+            if board.len() >= 10 && !met.is_empty() {
+                let mean = met.iter().sum::<f64>() / met.len() as f64;
+                expected = expected.after(Strength::new(mean.round() as i32), half);
+                counted += 1;
+            }
+            assert_eq!(b.worker.store.rating("me").unwrap(), expected, "{game}");
+        }
+        assert!(counted > 20 && taken_back > 200, "{counted}, {taken_back}");
     }
 
     /// Time stops being the mover's to lose when their command comes in.
@@ -2249,7 +2532,7 @@ mod tests {
         b.put(Job::Searched {
             ticket,
             turn: Some(id),
-            report: Some(report("e2e4")),
+            found: Some(found("e2e4")),
         });
         b.pass(1000);
         b.serve();
@@ -2535,7 +2818,7 @@ mod tests {
         b.put(Job::Searched {
             ticket: 0,
             turn: Some(m.clone()),
-            report: None,
+            found: None,
         });
         b.pass(20_000);
         b.serve();
@@ -2693,9 +2976,12 @@ mod tests {
                     b.put(Job::Searched {
                         ticket,
                         turn: Some(id.clone()),
-                        report: Some(Report {
-                            best,
-                            ..report("e2e4")
+                        found: Some(Found {
+                            report: Report {
+                                best,
+                                ..found("e2e4").report
+                            },
+                            used: None,
                         }),
                     });
                     continue;
@@ -2812,7 +3098,7 @@ mod tests {
         b.put(Job::Searched {
             ticket: cancelled,
             turn: Some(m.clone()),
-            report: Some(report("e7e5")),
+            found: Some(found("e7e5")),
         });
         b.pass(20_000);
         b.serve();
@@ -3257,9 +3543,12 @@ mod tests {
                         let job = Job::Searched {
                             ticket: *ticket,
                             turn: Some(ids[1].clone()),
-                            report: Some(Report {
-                                best,
-                                ..report("e2e4")
+                            found: Some(Found {
+                                report: Report {
+                                    best,
+                                    ..found("e2e4").report
+                                },
+                                used: None,
                             }),
                         };
                         b.put(job);

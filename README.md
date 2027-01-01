@@ -4,7 +4,7 @@
 Dự án cờ vua của Cino. Lõi Rust; Web trước, Windows native sau (Cino chốt 30/12/2026); Android/iOS là hướng mở rộng, chưa trong phạm vi hiện tại. Lõi và dữ liệu huấn luyện riêng biệt với Dịch Trận. Mục tiêu: thắng ván thực tế, tạo lựa chọn khó, không đánh đổi tính đúng luật. Dễ, Vừa, Khó và Auto nhường người chơi một phần cơ hội; Thiên Vương chơi hết sức.
 
 ### Trạng thái nền 0.1.0
-Có workspace, giao ước Rust v0, bộ phân tích nước tọa độ, [bộ luật cờ vua `tk-rules`](crates/rules/README.md) (chưa nối vào CLI hay Host), API ngân sách/hủy tìm kiếm, CLI kiểm tra giao ước, Author Guard, CI Linux/Windows và hai gói đội. **Chưa có Host, engine chơi được, GUI, mô hình huấn luyện hoặc bản phát hành.** Không dùng giá trị mẫu làm kết quả ván thật.
+Có workspace, giao ước Rust v0, bộ phân tích nước tọa độ, [bộ luật cờ vua `tk-rules`](crates/rules/README.md) và [engine `tk-engine`](crates/engine/README.md) chạy trong [Host `tk-host`](crates/host/README.md), API ngân sách/hủy tìm kiếm, CLI kiểm tra giao ước, Author Guard, CI Linux/Windows và hai gói đội. **Chưa có GUI để chơi, mô hình huấn luyện hoặc bản phát hành.** Không dùng giá trị mẫu làm kết quả ván thật.
 
 ```sh
 python tools/install_hooks.py

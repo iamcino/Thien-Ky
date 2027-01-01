@@ -1,12 +1,15 @@
 //! One match in memory: rules, clock, pause and undo. No storage, no threads.
 use std::time::Duration;
 
+use serde_json::{json, Value};
+use tk_engine::{Rating, Strength};
 use tk_protocol::{Clock, FinishReason, Move, Outcome, Side, START_FEN};
 use tk_rules::{opponent, Applied, Game, GameClock, GameRecord, Position, RuleError};
 
 use crate::{
+    search::Opponent,
     store::{Event, MatchRow, Seats},
-    wire::{ClaimResult, ClockSample, Command, ErrorCode, MoveRecord, Settings, Snapshot},
+    wire::{ClaimResult, ClockSample, Command, ErrorCode, Mode, MoveRecord, Settings, Snapshot},
 };
 
 /// Article 9.5.3: extra time for the opponent after a wrong claim.
@@ -32,6 +35,12 @@ pub struct Match {
     /// The revision that brought up this turn. Draw offers change `rev` only;
     /// a move, an undo, a pause or a resume changes both.
     pub turn_rev: u64,
+    /// The player's practice points as a match with the machine began.
+    pub rating: Rating,
+    /// The strength of the machine's latest move, also when it was undone since.
+    /// It is what Auto has learnt about the player so far, and holds only until
+    /// the engine has read the game again.
+    pub used: Option<Strength>,
     game: Game,
     paused: bool,
     clock: Option<RunningClock>,
@@ -75,6 +84,8 @@ impl Match {
             settings,
             rev: 0,
             turn_rev: 0,
+            rating: Rating::default(),
+            used: None,
             game: Game::new(settings.policy.ruleset),
             paused: false,
             clock,
@@ -127,6 +138,8 @@ impl Match {
             settings: row.settings,
             rev: row.rev,
             turn_rev,
+            rating: created_with(&events[0].body).unwrap_or_default(),
+            used: events.iter().rev().find_map(used_in),
             game: replay(&row.settings, events)?,
             paused,
             clock,
@@ -148,6 +161,19 @@ impl Match {
 
     pub fn machine_side(&self) -> Option<Side> {
         self.settings.machine_side()
+    }
+
+    /// How the machine is to play here, if it does.
+    pub fn opponent(&self) -> Option<Opponent> {
+        match self.settings.mode {
+            Mode::Local => None,
+            Mode::Machine { level, .. } => Some(Opponent {
+                level,
+                rating: self.rating,
+                seed: seed(&self.id),
+                used: self.used,
+            }),
+        }
     }
 
     pub fn machine_to_move(&self) -> bool {
@@ -412,6 +438,49 @@ impl Match {
             seats,
         )
     }
+}
+
+/// The body of the event that creates a match. Against the machine it holds the
+/// player's practice points, which set the machine's strength.
+pub fn creation(settings: &Settings, rating: Rating) -> String {
+    let mut body = json!({"type": "create"});
+    if settings.machine_side().is_some() {
+        body["rating"] = json!({
+            "points": rating.exact(),
+            "games": rating.games(),
+            "streak": rating.streak(),
+        });
+    }
+    body.to_string()
+}
+
+/// The practice points in a body made by [`creation`].
+pub fn created_with(body: &str) -> Option<Rating> {
+    let body: Value = serde_json::from_str(body).ok()?;
+    let rating = &body["rating"];
+    Some(Rating::restore(
+        rating["points"].as_f64()?,
+        rating["games"].as_u64()?.try_into().ok()?,
+        rating["streak"].as_i64()?.try_into().ok()?,
+    ))
+}
+
+/// The strength stored with a move of the machine.
+fn used_in(event: &Event) -> Option<Strength> {
+    if event.actor.is_some() || event.mv.is_none() {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&event.body).ok()?;
+    let points = body["strength"].as_i64()?;
+    Some(Strength::new(points.try_into().ok()?))
+}
+
+/// Decides what looks like chance in the machine's play. Match IDs are random,
+/// so this need not be stored. FNV-1a, because it must never change.
+fn seed(match_id: &str) -> u64 {
+    match_id.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// The snapshot and claim result that the last of these events was answered with.
