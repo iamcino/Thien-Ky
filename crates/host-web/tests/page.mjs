@@ -25,7 +25,7 @@ async function open(openHost = real) {
   return session = opened;
 }
 const ask = (type, body = {}) => host.exchange({version: 1, type, request_id: crypto.randomUUID(), ...body});
-const refusal = (e) => e.why ?? e.code ?? `${e} ${e.stack}`;
+const refusal = (e) => e.why ?? (e instanceof DOMException ? e.name : e.code) ?? `${e} ${e.stack}`;
 
 const page = window.page = {
   // As `clients/web/host-smoke.mjs` does it with the native Host.
@@ -199,7 +199,7 @@ const page = window.page = {
   },
   // All matches out into a file, on with them somewhere else, and back again.
   async matches() {
-    const NONE = {added: [], continued: [], known: [], different: []}, sorted = (more) => ({...NONE, ...more});
+    const kinds = ({added, continued, known, different}) => [added, continued, known, different];
     await open();
     // The other place, which is here at the same time because it stores nothing.
     const other = await unstored('player-3');
@@ -207,15 +207,15 @@ const page = window.page = {
     const [a, b] = [await page.create(), await page.create()];
     await play(host, a, 0, 'e2e4'); await play(host, b, 0, 'd2d4');
     const {file} = await host.saveMatches(), all = (await host.loadMatches(file)).matches;
-    same([all.added, all.continued, all.different], [[], [], []], 'its own file says nothing new');
-    same((await other.loadMatches(file)).matches, sorted({added: all.known}), 'there');
+    same(kinds(all), [[], [], all.known, []], 'its own file says nothing new');
+    same(kinds((await other.loadMatches(file)).matches), [all.known, [], [], []], 'there');
     await play(other, a, 1, 'e7e5'); await play(other, b, 1, 'd7d5'); await play(host, b, 1, 'g8f6');
     const back = await other.saveMatches();
     await other.close();
     // As a person gives it: a file of the system, not the very same object.
     const given = new File([await back.file.arrayBuffer()], back.file.name);
     const {matches} = await host.loadMatches(given);
-    same([matches.continued, matches.different, matches.added], [[a], [b], []], 'back again');
+    same(kinds(matches), [[], [a], all.known.filter((id) => id !== a && id !== b), [b]], 'back again');
     const last = async (id) => (await page.read(id)).history.at(-1).uci;
     same([await last(a), await last(b)], ['e7e5', 'g8f6'], 'one goes on, the other stays');
     await session.close(); await open();
