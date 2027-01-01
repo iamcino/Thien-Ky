@@ -54,7 +54,6 @@ class Browser {
     return {
       call, evaluate, loaded,
       on: (name, ...args) => evaluate(`page.${name}(...${JSON.stringify(args)})`),
-      reload: async () => { await evaluate('window.page = null'); await call('Page.reload'); await loaded(); },
       close: () => this.call('Target.closeTarget', {targetId}),
     };
   }
@@ -73,36 +72,22 @@ const checks = {
     assert.equal(await one.on('hold'), 'open');
     const id = await one.on('create', 60_000), sent = command(id, 0, 'e2e4'), first = await one.on('send', sent);
     assert.equal(first.type, 'receipt');
-    assert.match(await two.on('hold'), /another tab/);
+    assert.equal(await two.on('hold'), 'local_host_busy');
     assert.equal((await one.on('send', command(id, 1, 'e7e5'))).type, 'receipt', 'and the first one goes on');
     await one.close();
     await until(async () => await two.on('hold') === 'open'); // free once the tab is gone
     assert.deepEqual(await two.on('send', sent), first, 'the same receipt in the other tab');
     await b.kill();
   },
-  /// A reload in the middle of a command, 24 times.
+  /// Reloads in the middle of a command and with the clock running.
   async reloads(profile) {
-    const b = await Browser.start(profile), p = await b.tab();
-    let result = null;
+    const b = await Browser.start(profile), p = await b.tab(), results = {};
     // The page that is asked goes away, and the next one goes on.
-    while (!result) { result = await p.on('reloads').catch((e) => { if (!/navigated|context/i.test(e.message)) throw e; }); await p.loaded(); }
-    await b.kill(); return result;
-  },
-  async reload_gives_no_time_back(profile) {
-    const b = await Browser.start(profile), p = await b.tab();
-    assert.equal(await p.on('hold'), 'open');
-    const id = await p.on('create', 60_000), given = [];
-    await p.on('send', command(id, 0, 'e2e4'));
-    for (let i = 0; i < 5; i++) {
-      await sleep(400);
-      const before = (await p.on('read', id)).clock.black_ms;
-      await p.reload();
-      assert.equal(await p.on('hold'), 'open');
-      given.push((await p.on('read', id)).clock.black_ms - before);
+    for (const name of ['reloads', 'clock']) while (!results[name]) {
+      results[name] = await p.on(name).catch((e) => { if (!/navigated|context/i.test(e.message)) throw e; });
+      await p.loaded();
     }
-    await b.kill();
-    assert.ok(Math.max(...given) <= 0, `ms given back: ${given}`);
-    return {ms_given_back: given};
+    await b.kill(); return results;
   },
   async full(profile) {
     const b = await Browser.start(profile), p = await b.tab();

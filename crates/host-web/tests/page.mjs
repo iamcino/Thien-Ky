@@ -12,8 +12,8 @@ const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
 const command = (match_id, rev, uci, request_id = `m${rev}`) => ({version: 1, type: 'command', request_id, match_id, expected_rev: rev, as_side: rev % 2 ? 'black' : 'white', command: {type: 'play', uci}});
 
 /// `way` may stand between the client and the Host.
-let session = null, host = null, left = 0, way = null;
-const notes = [], real = browserHost('/tk_host_web.wasm', {onleft: () => left++, onnote: (note) => notes.push(note)});
+let session = null, host = null, way = null;
+const notes = [], real = browserHost('/tk_host_web.wasm', {onnote: (note) => notes.push(note)});
 async function open(openHost = real) {
   way = null;
   const opened = await openLocalBrowserSession('player-1', async (actor) => {
@@ -23,7 +23,7 @@ async function open(openHost = real) {
   return session = opened;
 }
 const ask = (type, body = {}) => host.exchange({version: 1, type, request_id: crypto.randomUUID(), ...body});
-const refusal = (e) => e.why ?? `${e} ${e.stack}`;
+const refusal = (e) => e.why ?? e.code ?? `${e} ${e.stack}`;
 
 const page = window.page = {
   // As `clients/web/host-smoke.mjs` does it with the native Host.
@@ -66,7 +66,7 @@ const page = window.page = {
     same((await ask('get_study', {study_id: study.study_id})).type, 'study', 'PGN out and in');
     await fails(() => host.exchange({version: 1}), 'no wire message');
     await session.close();
-    same([notes.filter((note) => !note.includes('a crash for the tests')), left], [[], 0], 'nothing to complain about');
+    same(notes.filter((note) => !note.includes('a crash for the tests')), [], 'nothing to complain about');
   },
   // What a refusal looks like through the session, which is free again after it.
   async refused() {
@@ -112,13 +112,14 @@ const page = window.page = {
   // events are real here, the browser does not do it.
   async left() {
     await open();
+    const {signal} = session;
     dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
-    await fails(() => ask('get_study', {study_id: 'none'}), 'left');
+    same(signal.aborted, true, 'the page is told');
     await session.close();
+    await fails(() => ask('get_study', {study_id: 'none'}), 'left');
     await open();
-    const before = left;
     dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
-    same([left - before, (await ask('get_study', {study_id: 'none'})).code], [1, 'not_found'], 'told once, and the next one undisturbed');
+    same([session.signal.aborted, (await ask('get_study', {study_id: 'none'})).code], [false, 'not_found'], 'the next one undisturbed');
     await session.close();
   },
   // Single steps, for what takes more than one page.
@@ -163,6 +164,23 @@ const page = window.page = {
     delete sessionStorage.reloads;
     await session.close();
     return state;
+  },
+  // Leaving the page writes the clock, so a reload gives no time back.
+  async clock() {
+    const state = JSON.parse(sessionStorage.clock ?? '{"ms_given_back":[]}');
+    await open();
+    if (state.match) state.ms_given_back.push((await page.read(state.match)).clock.white_ms - state.white_ms);
+    else state.match = await page.create(60_000);
+    if (state.ms_given_back.length < 5) {
+      await sleep(400);
+      state.white_ms = (await page.read(state.match)).clock.white_ms;
+      sessionStorage.clock = text(state);
+      location.reload(); await new Promise(() => {});
+    }
+    delete sessionStorage.clock;
+    await session.close();
+    if (Math.max(...state.ms_given_back) > 0) throw Error(text(state));
+    return state.ms_given_back;
   },
   // Plays without end and keeps what was last asked and answered, until killed.
   async endless(match_id, rev) {

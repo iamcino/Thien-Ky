@@ -21,7 +21,7 @@ Worker: host-worker.mjs ─ tk-host.wasm ─ SQLite ─ OPFS
 ```js
 import {openLocalBrowserSession} from '/web/browser-session.mjs';
 import {browserHost} from '/host/browser-host.mjs';
-const openHost = browserHost('/host/tk_host_web.wasm', {onleft: () => { /* mở session mới */ }});
+const openHost = browserHost('/host/tk_host_web.wasm');
 const session = await openLocalBrowserSession('player-1', openHost);
 ```
 `browser-host.mjs` và `host-worker.mjs` phải nằm cùng thư mục. Trang cần HTTPS hoặc localhost, không cần header COOP hay COEP. File `.wasm` phải được gửi với kiểu `application/wasm`.
@@ -29,8 +29,7 @@ const session = await openLocalBrowserSession('player-1', openHost);
 - **Actor key** của session là actor mà Host gắn cho mọi request. Ván tạo bằng key này thì key khác nhận `not_found`, nên trang phải dùng mãi một key.
 - **`exchange(request)`** nhận một request wire v1 và trả đúng câu trả lời của nó. Reject nghĩa là không ai biết request đã được làm hay chưa: gửi lại y nguyên. Host bị sập thì lần gọi sau tự mở lại từ DB. Quá 10 giây không có câu trả lời thì reject.
 - **`close()`** làm nốt việc đang chờ, ghi đồng hồ rồi tắt Worker. Mất tối đa 1 giây, không bao giờ lỗi, và sau đó không còn lời gọi nào treo.
-- Trang bị đóng hay tải lại thì Host cũng tự đóng như vậy. Thiếu bước này, đồng hồ trả lại tối đa khoảng 5 giây.
-- **`onleft()`**: trình duyệt dựng lại một trang đã rời đi (nút Back), Host của nó đã đóng. Muốn chơi tiếp thì đóng session cũ rồi mở session mới.
+- Rời trang, đóng trang hay tải lại thì session cũng gọi `close()`. Thiếu bước này, đồng hồ trả lại tối đa khoảng 5 giây. Trang được dựng lại bằng nút Back phải mở session mới, xem `session.signal`.
 - **`onnote(text)`** nhận lỗi của Host cho người phát triển, mặc định ra console.
 
 Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` là một trong:

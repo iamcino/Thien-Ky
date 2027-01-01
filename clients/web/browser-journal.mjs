@@ -44,24 +44,51 @@ function database() {
   });
 }
 
+// Local errors are not wire error codes. UI can distinguish contention from
+// an invalidated session without inspecting localized text.
+const localError=(code,message)=>Object.assign(Error(message),{code});
+
 // Exported acquisition returns immediately with a busy error if another
 // context owns the writer. No localStorage timeouts, lease stealing, or fallback
 // to an in-memory outbox. Secure context + Web Locks + IndexedDB are required.
-export async function openBrowserJournal(actorKey) {
+// Session wrapper holds on pagehide until its Host has stopped; standalone
+// journal callers have no Host and release automatically.
+export async function openBrowserJournal(actorKey,{holdOnPageHide=false}={}) {
   ensure(id(actorKey),'invalid local actor key');
   ensure(globalThis.isSecureContext && globalThis.navigator?.locks && globalThis.indexedDB,
     'durable browser journal unavailable');
-  const acquired=deferred(), release=deferred();
+  const acquired=deferred(), release=deferred(), lifetime=new AbortController();
+  let db=null, closed=false, obsolete=false, closing=null, releasing=false;
+  const active=new Map();
+  const finishRelease=()=>{releasing=true;release.resolve();};
+  const invalidate=()=>{
+    if(lifetime.signal.aborted)return;
+    closed=true;
+    const reason=localError('local_session_lost','journal closed: local writer lease lost');
+    // Invalidate before notifying the session, even if the browser restores
+    // this exact JavaScript heap from bfcache. No old transaction may write.
+    for(const tx of active.keys())try{tx.abort();}catch{/* already settled */}
+    db?.close();
+    lifetime.abort(reason);
+    acquired.reject(reason);
+  };
+  const pagehide=()=>{
+    invalidate();
+    if(!holdOnPageHide)finishRelease();
+  };
+  globalThis.addEventListener('pagehide',pagehide);
   const held=navigator.locks.request(LOCK,{mode:'exclusive',ifAvailable:true},async lock=>{
-    if(!lock)throw Error('local Host already open in another tab');
-    const db=await database();
-    let closed=false, obsolete=false;
-    const active=new Set();
+    if(!lock)throw localError('local_host_busy','local Host already open in another tab');
+    if(closed)return;
+    db=await database();
+    if(closed){db.close();return;}
     db.onversionchange=()=>{obsolete=true;db.close();};
     const run=(mode,update)=>{
+      lifetime.signal.throwIfAborted();
       ensure(!closed&&!obsolete,'journal closed');
+      let tx;
       const promise=new Promise((resolve,reject)=>{
-        let tx, failure, result;
+        let failure, result;
         try {
           tx=mode==='readwrite'?db.transaction(STORE,mode,{durability:'strict'}):db.transaction(STORE,mode);
           if(mode==='readwrite'&&tx.durability!=='strict'){
@@ -75,6 +102,7 @@ export async function openBrowserJournal(actorKey) {
         const store=tx.objectStore(STORE), read=store.get(SLOT);
         read.onsuccess=()=>{
           try{
+            ensure(!lifetime.signal.aborted,'journal closed');
             const record=read.result;
             if(record!==undefined){
               ensure(record.actorKey===actorKey,'journal belongs to another local actor');
@@ -84,8 +112,10 @@ export async function openBrowserJournal(actorKey) {
           }catch(e){failure=e;tx.abort();}
         };
       });
-      active.add(promise);
-      promise.then(()=>active.delete(promise),()=>active.delete(promise));
+      if(tx){
+        active.set(tx,promise);
+        promise.then(()=>active.delete(tx),()=>active.delete(tx));
+      }
       return promise;
     };
     const journal=Object.freeze({
@@ -109,20 +139,32 @@ export async function openBrowserJournal(actorKey) {
     // Refuse even acquiring a foreign actor's existing outbox. No details leak.
     try { await journal.load(); }
     catch(e){db.close();throw e;}
-    let closing=null;
-    acquired.resolve(Object.freeze({journal,close(){
+    if(closed)return;
+    acquired.resolve(Object.freeze({journal,signal:lifetime.signal,close(){
       if(!closing){
         closed=true;
         closing=(async()=>{
-          await Promise.allSettled([...active]);
+          await Promise.allSettled([...active.values()]);
           db.close();
-          release.resolve();
+          finishRelease();
+          // A revoked lock can reject with AbortError. Once invalidated the
+          // journal is already closed; cleanup must be idempotent.
+          await settled;
         })();
       }
-      return closing.then(()=>held);
+      return closing;
     }}));
     await release.promise;
   });
-  held.catch(e=>acquired.reject(e));
+  // Observe both unexpected resolution and rejection. Even a previously
+  // acquired lease loses authority when the browser ends its lock request.
+  const settled=held.then(()=>{
+    if(!releasing)invalidate();
+    release.resolve();
+  },e=>{
+    acquired.reject(e);
+    if(!releasing)invalidate();
+    release.resolve();
+  }).finally(()=>globalThis.removeEventListener('pagehide',pagehide));
   return acquired.promise;
 }

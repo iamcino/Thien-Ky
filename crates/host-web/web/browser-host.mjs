@@ -19,21 +19,18 @@ export class HostRefused extends Error {
 }
 
 /// The `openHost` of a session. `wasm` is the address of tk_host_web.wasm or a
-/// WebAssembly.Module. `onleft` is called if the browser brings back a page that
-/// had been left, and whose Host is closed since: open a new session. `onnote`
-/// gets what the Host has to say to developers.
+/// WebAssembly.Module. `onnote` gets what the Host has to say to developers.
 export const browserHost = (wasm, options = {}) => (actorKey) => BrowserHost.open(wasm, actorKey, options);
 
 class BrowserHost {
-  #module; #actor; #onleft; #onnote; #worker = null; #ready = null;
+  #module; #actor; #onnote; #worker = null; #ready = null;
   #waiting = new Map(); #calls = 0; #notes = []; #closing = null; #giveUp = null;
 
-  static async open(wasm, actor, {onleft = () => {}, onnote = (text) => console.warn('tk-host:', text)}) {
+  static async open(wasm, actor, {onnote = (text) => console.warn('tk-host:', text)}) {
     if (!navigator.storage?.getDirectory) throw new HostRefused('storage_blocked');
     const self = new BrowserHost();
-    self.#actor = actor; self.#onleft = onleft; self.#onnote = onnote;
+    self.#actor = actor; self.#onnote = onnote;
     self.#module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compileStreaming(fetch(wasm));
-    addEventListener('pagehide', self.#leave);
     try { await self.#start(); } catch (e) { await self.close(); throw e; }
     return self;
   }
@@ -56,7 +53,8 @@ class BrowserHost {
   };
 
   /// Ends in good order: what has been sent is done and the clocks are written
-  /// up to now. Takes a second at most and never fails; after it no Worker runs
+  /// up to now. The session calls it when the page is left, too; without that the
+  /// clock would get back the time since it was last written. Takes a second at most and never fails; after it no Worker runs
   /// and nothing is left without an answer or a rejection.
   close() {
     return this.#closing ??= (async () => {
@@ -66,16 +64,9 @@ class BrowserHost {
         worker.postMessage({type: 'close'});
         setTimeout(resolve, 1000);
       });
-      removeEventListener('pagehide', this.#leave);
       this.#drop(Error('the Host is closed')); // which a failed start has done already
     })();
   }
-
-  // Without this the clock would get back the time since it was last written.
-  #leave = ({persisted}) => {
-    if (persisted) addEventListener('pageshow', () => this.#onleft(), {once: true});
-    this.close();
-  };
 
   #start() {
     this.#notes = [];

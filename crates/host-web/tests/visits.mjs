@@ -25,12 +25,12 @@ try {
   const left = (await visit('leave')).leave;
   const second = await visit('hold');
   await stop(); // with the Host open, and without a goodbye
-  const reloads = await visit('reloads');
+  const reloads = [await visit('reloads'), await visit('clock')];
   await stop();
   const later = await visit('hold,resend', left);
   await stop();
   assert.ok(!JSON.stringify([alone, reloads]).includes('FAIL'));
-  assert.match(second.hold, /another tab/);
+  assert.equal(second.hold, 'local_host_busy');
   assert.equal(later.hold, 'open');
   assert.deepEqual(later.resend, left.answer, 'the same receipt after the browser was killed');
   console.log('all visits passed');

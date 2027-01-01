@@ -69,7 +69,7 @@ const tests = {
     const within = (what) => Promise.race([what.then((x) => x ?? 'works', (e) => `${e.name}: ${e.message}`), sleep(3000).then(() => 'nothing within 3 s')]);
     report.journal_load = await within(lease.journal.load());
     report.journal_save = await within(lease.journal.save(request));
-    await lease.journal.clear('tab-1');
+    await lease.journal.clear('tab-1').catch(() => {});
     report.second_lease = await within(attempt().then((got) => got.error ?? 'given'));
     report.close = await within(lease.close());
     report.after_close = await within(attempt().then((got) => got.error ?? 'given'));
@@ -87,7 +87,7 @@ const tests = {
     await sleep(500);
     location.href = `/trials/pr19/page.html?keep&run=arrive&turn=${turn}`;
     await back;
-    const report = {back: 'kept alive', steps};
+    const report = {back: 'kept alive', steps, told: old.signal?.aborted, code: old.signal?.reason?.code};
     const within = (what) => Promise.race([what.then((x) => x?.type ?? x ?? 'works', (e) => `${e.name}: ${e.message}`), sleep(5000).then(() => 'nothing within 5 s')]);
     let next = null;
     report.second_session = await within(openLocalBrowserSession(ACTOR, openHost).then((got) => { next = got; return 'opened'; }));
@@ -98,6 +98,7 @@ const tests = {
       report.second_tries_again = await within(next.client.retry());
     }
     report.old_close = await within(old.close());
+    report.second_closes = await within(next.close());
     return report;
   },
   async arrive() {

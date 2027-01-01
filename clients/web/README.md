@@ -100,7 +100,7 @@ python -m http.server 8769 --bind 127.0.0.1
 
 `openBrowserJournal(actorKey)` acquires the origin-wide exclusive Web Lock
 `thien-ky-local-host-writer-v1` with ifAvailable; a second tab gets an explicit
-busy error. The actor key is a stable, non-secret identifier supplied by the
+busy error (`code: local_host_busy`, local only, not wire). The actor key is a stable, non-secret identifier supplied by the
 local Host adapter, not a user credential or authority. A foreign actor cannot
 open/read/clear a pending record. The adapter must acquire **before** opening
 local Host, pass `lease.journal` to MatchClient, call `restorePending()` before
@@ -110,9 +110,34 @@ Do not allow a new match or background Host worker to bypass the lease.
 `openLocalBrowserSession(actorKey, openHost)` wraps this lifecycle: acquire before
 Host factory, restore pending before returning the client, reject new exchanges
 on shutdown, close adapter before releasing lease. A failed adapter shutdown
-retains the lock; retry close or shut down the tab. The injected B adapter must
-validate wire v1, bind actor, guarantee finite timeouts and terminate/settle
-pending exchanges on close. No browser Host implementation is implied.
+retains the lock if the browser still owns it; retry close or shut down the tab.
+The injected B adapter must validate wire v1, bind actor, guarantee finite
+timeouts and terminate/settle pending exchanges on close. Concurrent calls to
+adapter `close()` must join the same completed shutdown, not return early.
+No browser Host implementation is implied.
+
+**Lifecycle / BFCache:** the lease and session expose an `AbortSignal` as
+`signal`. `pagehide` (including `persisted: true`) or unexpected Web Lock
+completion/rejection permanently invalidates that instance, aborts outstanding
+IDB transactions where still possible, closes the database and signals
+`local_session_lost`. The wrapper stops new exchanges, freezes the MatchClient,
+discards late replies and closes the Host (including during factory startup).
+Normal shutdown drains transactions; abnormal shutdown never clears a durable
+unresolved request just because the page was hidden. `close()` is idempotent
+after lock revocation; an adapter close failure is still reported. In the
+standalone journal, pagehide releases the lease automatically; the session
+wrapper voluntarily releases only after Host shutdown. The browser may itself
+revoke a lock, so the Host must also enforce its own storage safety.
+
+UI: on `signal.abort`, immediately disable game input/polling and retire that
+client. On `pageshow`, or an explicit reopen action, await old session close and
+open a **new** session with the same actor key; restore/retry the exact pending
+request, then poll before playing. Never reuse a BFCache-restored session.
+`local_host_busy` is distinct from Host storage errors; show the busy state,
+not a generic storage failure. A future user-approved "Play here?" handover
+belongs here at the session layer (ask the current owner to close, await normal
+release, then reacquire), never steal a lock or bypass a live tab. No handover
+is implemented in this slice.
 
 - Single record, IndexedDB transaction `durability:'strict'`; successful
   save/clear resolves only after transaction completion, atomic failure aborts.
@@ -146,4 +171,9 @@ node clients/web/journal-tab-probe.mjs http://127.0.0.1:8772
 Foundation CI adds a Linux Chromium job for this same entry point.
 Browser smoke uses a real IDB transaction and Web Lock, not an in-memory
 mock. Two-page probe checks exclusion, abrupt tab close without explicit
-release, and reload recovery of exact request. Test-only fixture; no gameplay.
+release, and reload recovery of exact request. The browser smoke now also
+forces actual Web Lock revocation (test-only `steal`), simulates a persisted
+pagehide with a live IDB transaction, verifies stale replies/old sessions and
+startup retirement, and checks the durable record still belongs to the new
+lease. Native Safari BFCache navigation and the real OPFS Host are a separate
+integration gate. Test-only fixture; no gameplay.
