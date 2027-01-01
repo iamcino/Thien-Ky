@@ -119,8 +119,12 @@ No browser Host implementation is implied.
 **Lifecycle / BFCache:** the lease and session expose an `AbortSignal` as
 `signal`. `pagehide` (including `persisted: true`) or unexpected Web Lock
 completion/rejection permanently invalidates that instance, aborts outstanding
-IDB transactions where still possible, closes the database and signals
-`local_session_lost`. The wrapper stops new exchanges, freezes the MatchClient,
+IDB transactions where still possible, immediately rejects their outstanding
+promises even if the browser never dispatches `onabort`/`oncomplete`, closes
+the database and signals `local_session_lost`. A loss rejection is not proof
+of rollback: an already-committed mutation may be recoverable from the new
+lease. The retired session cannot exchange; only a new session may restore
+and retry the exact stored request. The wrapper stops new exchanges, freezes the MatchClient,
 discards late replies and closes the Host (including during factory startup).
 Normal shutdown drains transactions; abnormal shutdown never clears a durable
 unresolved request just because the page was hidden. `close()` is idempotent
@@ -163,17 +167,21 @@ python -m http.server 8772 --bind 127.0.0.1
 # isolated browser profile; http://127.0.0.1:8772/clients/web/journal-smoke.html
 # Test-only Playwright (pinned lockfile, no runtime npm dependency):
 npm ci --prefix clients/web --ignore-scripts
-clients/web/node_modules/.bin/playwright install chromium
+clients/web/node_modules/.bin/playwright install chromium webkit
 node clients/web/journal-tab-probe.mjs http://127.0.0.1:8772
+TK_BROWSER=webkit node clients/web/journal-tab-probe.mjs http://127.0.0.1:8772
 # TK_PLAYWRIGHT / TK_CHROMIUM_PACKAGE can point to installed tooling.
 ```
 
-Foundation CI adds a Linux Chromium job for this same entry point.
+Foundation CI exercises both Chromium and WebKit on Linux for this same entry point (WebKit is not native Safari).
 Browser smoke uses a real IDB transaction and Web Lock, not an in-memory
 mock. Two-page probe checks exclusion, abrupt tab close without explicit
 release, and reload recovery of exact request. The browser smoke now also
 forces actual Web Lock revocation (test-only `steal`), simulates a persisted
 pagehide with a live IDB transaction, verifies stale replies/old sessions and
 startup retirement, and checks the durable record still belongs to the new
-lease. Native Safari BFCache navigation and the real OPFS Host are a separate
+lease. Tests suppress the native IDB abort callback (Safari regression) and
+complete callback (a durable commit whose outcome is unknown to the page).
+Both operations must settle, close/reopen must succeed, and the committed
+request must be recovered and sent exactly once. Native Safari BFCache navigation and the real OPFS Host are a separate
 integration gate. Test-only fixture; no gameplay.

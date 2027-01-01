@@ -68,6 +68,65 @@ const tests = {
     const next = await within(open(ACTOR, openReal).then(async (s) => { await s.close(); }));
     return {move, close, next};
   },
+  // The record of a command is on the disk, but the page never hears of it.
+  async lost_commit() {
+    const counted = async (actor) => { const host = await openReal(actor); return {exchange: (r) => { if (r.type === 'command') sent.push(r); return host.exchange(r); }, close: () => host.close()}; };
+    const sent = [], text = (x) => JSON.stringify(x, (_, v) => v && v.constructor === Object ? Object.fromEntries(Object.entries(v).sort()) : v);
+    const first = await openLocalBrowserSession(ACTOR, counted), match = (await first.client.create(settings)).snapshot.match_id;
+    const real = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+    Object.defineProperty(IDBTransaction.prototype, 'oncomplete', {...real, set() {}});
+    const move = first.client.command('white', {type: 'play', uci: 'e2e4'}).then(() => 'answered', (e) => e.message);
+    Object.defineProperty(IDBTransaction.prototype, 'oncomplete', real);
+    const wanted = first.client.pending;
+    const open = indexedDB.open('thien-ky-local-outbox-v1');
+    const db = await new Promise((done) => { open.onsuccess = () => done(open.result); });
+    let record;
+    for (let n = 0; n < 200 && !record; n++) {
+      record = await new Promise((done) => { const get = db.transaction('outbox').objectStore('outbox').get('pending'); get.onsuccess = () => done(get.result); });
+      await sleep(10);
+    }
+    db.close();
+    const report = {on_disk: record?.request.request_id === wanted.request_id, sent_by_the_old: sent.length};
+    dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    const within = (what) => Promise.race([what, sleep(5000).then(() => 'nothing within 5 s')]);
+    report.old_move = await within(move); report.old_close = await within(first.close().then(() => 'done', (e) => e.message));
+    const next = await openLocalBrowserSession(ACTOR, counted), saved = next.client.pending;
+    report.same_request = text(saved) === text(wanted);
+    const answer = await next.client.retry();
+    report.answer = `${answer.type} rev ${answer.snapshot?.rev}`;
+    await next.client.open(match);
+    report.history = next.client.snapshot.history.map((ply) => ply.uci); report.sent = sent.length; report.pending = next.client.pending;
+    await next.close();
+    if (!report.on_disk || !report.same_request || report.sent !== 1 || report.history.join() !== 'e2e4' || report.old_close !== 'done') report.verdict = 'FAIL';
+    return report;
+  },
+  // Really leaves and really comes back, with a command sent just as the page goes.
+  async away_saving() {
+    if (sessionStorage.arrived) return {back: 'loaded anew', steps, other_page: JSON.parse(sessionStorage.arrived), next: await tests.goes_on()};
+    let old = null, move = 'not sent';
+    addEventListener('pagehide', (e) => {
+      step(`pagehide ${e.persisted}`);
+      old.client.command('white', {type: 'play', uci: 'e2e4'}).then(() => { move = 'answered'; }, (e) => { move = e.message; });
+    }, {once: true}); // before the session's own
+    old = await openLocalBrowserSession(ACTOR, openReal);
+    sessionStorage.match = (await old.client.create(settings)).snapshot.match_id;
+    const back = new Promise((resolve) => addEventListener('pageshow', (e) => { step(`pageshow ${e.persisted}`); if (e.persisted) resolve(); }));
+    await sleep(500);
+    location.href = `/trials/pr19/page.html?keep&run=arrive&turn=${turn}`;
+    await back;
+    const close = await Promise.race([old.close().then(() => 'done', (e) => e.message), sleep(5000).then(() => 'FAIL nothing within 5 s')]);
+    return {back: 'kept alive', steps, close, move, told: old.signal.aborted, next: await tests.goes_on()};
+  },
+  async goes_on() {
+    const s = await openLocalBrowserSession(ACTOR, openReal), pending = s.client.pending?.type ?? null;
+    if (pending) await s.client.retry();
+    await s.client.open(sessionStorage.match);
+    const before = s.client.snapshot.history.map((ply) => ply.uci);
+    if (!before.length) await s.client.command('white', {type: 'play', uci: 'd2d4'});
+    await s.client.command('black', {type: 'play', uci: 'd7d5'});
+    const history = s.client.snapshot.history.map((ply) => ply.uci); await s.close();
+    return {pending, before, history};
+  },
   async top() { location.href = '/trials/pr19/marked-smoke.html'; await sleep(60_000); },
   async marked() {
     const frame = document.createElement('iframe');

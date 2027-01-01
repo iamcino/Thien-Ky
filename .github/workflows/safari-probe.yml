@@ -9,15 +9,14 @@ permissions:
 jobs:
   safari:
     runs-on: macos-latest
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download 53086423028 --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built
+        run: gh run download 53088964125 --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built
       - env:
-          ONLY: fixed busy_fixed
           TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
         run: node trials/pr19/visits.mjs 'pkill -9 Safari; pkill -9 -f com.apple.[W]ebKit' open -a Safari
