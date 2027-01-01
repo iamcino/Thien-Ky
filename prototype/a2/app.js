@@ -7,7 +7,7 @@ Object.assign(EN,{menu:"Menu",materials:"Materials",resultDemo:"Result seal",res
 Object.assign(VI,{tilt:"Độ nghiêng",tilt30:"30° · tự nhiên",tilt40:"40° · sâu hơn"});
 Object.assign(EN,{tilt:"Board tilt",tilt30:"30° · natural",tilt40:"40° · deeper"});
 Object.assign(VI,{sovereign:"Thiên Vương",sovereignNote:"Thiên Vương: máy chơi hết sức, không nhường và không điều chỉnh theo sức người chơi."});
-Object.assign(EN,{sovereign:"Sovereign",sovereignNote:"Celestial Sovereign: plays at full strength, without deliberately holding back or adapting to the player."});
+Object.assign(EN,{sovereign:"Sovereign",sovereignNote:"Celestial Sovereign: plays at full strength, without deliberately holding back or adjusting to the player’s strength."});
 Object.assign(VI,{gameInfo:"Thông tin ván"});Object.assign(EN,{gameInfo:"Game info"});
 Object.assign(VI,{pieceContrast:"Tăng tương phản viền quân",contrastNote:"Viền nhẹ giúp nhìn rõ quân khi màu gần giống bàn."});
 Object.assign(EN,{pieceContrast:"Enhance piece edges",contrastNote:"A subtle edge improves visibility against similarly coloured squares."});
