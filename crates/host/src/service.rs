@@ -707,13 +707,17 @@ impl Worker {
     }
 
     /// With nothing in the queue: does what time alone brings, and returns how
-    /// long there is nothing more to do. `None` if jobs came in meanwhile,
-    /// because every commit takes over what has been sent.
+    /// long there is nothing more to do. `None` if jobs came in meanwhile. The
+    /// Host itself may have caused them: a reply that asks for more, or a search
+    /// that ended as soon as it was started or cancelled.
     fn rest(&mut self, now: Duration) -> Option<Duration> {
         self.flag_all(now);
         self.checkpoint_if_due(now);
         self.retry_due(now);
-        self.queue.is_empty().then(|| self.idle(now))
+        let until = now + self.idle(now);
+        // Nothing may decide to wait on what it saw before this.
+        let later = self.catch_up();
+        self.queue.is_empty().then(|| until.saturating_sub(later))
     }
 
     /// Takes over everything sent so far and returns the time. Whatever comes
@@ -3331,6 +3335,34 @@ mod tests {
         b.serve();
         assert_eq!(answer.try_recv().unwrap()["type"], "snapshot");
         assert!(b.worker.rest(now).is_some());
+    }
+
+    /// What a log function does counts like everything else that runs during a
+    /// rest: what it sends, and the time it takes.
+    #[test]
+    fn a_rest_ends_with_a_look_at_what_was_sent_and_at_the_clock() {
+        let folder = Folder::new("rest-sends");
+        let mut b = Bench::new(&folder);
+        b.create(json!({"type": "local"}));
+        b.refuse_events(FLAG);
+        let (inbox, time) = (b.worker.inbox.clone(), b.time.clone());
+        let sends = Arc::new(AtomicU64::new(1));
+        let left = sends.clone();
+        b.worker.log = Box::new(move |_| {
+            time.0.fetch_add(400, Ordering::Relaxed);
+            if left.swap(0, Ordering::Relaxed) > 0 {
+                let job = Job::Admin(Admin::DeleteStudy("none".to_owned()), Box::new(drop));
+                assert!(inbox.send(job).is_ok());
+            }
+        });
+        b.pass(61_000);
+        let now = b.worker.catch_up();
+        assert_eq!(b.worker.rest(now), None);
+        b.serve_all();
+        // The flag still cannot be stored. Of the second until the next try,
+        // the log has used a part.
+        let now = b.worker.catch_up();
+        assert_eq!(b.worker.rest(now), Some(RETRY - Duration::from_millis(400)));
     }
 
     /// A `create_match` sent again lets the machine try its answer again. If
