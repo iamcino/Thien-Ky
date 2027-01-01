@@ -21,6 +21,7 @@ const visit = (run, data) => {
 let code = 0;
 try {
   const alone = await visit('flow,refused,whole_match,flag,left');
+  const trouble = await visit('trouble');
   await stop();
   const left = (await visit('leave')).leave;
   const second = await visit('hold');
@@ -29,7 +30,7 @@ try {
   await stop();
   const later = await visit('hold,resend', left);
   await stop();
-  assert.ok(!JSON.stringify([alone, reloads]).includes('FAIL'));
+  assert.ok(!JSON.stringify([alone, trouble, reloads]).includes('FAIL'));
   assert.equal(second.hold, 'local_host_busy');
   assert.equal(later.hold, 'open');
   assert.deepEqual(later.resend, left.answer, 'the same receipt after the browser was killed');

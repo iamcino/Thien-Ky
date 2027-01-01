@@ -24,7 +24,7 @@ import {browserHost} from '/host/browser-host.mjs';
 const openHost = browserHost('/host/tk_host_web.wasm');
 const session = await openLocalBrowserSession('player-1', openHost);
 ```
-`browser-host.mjs` và `host-worker.mjs` phải nằm cùng thư mục. Trang cần HTTPS hoặc localhost, không cần header COOP hay COEP. File `.wasm` phải được gửi với kiểu `application/wasm`.
+`browser-host.mjs` và `host-worker.mjs` phải nằm cùng thư mục. Trang cần HTTPS hoặc localhost, không cần header COOP hay COEP. Server gửi file `.wasm` với kiểu nào cũng được.
 
 - **Actor key** của session là actor mà Host gắn cho mọi request. Ván tạo bằng key này thì key khác nhận `not_found`, nên trang phải dùng mãi một key.
 - **`exchange(request)`** nhận một request wire v1 và trả đúng câu trả lời của nó. Reject nghĩa là không ai biết request đã được làm hay chưa: gửi lại y nguyên. Host bị sập thì lần gọi sau tự mở lại từ DB. Quá 10 giây không có câu trả lời thì reject.
@@ -32,10 +32,15 @@ const session = await openLocalBrowserSession('player-1', openHost);
 - Rời trang hay tải lại thì đồng hồ được ghi ngay ở `beforeunload`, rồi session gọi `close()`. Safari tắt Worker trước khi `close()` kịp chạy, nên cần cả hai; thiếu thì đồng hồ trả lại tối đa khoảng 5 giây. Trang được dựng lại bằng nút Back phải mở session mới, xem `session.signal`.
 - **`onnote(text)`** nhận lỗi của Host cho người phát triển, mặc định ra console.
 
+- **Mở Host luôn kết thúc.** Tải file `.wasm` không giới hạn tổng thời gian, để mạng chậm vẫn vào được; chỉ dừng khi 15 giây liền không nhận thêm byte nào. Sau đó Worker có 10 giây để sẵn sàng. Rời trang lúc đang mở thì dừng ngay, không đợi các giới hạn này. Dừng vì lý do nào thì khóa tab cũng được session nhả.
+
 Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` là một trong:
 
 | `why` | Nghĩa | UI nên |
 |---|---|---|
+| `download_failed` | File của Host không tải được, tải dở rồi đứng, hoặc nhận về thứ khác (404, trang HTML) | Mời kiểm tra mạng và thử lại |
+| `not_started` | Worker đã chạy nhưng Host không sẵn sàng trong 10 giây, hoặc bị sập lúc mở | Mời tải lại trang |
+| `left` | Trang bị rời đi lúc đang mở | Không cần báo; trang được dựng lại thì mở session mới |
 | `storage_blocked` | Trình duyệt không cho trang lưu file, hoặc quá cũ | Nói rõ là không lưu được ván |
 | `storage_full` | Không còn chỗ cho file đầu tiên | Nhờ người chơi dọn bớt |
 | `too_new` | Ván do bản web mới hơn ghi | Tải lại trang |
@@ -61,12 +66,13 @@ SQLite là code C nên cần `clang` biên dịch được cho `wasm32`. Runner 
 
 ## Kiểm
 ```sh
-node --test --test-force-exit crates/host-web/tests/host-worker.test.mjs
+node --test --test-force-exit crates/host-web/tests/*.test.mjs
 node crates/host-web/tests/chrome.mjs google-chrome
 node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ ...   # Firefox, Safari
 ```
 - `host-worker.test.mjs` chạy dưới Node, **không** phải trình duyệt: WASM và SQLite thật, ổ đĩa giả có thể hết chỗ và mất điện ở bất kỳ bước ghi nào. Phần chưa `flush` lúc đó có thể còn, mất hoặc còn một nửa. Sau 400 lần mất điện, mọi receipt đã trả vẫn còn nguyên và không lệnh nào được làm hai lần.
-- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván qua session của `clients/web`, tải lại trang giữa lúc gửi lệnh, hai tab, hết chỗ lưu, tắt ngang cả trình duyệt.
+- `browser-host.test.mjs` cũng chạy dưới Node, với trình duyệt giả và đồng hồ giả: tải treo trước hay giữa chừng, tải chậm, sai file, Worker không lên, rời trang ở từng bước.
+- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván qua session của `clients/web`, tải file bị treo, đứt hay sai, tải lại trang giữa lúc gửi lệnh, hai tab, hết chỗ lưu, tắt ngang cả trình duyệt.
 - `visits.mjs` mở trang trong trình duyệt bất kỳ rồi để trang tự chạy và báo về.
 
 ## Chưa có

@@ -10,7 +10,12 @@ const kinds = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '
 /// `onreport` gets what a page reports, `isTurn` says which page may run.
 export const serve = (onreport, isTurn) => new Promise((ready) => {
   const server = createServer(async (request, out) => {
-    const path = normalize(new URL(request.url, 'http://localhost').pathname);
+    let path = normalize(new URL(request.url, 'http://localhost').pathname);
+    const [, trouble, file] = path.match(/^\/trouble\/([a-z_]+)\/(.*)/) ?? [];
+    if (trouble) {
+      if (await troubles[trouble](out, file, await readFile(wasm))) return;
+      path = `/crates/host-web/web/${file}`;
+    }
     if (path === '/report') {
       let text = ''; for await (const part of request) text += part;
       out.end(); return onreport(JSON.parse(text));
@@ -24,4 +29,30 @@ export const serve = (onreport, isTurn) => new Promise((ready) => {
     } catch { out.writeHead(404).end(); }
   }).listen(0, '127.0.0.1', () => ready({origin: `http://127.0.0.1:${server.address().port}`, close: () => server.close()}));
 });
+
+/// Ways in which a download goes wrong, as `/trouble/NAME/FILE`. `true` if that
+/// was all there is to say, and otherwise the file comes as usual.
+const begin = (out) => out.writeHead(200, {'content-type': 'application/wasm', 'cache-control': 'no-store'});
+const troubles = {
+  no_answer: () => true,
+  stands_still: (out, _, data) => begin(out).write(data.subarray(0, 500_000)) || true,
+  breaks_off: (out, _, data) => begin(out).write(data.subarray(0, 500_000), () => out.destroy()) || true,
+  cut_short: (out, _, data) => begin(out).end(data.subarray(0, 500_000)),
+  missing: (out) => out.writeHead(404).end(),
+  other_page: (out) => out.writeHead(200, {'content-type': 'text/html'}).end('<!doctype html><title>Thiên Kỳ</title>'),
+  // Longer than it may stand still, but it never does.
+  slow: async (out, _, data) => {
+    begin(out);
+    for (let n = 0; n < 6; n++) {
+      out.write(data.subarray(data.length * n / 6, data.length * (n + 1) / 6));
+      await new Promise((later) => setTimeout(later, 3500));
+    }
+    return out.end();
+  },
+  // Any type will do, `compileStreaming` is not used.
+  untyped: (out, _, data) => out.writeHead(200).end(data),
+  // All of the page's own files come, only not the Worker's.
+  no_worker: (_, file) => file === 'host-worker.mjs',
+  lost_worker: (out, file) => file === 'host-worker.mjs' && out.writeHead(404).end(),
+};
 export const PAGE = '/crates/host-web/tests/page.html';

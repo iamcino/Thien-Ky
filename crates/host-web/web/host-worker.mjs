@@ -141,3 +141,4 @@ globalThis.onmessage = ({data}) => {
   if (data.type === 'open') open(data).catch(dead);
   else if (host) guarded(actions[data.type])(data);
 };
+postMessage({type: 'loaded'});

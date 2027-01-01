@@ -74,6 +74,7 @@ export class HostWorker {
   }
   #tell;
   #hear({type, call, text, why}) {
+    if (type === 'loaded') return;
     if (type === 'note') return this.notes.push(text);
     if (type === 'answer') return this.#settle(call, JSON.parse(text));
     if (type === 'rejected') return this.#settle(call, 'rejected');
