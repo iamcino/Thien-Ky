@@ -3,6 +3,7 @@
 // was not flushed by then may be there, or not, or in part, in any order.
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {Worker as Thread} from 'node:worker_threads';
 
 const wasm = process.env.TK_HOST_WEB_WASM ?? fileURLToPath(new URL('../../../target/wasm32-unknown-unknown/web/tk_host_web.wasm', import.meta.url));
 const module = new WebAssembly.Module(readFileSync(wasm));
@@ -60,6 +61,33 @@ export class Disk {
 
 let instances = 0;
 
+/// The engine's Worker as a thread of Node. Only what `engines.mjs` uses.
+export class EngineWorker {
+  /// `fault` says what goes wrong with all that start from now on.
+  static all = []; static ahead_ms = 0; static fault = null; static tries = 0;
+  constructor(url) {
+    EngineWorker.tries++;
+    if (EngineWorker.fault === 'start') throw exception('SecurityError');
+    this.ended = false; this.asked = 0; this.fault = EngineWorker.fault;
+    if (this.fault === 'load') url = new URL('./missing.mjs', url);
+    this.thread = new Thread(new URL('./engine-thread.mjs', import.meta.url), {workerData: {url: String(url), ahead_ms: EngineWorker.ahead_ms}});
+    this.thread.on('message', (data) => {
+      if (this.ended) return;
+      if (this.fault === 'silent' && data !== 'ready') return;
+      if (this.fault === 'messageerror') this.onmessageerror?.({}); else this.onmessage({data});
+    });
+    this.thread.on('error', ({message}) => { if (!this.ended) this.onerror({message}); });
+    EngineWorker.all.push(this);
+  }
+  postMessage(data) {
+    if (data.type === this.fault) throw exception('DataCloneError');
+    if (data.type === 'think') this.asked++;
+    this.thread.postMessage(this.fault === 'run' && data.type === 'think' ? {...data, ask: null, late_ms: 0n} : data);
+  }
+  terminate() { this.ended = true; this.thread.terminate(); }
+}
+globalThis.Worker = EngineWorker;
+
 /// One Worker. Only the newest one is alive.
 export class HostWorker {
   #waiting = new Map(); #calls = 0; #ids = 0; notes = []; state = 'opening';
@@ -94,9 +122,9 @@ export class HostWorker {
     });
   }
   ask(type, body = {}) { return this.send({version: 1, type, request_id: `r${++this.#ids}-${instances}`, ...body}); }
-  async create(initial_ms = 300_000) {
+  async create(initial_ms = 300_000, mode = {type: 'local'}) {
     const policy = {ruleset: 'casual_v1', allow_undo: true, allow_pause: true, allow_hint: true};
-    return this.ask('create_match', {settings: {mode: {type: 'local'}, policy, time_control: {initial_ms, increment_ms: 0}}});
+    return this.ask('create_match', {settings: {mode, policy, time_control: initial_ms && {initial_ms, increment_ms: 0}}});
   }
   play(match_id, rev, uci, request_id = `m${rev}`) { return this.send(move(match_id, rev, uci, request_id)); }
   async read(match_id) { return (await this.ask('get_snapshot', {match_id}))?.snapshot; }

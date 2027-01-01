@@ -122,6 +122,79 @@ const page = window.page = {
     times.sort((a, b) => a - b);
     return {move_ms: [times[Math.floor(times.length / 2)], times.at(-1)].map((ms) => +ms.toFixed(1))};
   },
+  // Against the machine to the end, in both colours and at every level. The
+  // person plays moves at random, so most end in mate.
+  async machine() {
+    const {client: c} = await open(), ends = {}, answers = [];
+    let seed = 2463534242;
+    const roll = (sides) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % sides; };
+    for (const level of ['easy', 'medium', 'hard', 'auto', 'sovereign']) for (const human_side of ['white', 'black']) {
+      await c.create({...settings(8000), mode: {type: 'machine', human_side, level}});
+      for (const end = performance.now() + 30_000; !c.snapshot.outcome;) {
+        if (performance.now() > end) throw Error(`${level}, ${human_side}: does not end`);
+        if (c.snapshot.side_to_move === human_side) {
+          const {legal_moves} = c.snapshot, r = await c.command(human_side, {type: 'play', uci: legal_moves[roll(legal_moves.length)]});
+          if (r.type !== 'receipt') throw Error(text(r));
+        } else {
+          const started = performance.now(); await c.poll(); answers.push(performance.now() - started);
+          await sleep(5);
+        }
+      }
+      const {outcome, history} = c.snapshot;
+      if (outcome.winner === human_side || outcome.reason === 'timeout') throw Error(`${level}, ${human_side}: ${text(outcome)}`);
+      ends[`${level} ${human_side}`] = `${outcome.reason} ${history.length}`;
+    }
+    await c.create(settings());
+    const hint = await c.requestHint();
+    same([hint.type, c.snapshot.legal_moves.includes(hint.uci)], ['hint', true], 'a hint');
+    await session.close();
+    same(notes, [], 'nothing to complain about');
+    return {ends, slowest_answer_ms: +Math.max(...answers).toFixed(1)};
+  },
+  // Engines that never work: the Host goes on, and the same one all along.
+  async no_engine() {
+    for (const name of ['no_engine', 'bad_engine', 'dying_engine']) {
+      const heard = [], {browserHost: other} = await import(`/trouble/${name}/browser-host.mjs`);
+      await open(other('/tk_host_web.wasm', {onnote: (note) => heard.push(note)}));
+      const local = await page.create();
+      const hint = (rev) => ask('hint', {match_id: local, expected_rev: rev, as_side: rev % 2 ? 'black' : 'white'});
+      same((await hint(0)).code, 'unavailable', `${name}: a hint`);
+      const {snapshot: {match_id}} = await ask('create_match', {settings: {...settings(), mode: {type: 'machine', human_side: 'black', level: 'easy'}}});
+      for (const end = performance.now() + 20_000; heard.length < 4 && performance.now() < end;) await sleep(20);
+      await sleep(1200);
+      same((await host.exchange(command(local, 0, 'e2e4'))).type, 'receipt', `${name}: a local match goes on`);
+      same((await page.read(match_id)).rev, 0, `${name}: the machine`);
+      same([heard.length, heard.every((note) => note.startsWith('tk-engine: '))], [4, true], `${name}: a hint and three tries, ${heard}`);
+      await session.close();
+      await open();
+      for (const end = performance.now() + 20_000; !(await page.read(match_id)).rev;) { if (performance.now() > end) throw Error(`${name}: no move later`); await sleep(20); }
+      same((await hint(1)).type, 'hint', `${name}: a hint later`);
+      await session.close();
+    }
+  },
+  // Engines that get ready and then say nothing do not keep their places.
+  async silent_engine() {
+    const opened = async (name) => {
+      const heard = [], {browserHost: other} = await import(`/trouble/${name}/browser-host.mjs`);
+      await open(other('/tk_host_web.wasm', {onnote: (note) => heard.push(note)}));
+      return heard;
+    };
+    let heard = await opened('silent_hint'), match_id = await page.create();
+    const hint = () => ask('hint', {match_id, expected_rev: 0, as_side: 'white'}), started = performance.now();
+    same((await hint()).code, 'unavailable', 'a hint, before the page waits no longer');
+    const hint_ms = Math.round(performance.now() - started);
+    same([(await hint()).type, heard.length], ['hint', 1], 'the next one');
+    await session.close();
+    heard = await opened('silent_machines');
+    const ids = [];
+    for (let n = 0; n < 3; n++) ids.push((await ask('create_match', {settings: {...settings(), mode: {type: 'machine', human_side: 'black', level: 'easy'}}})).snapshot.match_id);
+    await sleep(14_000);
+    same(await Promise.all(ids.map(async (id) => (await page.read(id)).rev)), [1, 1, 1], `three machines, ${heard}`);
+    match_id = await page.create();
+    same([(await hint()).type, heard.length], ['hint', 3], 'and there is a place for a hint');
+    await session.close();
+    return {hint_ms};
+  },
   // The Host ends a match by itself when time is up.
   async flag() {
     await open();
