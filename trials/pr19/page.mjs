@@ -69,6 +69,7 @@ const tests = {
     const within = (what) => Promise.race([what.then((x) => x ?? 'works', (e) => `${e.name}: ${e.message}`), sleep(3000).then(() => 'nothing within 3 s')]);
     report.journal_load = await within(lease.journal.load());
     report.journal_save = await within(lease.journal.save(request));
+    await lease.journal.clear('tab-1');
     report.second_lease = await within(attempt().then((got) => got.error ?? 'given'));
     report.close = await within(lease.close());
     report.after_close = await within(attempt().then((got) => got.error ?? 'given'));
