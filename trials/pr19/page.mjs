@@ -74,6 +74,30 @@ const tests = {
     report.other_page = sessionStorage.arrived;
     return report;
   },
+  // The same with the real Host behind the session, and a second session after it.
+  async away_real() {
+    if (sessionStorage.arrived) return {back: 'loaded anew', steps, other_page: JSON.parse(sessionStorage.arrived)};
+    const openHost = () => BrowserHost.open('/tk_host_web.wasm');
+    const old = await openLocalBrowserSession(ACTOR, openHost);
+    await old.client.create(settings); step('match');
+    const back = new Promise((resolve) => addEventListener('pageshow', (e) => { step(`pageshow ${e.persisted}`); if (e.persisted) resolve(); }));
+    addEventListener('pagehide', (e) => step(`pagehide ${e.persisted}`));
+    await sleep(500);
+    location.href = `/trials/pr19/page.html?keep&run=arrive&turn=${turn}`;
+    await back;
+    const report = {back: 'kept alive', steps};
+    const within = (what) => Promise.race([what.then((x) => x?.type ?? x ?? 'works', (e) => `${e.name}: ${e.message}`), sleep(5000).then(() => 'nothing within 5 s')]);
+    let next = null;
+    report.second_session = await within(openLocalBrowserSession(ACTOR, openHost).then((got) => { next = got; return 'opened'; }));
+    if (next) {
+      report.second_creates = await within(next.client.create(settings));
+      report.old_plays = await within(old.client.command('white', {type: 'play', uci: 'e2e4'}));
+      report.second_plays = await within(next.client.command('white', {type: 'play', uci: 'd2d4'}));
+      report.second_tries_again = await within(next.client.retry());
+    }
+    report.old_close = await within(old.close());
+    return report;
+  },
   async arrive() {
     const seen = await patiently().then(async ({lease, refused, ms}) => { await lease.close(); return {refused, ms}; }, (e) => e.message);
     sessionStorage.arrived = JSON.stringify(seen); step('arrived');

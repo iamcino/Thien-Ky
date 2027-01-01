@@ -20,11 +20,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:
-      ONLY: away
+      ONLY: away_real
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 53083910835 --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built
       - run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -a' || '' }} node trials/pr19/visits.mjs '${{ matrix.kill }}' ${{ matrix.open }}
   linux:
     name: Node, Chrome and Firefox
