@@ -99,19 +99,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      # This CI-only PR can land before the Host implementation (#21).
-      # When the crate arrives in the test tree, ALL steps below are required.
-      - name: Check whether browser Host has landed in this tree
-        id: scope
-        run: |
-          if test -f crates/host-web/Cargo.toml; then
-            echo 'present=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'present=false' >> "$GITHUB_OUTPUT"
-            echo '::notice::Browser Host crate is not in this checkout yet; no Host integration tests executed.'
-          fi
       - name: Pinned Rust WASM toolchain and browser prerequisites
-        if: steps.scope.outputs.present == 'true'
         run: |
           rustup toolchain install 1.101.0 --profile minimal --target wasm32-unknown-unknown
           rustc +1.101.0 --version
@@ -119,13 +107,10 @@ jobs:
           node --version
           google-chrome --version
       - name: Build the real Rust Host and SQLite for WASM
-        if: steps.scope.outputs.present == 'true'
         run: cargo +1.101.0 build --locked --profile web -p tk-host-web --target wasm32-unknown-unknown
-      - name: WASM and SQLite fault injection under Node
-        if: steps.scope.outputs.present == 'true'
-        run: node --test --test-force-exit crates/host-web/tests/host-worker.test.mjs
+      - name: Host adapter, WASM and SQLite tests under Node
+        run: node --test --test-force-exit crates/host-web/tests/*.test.mjs
       - name: Real browser Host OPFS and journal integration
-        if: steps.scope.outputs.present == 'true'
         run: |
           test -f clients/web/browser-session.mjs
           test -f clients/web/browser-journal.mjs
