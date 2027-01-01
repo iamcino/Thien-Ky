@@ -9,6 +9,8 @@ const FILES = ['thien-ky.sqlite', 'thien-ky.sqlite-wal', 'thien-ky.sqlite-journa
 const REFUSED = [null, 'database', 'too_new', 'storage_full'];
 // A Worker that has just been ended may hold its files for a moment longer.
 const PATIENCE = 2000;
+// What browsers say when somebody else holds the file; the second is Safari.
+const HELD = ['NoModificationAllowedError', 'InvalidStateError'];
 
 let host = null, handles = [], there = [], timer;
 const note = (e) => postMessage({type: 'note', text: String(e)});
@@ -62,7 +64,7 @@ async function openFiles() {
 async function openFile(file) {
   for (const end = performance.now() + PATIENCE; ;) {
     try { return await file.createSyncAccessHandle(); } catch (e) {
-      if (e?.name !== 'NoModificationAllowedError' || performance.now() > end) throw e;
+      if (!HELD.includes(e?.name) || performance.now() > end) throw e;
     }
     await new Promise((later) => setTimeout(later, 50));
   }
@@ -74,7 +76,7 @@ function closeFiles() {
 }
 
 function why(e) {
-  if (e?.name === 'NoModificationAllowedError') return 'in_use';
+  if (HELD.includes(e?.name)) return 'in_use';
   if (e?.name === 'QuotaExceededError') return 'storage_full';
   return 'storage_blocked'; // SecurityError, or a browser without OPFS
 }

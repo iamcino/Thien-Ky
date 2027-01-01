@@ -71,9 +71,9 @@ const page = window.page = {
   // What a refusal looks like through the session, which is free again after it.
   async refused() {
     const other = await real('player-1');
-    const why = await open().catch((e) => [e.name, e.why]);
+    const refused = await open().catch((e) => e);
     await other.close();
-    same(why, ['HostRefused', 'in_use'], 'two Hosts');
+    same([refused.name, refused.why], ['HostRefused', 'in_use'], `two Hosts: ${refused.message}`);
     await open();
     const id = (await session.client.create(settings())).snapshot.match_id;
     await session.close();
