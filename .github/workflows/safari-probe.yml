@@ -11,9 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3, 4, 5, 6, 7, 8]
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -22,6 +22,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download 53092065743 --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built && cp trials/plain/*.mjs crates/host-web/web/
       - env:
-          SEED: 1
           TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
-        run: timeout 540 xvfb-run -a node trials/pr19/leave.mjs google-chrome 25 session,raw,raw+opfs,raw+opfs+lock+idb,raw+opfs+lock+idb+beforeunload,raw+opfs+lock+idb+beforeunload+pagehide,raw+opfs+lock+idb+beforeunload+pagehide+terminate,raw+opfs+terminate_only
+        run: |
+          google-chrome --version
+          WAYS='raw,raw+opfs,raw+opfs+lock+idb,raw+opfs+lock+idb+beforeunload,raw+opfs+lock+idb+beforeunload+pagehide,raw+opfs+lock+idb+beforeunload+pagehide+terminate,host_left_open,session'
+          # The newer one never showed it: enough there is to look a few times.
+          if google-chrome --version | grep -q 159.0.8154.58; then N=25; else N=8; fi
+          xvfb-run -a node trials/pr19/chain-run.mjs google-chrome $N $WAYS
