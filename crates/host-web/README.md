@@ -1,19 +1,26 @@
 # tk-host-web: Host trong trình duyệt
 
-Chính [`tk-host`](../host/README.md) biên dịch sang WebAssembly, không phải Host thứ hai. Nó chạy trong một Web Worker riêng và lưu ván bằng SQLite vào OPFS, vùng file riêng mà trình duyệt cấp cho từng trang web. Chưa nối engine: ván với máy và hint còn trả `unavailable`.
+Chính [`tk-host`](../host/README.md) biên dịch sang WebAssembly, không phải Host thứ hai. Nó chạy trong một Web Worker riêng và lưu ván bằng SQLite vào OPFS, vùng file riêng mà trình duyệt cấp cho từng trang web. Máy đi và hint chạy bằng chính [`tk-engine`](../engine/README.md), trong các Worker riêng.
 
 ```
 trang: MatchClient (clients/web)
   │ exchange(request), journal      một trang giữ quyền (Web Locks)
   ▼
-Worker: host-worker.mjs ─ tk-host.wasm ─ SQLite ─ OPFS
+Worker: host-worker.mjs ─ tk_host_web.wasm ─ SQLite ─ OPFS
+  │ thế cờ, mức, giờ còn lại      ▲ nước tìm được
+  ▼                               │
+Worker: engine-worker.mjs ─ tk_host_web.wasm, chỉ dùng phần engine
 ```
 
 | File | Việc |
 |---|---|
 | `web/browser-host.mjs` | Phần trang dùng: mở Host, `exchange`, journal, khóa giữa các tab |
 | `web/host-worker.mjs` | Worker: mở file, gọi `pump` và hẹn giờ |
-| `src/lib.rs` | Nhận message, trả câu trả lời |
+| `web/engines.mjs` | Ván nào dùng Worker engine nào |
+| `web/engine-worker.mjs` | Một Worker engine |
+| `src/host.rs` | Nhận message, trả câu trả lời |
+| `src/searches.rs` | Chỗ cắm `Searches` của Host, và phần nghĩ trong Worker engine |
+| `src/ask.rs` | Gói một lần tìm để gửi giữa hai Worker; có test native |
 | `src/files.rs` | File của SQLite trên OPFS |
 | `src/js.rs` | Mọi lời gọi qua lại với JavaScript. `unsafe` chỉ ở đây; `tk-host` vẫn không có |
 
@@ -25,7 +32,7 @@ host.onlost = (why) => { /* 'taken' hoặc 'left': hỏi có chơi tiếp ở đ
 const client = new MatchClient(host.exchange, {journal: host.journal});
 await client.restorePending();
 ```
-`browser-host.mjs` và `host-worker.mjs` phải nằm cùng thư mục. Trang cần HTTPS hoặc localhost, không cần header COOP hay COEP. File `.wasm` phải được gửi với kiểu `application/wasm`.
+Các file trong `web/` phải nằm cùng thư mục. Trang cần HTTPS hoặc localhost, không cần header COOP hay COEP. File `.wasm` phải được gửi với kiểu `application/wasm`.
 
 - **`exchange(request)`** nhận một request wire v1 và trả đúng câu trả lời của nó. Reject nghĩa là không ai biết request đã được làm hay chưa: gửi lại y nguyên. Host bị sập thì lần gọi sau tự mở lại từ DB. Quá 10 giây không có câu trả lời thì reject.
 - **`journal`** là `{load, save, clear}` như `MatchClient` cần: một dòng trong IndexedDB, ghi với `durability: 'strict'`. Chỉ trang đang giữ Host dùng được.
@@ -45,6 +52,12 @@ await client.restorePending();
 
 Đây là lý do lúc mở, không phải mã lỗi của wire. Hết chỗ giữa chừng thì wire trả `unavailable`, rev không tăng và gửi lại y nguyên được.
 
+## Engine
+- **Mỗi ván với máy một Worker**, vì engine nhớ ván đang chơi; hint dùng chung một Worker. Nhiều nhất ba Worker, cái rảnh lâu nhất nhường chỗ. Cả ba đang bận thì máy thử lại sau một giây, hint trả `unavailable`. Mỗi Worker dùng chừng 35 MB khi đã nghĩ.
+- **Hủy là tắt Worker**, không cần chờ và không cần `SharedArrayBuffer`. Undo lúc máy đang nghĩ thì máy bắt đầu lại từ sức đã lưu trong ván, và phải làm quen lại với lối chơi của đối thủ. Undo lúc tới lượt người thì không mất gì.
+- **Worker engine chết** thì Host tìm lại, ba lần cho một lượt như bản native.
+- Thời gian mở Worker được trừ vào giờ của bên đang đi trước khi engine chia giờ.
+
 ## Giữ ván an toàn
 - Host chỉ trả receipt sau khi SQLite đã `flush` file (WAL, `synchronous = FULL`), như bản native.
 - OPFS chỉ cho một nơi mở file, nên dù khóa tab có lỗi thì hai tab cũng không ghi đè nhau.
@@ -56,22 +69,22 @@ await client.restorePending();
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo build --locked --profile web -p tk-host-web --target wasm32-unknown-unknown
-# target/wasm32-unknown-unknown/web/tk_host_web.wasm, 1,6 MB, nén gzip còn 0,6 MB
+# target/wasm32-unknown-unknown/web/tk_host_web.wasm, 1,8 MB, nén gzip còn 0,7 MB
 ```
 SQLite là code C nên cần `clang` biên dịch được cho `wasm32`. Runner `ubuntu-latest` của GitHub có sẵn. Ngoài target này crate rỗng, nên build và test native không cần gì thêm.
 
 ## Kiểm
 ```sh
-node --test --test-force-exit crates/host-web/tests/host-worker.test.mjs
+node --test --test-force-exit crates/host-web/tests/*.test.mjs
 node crates/host-web/tests/chrome.mjs google-chrome
 node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ ...   # Firefox, Safari
 ```
 - `host-worker.test.mjs` chạy dưới Node, **không** phải trình duyệt: WASM và SQLite thật, ổ đĩa giả có thể hết chỗ và mất điện ở bất kỳ bước ghi nào. Phần chưa `flush` lúc đó có thể còn, mất hoặc còn một nửa. Sau 400 lần mất điện, mọi receipt đã trả vẫn còn nguyên và không lệnh nào được làm hai lần.
-- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván với `MatchClient` của `clients/web`, hai tab, tải lại trang, hết chỗ lưu, tắt ngang cả trình duyệt.
+- `engines.test.mjs` cũng chạy dưới Node, mỗi Worker là một luồng: máy chơi tới hết ván ở 2 màu × 5 mức, hint, hủy hint, undo và sập giữa lúc máy đang nghĩ.
+- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván với `MatchClient` của `clients/web`, ván với máy tới hết ở 2 màu × 5 mức, hai tab, tải lại trang, hết chỗ lưu, tắt ngang cả trình duyệt.
 - `visits.mjs` mở trang trong trình duyệt bất kỳ rồi để trang tự chạy và báo về.
 
 ## Chưa có
-- Engine trong Worker riêng: máy đi và hint.
 - "Chơi không lưu", xin trình duyệt giữ dữ liệu, tải ván về máy và nạp lại.
 - Nâng version DB trong trình duyệt. Phải xong trước schema v2.
 - Hàm xóa ván và đổi ghế cho trang: `tk-host` đã có bản callback, ở đây chưa mở ra vì chưa có chỗ dùng.
