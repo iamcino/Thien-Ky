@@ -60,6 +60,23 @@ test('time runs and ends a match without any message', async () => {
   h.close();
 });
 
+test('the clock can be written before the Worker is ended', async () => {
+  const given = [];
+  for (const save of [false, true]) {
+    const disk = new Disk();
+    let h = await HostWorker.open(disk);
+    const {snapshot: {match_id: m}} = await h.create();
+    await sleep(300);
+    const before = (await h.read(m)).clock.white_ms;
+    if (save) h.save();
+    h.crash();
+    h = await HostWorker.open(disk);
+    given.push((await h.read(m)).clock.white_ms - before);
+    h.close();
+  }
+  assert.ok(given[0] > 250 && given[1] <= 0, `ms given back: ${given}`);
+});
+
 test('every call gets its own answer', async () => {
   const h = await HostWorker.open(new Disk());
   const {snapshot: {match_id: m}} = await h.create();

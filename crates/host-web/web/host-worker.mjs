@@ -126,6 +126,7 @@ const actions = {
     if (!host.message(call)) postMessage({type: 'rejected', call});
     pump();
   },
+  save() { host.save_clocks(); pump(); },
   close() {
     clearTimeout(timer);
     host.close();

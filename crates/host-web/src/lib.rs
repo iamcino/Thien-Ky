@@ -82,6 +82,13 @@ pub extern "C" fn pump() -> f64 {
     wait.map_or(-1.0, |wait| wait.as_secs_f64() * 1000.0)
 }
 
+/// Writes the clocks, in case no `close` comes any more. Call `pump` after it.
+#[allow(unsafe_code)] // for the name alone
+#[no_mangle]
+pub extern "C" fn save_clocks() {
+    PUMP.with_borrow_mut(|pump| pump.iter_mut().for_each(Pump::save_clocks));
+}
+
 /// Answers what waits, writes the clocks and closes the database.
 #[allow(unsafe_code)] // for the name alone
 #[no_mangle]

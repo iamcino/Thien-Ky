@@ -31,6 +31,7 @@ class BrowserHost {
     const self = new BrowserHost();
     self.#actor = actor; self.#onnote = onnote;
     self.#module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compileStreaming(fetch(wasm));
+    addEventListener('beforeunload', self.#save);
     try { await self.#start(); } catch (e) { await self.close(); throw e; }
     return self;
   }
@@ -53,9 +54,9 @@ class BrowserHost {
   };
 
   /// Ends in good order: what has been sent is done and the clocks are written
-  /// up to now. The session calls it when the page is left, too; without that the
-  /// clock would get back the time since it was last written. Takes a second at most and never fails; after it no Worker runs
-  /// and nothing is left without an answer or a rejection.
+  /// up to now. The session calls it when the page is left, too. Takes a second
+  /// at most and never fails; after it no Worker runs and nothing is left without
+  /// an answer or a rejection.
   close() {
     return this.#closing ??= (async () => {
       const worker = this.#worker;
@@ -64,9 +65,15 @@ class BrowserHost {
         worker.postMessage({type: 'close'});
         setTimeout(resolve, 1000);
       });
+      removeEventListener('beforeunload', this.#save);
       this.#drop(Error('the Host is closed')); // which a failed start has done already
     })();
   }
+
+  // Safari ends the Worker of a page that is left before it gets to `close`, and
+  // the clock would get back up to five seconds. This event comes earlier. The
+  // person may still stay, so nothing is closed yet.
+  #save = () => this.#worker?.postMessage({type: 'save'});
 
   #start() {
     this.#notes = [];

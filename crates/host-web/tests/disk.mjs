@@ -100,6 +100,7 @@ export class HostWorker {
   play(match_id, rev, uci, request_id = `m${rev}`) { return this.send(move(match_id, rev, uci, request_id)); }
   async read(match_id) { return (await this.ask('get_snapshot', {match_id}))?.snapshot; }
   close() { this.#tell({data: {type: 'close'}}); }
+  save() { this.#tell({data: {type: 'save'}}); }
   crash() { this.#tell({data: {type: 'crash'}}); }
 }
 

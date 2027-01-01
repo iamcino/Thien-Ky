@@ -280,6 +280,31 @@ fn closing_writes_everything_and_frees_the_file() {
     assert_eq!((&s["rev"], left(&s)), (&json!(2), (60_000, 58_766)));
 }
 
+#[test]
+fn the_clocks_can_be_written_just_before_a_crash() {
+    for save in [false, true] {
+        let mut p = Page::new();
+        let m = p.create(json!({"type": "local"}), minutes(1, 0));
+        p.act(&m, "white", play("e2e4"));
+        p.time.pass(1234);
+        let moved = p.send(ME, command_body(&m, 1, "black", play("e7e5")));
+        p.time.pass(1000);
+        if save {
+            p.pump.borrow_mut().save_clocks();
+            assert!(moved.try_recv().is_err(), "it does nothing else");
+        }
+        let Page {
+            host, pump, folder, ..
+        } = p;
+        drop((pump, host));
+        p = Page::open(folder);
+        let s = p.snapshot(&m);
+        // No more than what the move that still waits will cost.
+        let black = if save { 58_766 } else { 60_000 };
+        assert_eq!((&s["rev"], left(&s)), (&json!(1), (60_000, black)));
+    }
+}
+
 impl Page {
     fn hint_after(&self, m: &str, rev: u64) -> Receiver<Value> {
         self.send(

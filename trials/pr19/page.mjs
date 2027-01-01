@@ -38,6 +38,31 @@ const tests = {
     }
     return 'FAIL no result';
   },
+  // Does a transaction hear that it was aborted if its database is closed at once?
+  async abort() {
+    const seen = {};
+    for (const closes of ['stays open', 'closed at once']) {
+      const open = indexedDB.open('abort-probe', 1);
+      const db = await new Promise((done) => { open.onupgradeneeded = () => open.result.createObjectStore('s'); open.onsuccess = () => done(open.result); });
+      const tx = db.transaction('s', 'readwrite', {durability: 'strict'});
+      const ended = new Promise((done) => { tx.onabort = () => done('told'); tx.oncomplete = () => done('complete'); });
+      tx.objectStore('s').get('x'); tx.abort();
+      if (closes !== 'stays open') db.close();
+      seen[closes] = await Promise.race([ended, sleep(3000).then(() => 'nothing within 3 s')]);
+    }
+    return seen;
+  },
+  // The page is left while the session writes its journal. Only the event is made up.
+  async busy() {
+    const session = await openLocalBrowserSession(ACTOR, openReal);
+    await session.client.create(settings);
+    const within = (what) => Promise.race([what.then((x) => x?.type ?? 'done', (e) => `${e.name}: ${e.message}`), sleep(5000).then(() => 'nothing within 5 s')]);
+    const command = session.client.command('white', {type: 'play', uci: 'e2e4'});
+    dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    const [move, close] = await Promise.all([within(command), within(session.close())]);
+    const next = await within(openLocalBrowserSession(ACTOR, openReal).then(async (s) => { await s.close(); }));
+    return {move, close, next};
+  },
   async top() { location.href = '/trials/pr19/marked-smoke.html'; await sleep(60_000); },
   async marked() {
     const frame = document.createElement('iframe');
