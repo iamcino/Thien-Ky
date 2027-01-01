@@ -25,6 +25,9 @@ jobs:
           TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
         run: |
           google-chrome --version
+          apt-cache madison google-chrome-stable | head -5
+          sudo apt-get install -y --allow-downgrades google-chrome-stable=159.0.8154.58-1 > /dev/null 2>&1 || echo 'the older one cannot be had'
+          google-chrome --version
           google-chrome --version | grep -q 159.0.8154.58 || exit 0
-          export FRESH=${{ matrix.copy }}
-          timeout 760 xvfb-run -a node trials/pr19/chain-run.mjs google-chrome 25 session,none,raw,host_closed_first,raw+opfs,host_left_open,raw+opfs+lock+idb,raw+opfs+lock+idb+beforeunload+pagehide
+          export THEN='away_real away_raw away_host away away_real away_raw away_host away away_real away_raw away_host away away_real away_raw away_host away'
+          timeout 840 xvfb-run -a node trials/pr19/visits.mjs 'pkill -9 chrome' google-chrome --user-data-dir=/tmp/chrome-19 --no-first-run --no-default-browser-check

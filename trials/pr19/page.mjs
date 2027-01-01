@@ -136,6 +136,20 @@ const tests = {
     report.created = (await s.client.create(settings)).type; await s.close();
     return {...report, steps, other_page: sessionStorage.arrived};
   },
+  // Parts of it: the session with a Worker of no account, and the Host alone.
+  async away_raw() { return tests.away_with(async () => {
+    const worker = new Worker('raw-worker.mjs', {type: 'module'}), ask = (what) => new Promise((done) => { worker.onmessage = done; worker.postMessage(what); });
+    await ask('opfs');
+    await openLocalBrowserSession(ACTOR, async () => ({exchange: async () => { throw Error('none'); }, close: async () => { await ask('close'); worker.terminate(); }}));
+  }); },
+  async away_host() { return tests.away_with(async () => { const host = await openReal(ACTOR); await host.exchange({...request, request_id: crypto.randomUUID()}); addEventListener('pagehide', () => host.close()); }); },
+  async away_with(open) {
+    if (sessionStorage.arrived) return {back: 'loaded anew'};
+    await open();
+    const back = new Promise((resolve) => addEventListener('pageshow', (e) => { if (e.persisted) resolve(); }));
+    await sleep(500); location.href = `/trials/pr19/page.html?keep&run=arrive&turn=${turn}`;
+    await back; return {back: 'kept alive'};
+  },
   async goes_on() {
     const s = await openLocalBrowserSession(ACTOR, openReal), pending = s.client.pending?.type ?? null;
     if (pending) await s.client.retry();
