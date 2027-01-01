@@ -1,0 +1,142 @@
+// Team A's journal and lock (PR 19, unchanged) in whatever browser this is.
+import {openBrowserJournal} from '../../clients/web/browser-journal.mjs';
+import {openLocalBrowserSession} from '../../clients/web/browser-session.mjs';
+import {BrowserHost} from '../../crates/host-web/web/browser-host.mjs';
+const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
+const ACTOR = 'tab-actor';
+const settings = {mode: {type: 'local'}, policy: {ruleset: 'casual_v1', allow_undo: true, allow_pause: true, allow_hint: true}, time_control: null};
+const request = {version: 1, type: 'create_match', request_id: 'tab-1', settings};
+const check = (ok, why) => { if (!ok) throw Error(why); };
+const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
+const attempt = () => openBrowserJournal(ACTOR).then((lease) => ({lease}), (e) => ({error: e.message}));
+/// How often and how long it says "another tab" although there is none.
+async function patiently(attempt_ = attempt) {
+  const started = performance.now(); let refused = 0;
+  for (;;) {
+    const {lease, error} = await attempt_();
+    if (lease) return {lease, refused, ms: Math.round(performance.now() - started)};
+    if (!error.includes('another tab') || performance.now() - started > 8000) throw Error(error);
+    refused++; await sleep(10);
+  }
+}
+const tests = {
+  async durability() {
+    const open = indexedDB.open('durability-probe', 1);
+    await new Promise((done, fail) => { open.onupgradeneeded = () => open.result.createObjectStore('s'); open.onsuccess = done; open.onerror = () => fail(open.error); });
+    const tx = open.result.transaction('s', 'readwrite', {durability: 'strict'});
+    return {durability: String(tx.durability), secure: isSecureContext, locks: !!navigator.locks};
+  },
+  async smoke() {
+    const frame = document.createElement('iframe');
+    frame.src = '/clients/web/journal-smoke.html'; document.body.append(frame);
+    for (let n = 0; n < 1000; n++) {
+      const text = frame.contentDocument?.querySelector('#result')?.textContent ?? '';
+      if (/^(PASS|FAIL)/.test(text)) return text;
+      await sleep(20);
+    }
+    return 'FAIL no result';
+  },
+  async hold() { const {lease, refused, ms} = await patiently(); window.lease = lease; await lease.journal.save(request); return {saved: (await lease.journal.load()).request_id, refused, ms}; },
+  async second() { return (await attempt()).error ?? 'FAIL got the lease'; },
+  async after() {
+    const {lease, refused, ms} = await patiently();
+    const kept = (await lease.journal.load())?.request_id ?? null;
+    await lease.journal.clear('tab-1'); await lease.close();
+    return {kept, refused, ms};
+  },
+  // Reloads itself while it holds the lease, ten times.
+  async reload() {
+    const seen = JSON.parse(sessionStorage.seen ?? '[]');
+    const {lease, refused, ms} = await patiently();
+    window.lease = lease;
+    seen.push([refused, ms]); sessionStorage.seen = JSON.stringify(seen);
+    if (seen.length <= 10) { location.reload(); await sleep(60_000); }
+    await lease.close();
+    return {refusals_and_ms_after_each_reload: seen.slice(1)};
+  },
+  // Leaves for another page of the site and comes back with the back button.
+  async away() {
+    if (sessionStorage.arrived) return {back: 'loaded anew', other_page: JSON.parse(sessionStorage.arrived)};
+    const {lease} = await patiently();
+    const back = new Promise((resolve) => addEventListener('pageshow', (e) => { if (e.persisted) resolve(); }));
+    await sleep(500); // some browsers keep no page that leaves at once
+    location.href = `/trials/pr19/page.html?keep&run=arrive&turn=${turn}`;
+    await back;
+    const works = await lease.journal.load().then(() => 'works', (e) => e.message);
+    const again = await attempt(); await again.lease?.close();
+    await lease.close();
+    return {back: 'kept alive', journal: works, second_lease: again.error ?? 'FAIL given', other_page: JSON.parse(sessionStorage.arrived)};
+  },
+  async arrive() {
+    const seen = await patiently().then(async ({lease, refused, ms}) => { await lease.close(); return {refused, ms}; }, (e) => e.message);
+    sessionStorage.arrived = JSON.stringify(seen);
+    setTimeout(() => history.back(), 300); await sleep(60_000);
+  },
+  // The real Host behind openLocalBrowserSession, and a reload in the middle of
+  // a command, 30 times: as it is sent, when its answer has just come, or any time.
+  async real() {
+    const state = JSON.parse(sessionStorage.real ?? '{"round":0,"refused":[],"opened_ms":[],"replayed":0,"first_time":0,"nothing_saved":0,"answered":0}');
+    const keep = () => { sessionStorage.real = JSON.stringify(state); };
+    const go = () => { location.reload(); return new Promise(() => {}); };
+    let raw, hook = null;
+    const openHost = async (actor) => {
+      check(actor === ACTOR, 'actor');
+      const host = await BrowserHost.open('/tk_host_web.wasm'); raw = host.exchange;
+      return {exchange: (request) => hook ? hook(request) : host.exchange(request), close: () => host.close()};
+    };
+    const started = performance.now();
+    const {lease: session, refused} = await patiently(() =>
+      openLocalBrowserSession(ACTOR, openHost).then((lease) => ({lease}), (e) => ({error: e.message})));
+    const {client} = session;
+    if (!state.match) state.match = (await client.create(settings)).snapshot.match_id;
+    else {
+      state.refused.push(refused); state.opened_ms.push(Math.round(performance.now() - started));
+      const snapshot = async () => (await raw({version: 1, type: 'get_snapshot', request_id: crypto.randomUUID(), match_id: state.match})).snapshot;
+      const before = (await snapshot()).rev;
+      if (client.pending) {
+        check(client.pending.expected_rev === state.rev, 'another request');
+        if (before > state.rev) state.replayed++; else state.first_time++;
+        const answer = await client.retry();
+        check(answer.type === 'receipt' && answer.snapshot.rev === state.rev + 1, `answer ${JSON.stringify(answer).slice(0, 200)}`);
+        check((await snapshot()).rev === state.rev + 1, 'not once');
+      } else if (before > state.rev) state.answered++; else state.nothing_saved++;
+    }
+    check(client.pending === null, 'still pending');
+    await client.open(state.match);
+    if (state.round < 30) {
+      const way = state.round++ % 3;
+      state.rev = client.snapshot.rev; keep();
+      if (way === 0) hook = (request) => { raw(request); return go(); };
+      if (way === 1) hook = async (request) => { await raw(request); return go(); };
+      if (way === 2) setTimeout(go, Math.random() * 30);
+      client.command(client.snapshot.side_to_move, {type: 'play', uci: MOVES[state.rev % 4]});
+      await sleep(60_000);
+    }
+    const second = await openLocalBrowserSession(ACTOR, openHost).then(() => 'FAIL opened', (e) => e.message);
+    const flying = [1, 2, 3].map(() => client.poll().then(() => 'answer', (e) => e.message));
+    const at = performance.now(); await session.close();
+    return {...state, match: undefined, second, close_ms: Math.round(performance.now() - at), at_close: await Promise.all(flying),
+      after_close: await client.poll().then(() => 'FAIL', (e) => e.message)};
+  },
+  // What the page gets when the Host refuses, or stops, through the session.
+  async errors() {
+    const seen = {};
+    const other = await BrowserHost.open('/tk_host_web.wasm');
+    const refused = await openLocalBrowserSession(ACTOR, () => BrowserHost.open('/tk_host_web.wasm')).catch((e) => e);
+    seen.refused = {name: refused.name, why: refused.why}; await other.close();
+    let host; const session = await openLocalBrowserSession(ACTOR, async () => host = await BrowserHost.open('/tk_host_web.wasm'));
+    await session.client.create(settings);
+    host.crash(); // and the next request starts it anew
+    await session.client.poll().then(() => seen.poll_at_crash = 'answer', (e) => seen.poll_at_crash = e.message);
+    seen.poll_after_crash = await session.client.poll();
+    await session.close();
+    return seen;
+  },
+};
+const query = new URLSearchParams(location.search), turn = query.get('turn');
+if (await (await fetch(`/turn/${turn}`)).text() === 'yes') {
+  const report = {browser: navigator.userAgent.replace(/.*(Firefox|Version|Chrome)/, '$1')};
+  for (const name of query.get('run').split(',')) { try { report[name] = await tests[name](); } catch (e) { report[name] = `FAIL ${e.stack ?? e}`; } }
+  document.getElementById('result').textContent = JSON.stringify(report);
+  await fetch('/report', {method: 'POST', body: JSON.stringify(report)});
+}

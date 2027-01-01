@@ -36,6 +36,14 @@ jobs:
           firefox --version
           mkdir -p /tmp/firefox-profile
           xvfb-run -a node crates/host-web/tests/visits.mjs 'pkill -9 firefox' firefox --profile /tmp/firefox-profile --new-tab
+      - name: PR 19 in Chrome
+        if: always()
+        run: xvfb-run -a node trials/pr19/visits.mjs 'pkill -9 chrome' google-chrome --user-data-dir=/tmp/chrome-19 --no-first-run --no-default-browser-check
+      - name: PR 19 in Firefox
+        if: always()
+        run: |
+          mkdir -p /tmp/firefox-19
+          xvfb-run -a node trials/pr19/visits.mjs 'pkill -9 firefox' firefox --profile /tmp/firefox-19 --new-tab
   safari:
     name: Safari
     needs: [linux]
@@ -51,3 +59,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built
       - run: node crates/host-web/tests/visits.mjs 'pkill -9 Safari; pkill -9 -f com.apple.[W]ebKit' open -a Safari
+      - name: PR 19 in Safari
+        if: always()
+        run: node trials/pr19/visits.mjs 'pkill -9 Safari; pkill -9 -f com.apple.[W]ebKit' open -a Safari
