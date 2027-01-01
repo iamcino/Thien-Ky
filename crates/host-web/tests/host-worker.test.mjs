@@ -33,6 +33,20 @@ test('a match is there again after closing and after a crash', async () => {
   h.close();
 });
 
+test('a match belongs to the player it was opened for', async () => {
+  const disk = new Disk();
+  let h = await HostWorker.open(disk, 'người-1');
+  const {snapshot: {match_id: m}} = await h.create();
+  h.close();
+  h = await HostWorker.open(disk, 'người-2');
+  assert.equal((await h.ask('get_snapshot', {match_id: m})).code, 'not_found');
+  assert.equal((await h.play(m, 0, 'e2e4')).code, 'not_found');
+  h.close();
+  h = await HostWorker.open(disk, 'người-1');
+  assert.equal((await h.play(m, 0, 'e2e4')).type, 'receipt');
+  h.close();
+});
+
 test('time runs and ends a match without any message', async () => {
   const disk = new Disk();
   let h = await HostWorker.open(disk);

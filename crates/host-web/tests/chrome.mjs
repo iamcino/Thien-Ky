@@ -76,7 +76,7 @@ const checks = {
     assert.match(await two.on('hold'), /another tab/);
     assert.equal((await one.on('send', command(id, 1, 'e7e5'))).type, 'receipt', 'and the first one goes on');
     await one.close();
-    assert.equal(await two.on('hold'), 'open', 'free as soon as the tab is gone');
+    await until(async () => await two.on('hold') === 'open'); // free once the tab is gone
     assert.deepEqual(await two.on('send', sent), first, 'the same receipt in the other tab');
     await b.kill();
   },

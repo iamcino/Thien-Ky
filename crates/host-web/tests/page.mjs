@@ -23,7 +23,7 @@ async function open(openHost = real) {
   return session = opened;
 }
 const ask = (type, body = {}) => host.exchange({version: 1, type, request_id: crypto.randomUUID(), ...body});
-const refusal = (e) => e.why ?? String(e.stack ?? e);
+const refusal = (e) => e.why ?? `${e} ${e.stack}`;
 
 const page = window.page = {
   // As `clients/web/host-smoke.mjs` does it with the native Host.
@@ -80,7 +80,7 @@ const page = window.page = {
     const stranger = await real('player-2');
     const answer = await stranger.exchange({version: 1, type: 'get_snapshot', request_id: 'r', match_id: id});
     await stranger.close();
-    same(answer.code, 'forbidden', 'the key of the session is who plays');
+    same(answer.code, 'not_found', 'the key of the session is who plays');
   },
   // One local match from the first move to mate, each move on the disk.
   async whole_match() {
