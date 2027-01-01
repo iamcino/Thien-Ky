@@ -11,7 +11,7 @@ import {PAGE, serve} from './serve.mjs';
 const [, , chrome, ...only] = process.argv;
 const server = await serve(() => {}, () => false), {origin} = server;
 const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
-const until = async (what) => { for (let n = 0; n < 400; n++) { const v = await what(); if (v) return v; await sleep(25); } throw Error(`waited too long: ${what}`); };
+const until = async (what, seconds = 10) => { for (let n = 0; n < seconds * 40; n++) { const v = await what(); if (v) return v; await sleep(25); } throw Error(`waited too long: ${what}`); };
 const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
 const command = (match_id, rev, uci) => ({version: 1, type: 'command', request_id: `m${rev}`, match_id, expected_rev: rev, as_side: rev % 2 ? 'black' : 'white', command: {type: 'play', uci}});
 
@@ -21,7 +21,7 @@ class Browser {
     const self = new Browser();
     await rm(join(profile, 'DevToolsActivePort'), {force: true});
     self.#process = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--no-sandbox', 'about:blank'], {stdio: 'ignore', detached: true});
-    const [port, path] = await until(async () => (await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).match(/^(\d+)\n(\S+)/)?.slice(1));
+    const [port, path] = await until(async () => (await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).match(/^(\d+)\n(\S+)/)?.slice(1), 60); // the very first start on a machine takes long
     self.#socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
     await once(self.#socket, 'open');
     self.#socket.onmessage = ({data}) => {
@@ -67,6 +67,7 @@ const checks = {
     for (const name of ['flow', 'refused', 'whole_match', 'flag', 'left']) results[name] = (await p.on(name)) ?? 'ok';
     await b.kill(); return results;
   },
+  async machine(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('machine'); await b.kill(); return result; },
   async trouble(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('trouble'); await b.kill(); return result; },
   async two_tabs(profile) {
     const b = await Browser.start(profile), one = await b.tab(), two = await b.tab();

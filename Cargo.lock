@@ -236,8 +236,13 @@ name = "tk-host-web"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "serde_json",
  "sqlite-wasm-rs",
+ "tk-engine",
  "tk-host",
+ "tk-protocol",
+ "tk-rules",
+ "tk-search-api",
 ]
 
 [[package]]

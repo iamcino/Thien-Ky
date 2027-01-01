@@ -14,13 +14,14 @@ const visit = (run, data) => {
   url.search = new URLSearchParams({run, turn: ++turn, data: JSON.stringify(data ?? null)});
   spawn(open, [...flags, url.href], {stdio: 'ignore', detached: true}).unref();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error(`no report from ${run}`)), 60_000);
+    const timer = setTimeout(() => reject(Error(`no report from ${run}`)), 150_000);
     arrived = (report) => { clearTimeout(timer); console.log(JSON.stringify(report).slice(0, 600)); resolve(report); };
   });
 };
 let code = 0;
 try {
   const alone = await visit('flow,refused,whole_match,flag,left');
+  const machine = await visit('machine');
   const trouble = await visit('trouble');
   await stop();
   const left = (await visit('leave')).leave;
@@ -30,7 +31,7 @@ try {
   await stop();
   const later = await visit('hold,resend', left);
   await stop();
-  assert.ok(!JSON.stringify([alone, trouble, reloads]).includes('FAIL'));
+  assert.ok(!JSON.stringify([alone, machine, trouble, reloads]).includes('FAIL'));
   assert.equal(second.hold, 'local_host_busy');
   assert.equal(later.hold, 'open');
   assert.deepEqual(later.resend, left.answer, 'the same receipt after the browser was killed');
