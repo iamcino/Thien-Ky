@@ -6,6 +6,7 @@
 //! * [`Host`]: the service, called with typed or JSON requests.
 //! * [`wire`]: the messages.
 //! * [`Engines`]: where an engine plugs in; [`TkEngines`] is the project's own.
+//! * [`Pump`] and [`Searches`]: the same Host where there are no threads.
 mod engine;
 mod game;
 mod search;
@@ -14,6 +15,8 @@ mod store;
 pub mod wire;
 
 pub use engine::TkEngines;
-pub use search::{Engine, Engines, Need, Opponent, Purpose, Thinker};
-pub use service::{Host, Reply, Time, MAX_WAITING};
+pub use search::{
+    Cancel, Done, Engine, Engines, Found, Need, Opponent, Purpose, Searches, Thinker,
+};
+pub use service::{AdminReply, Host, Log, Pump, Reply, Setup, Time, MAX_WAITING};
 pub use store::{Seats, StoreError};

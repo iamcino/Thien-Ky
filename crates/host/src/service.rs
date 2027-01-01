@@ -1,7 +1,8 @@
-//! The Host itself: one thread that owns every match.
+//! The Host itself: one loop that owns every match. It has a thread of its own,
+//! or whoever opened the Host runs it as a [`Pump`].
 //!
 //! Requests are stamped with Host time and queued under one lock, so the queue
-//! is in time order. The thread therefore judges each command by when it
+//! is in time order. The loop therefore judges each command by when it
 //! arrived, and a flag never overtakes a move that came in first.
 //!
 //! So there are two readings of a clock. Receipts and snapshots show it as of
@@ -22,11 +23,10 @@ use std::{
 use serde_json::json;
 use tk_protocol::{Clock, Move, Side};
 use tk_rules::{pgn, Position};
-use tk_search_api::StopToken;
 
 use crate::{
     game::{self, Cause, Change, Match},
-    search::{self, Engines, Found, Need, Purpose},
+    search::{Cancel, Done, Engines, Found, Need, Purpose, Searches, Threads},
     store::{Seats, Store, StoreError, StudyRow},
     wire::{
         self, command_payload, Call, Command, DecodeError, ErrorCode, Mode, Request, Response,
@@ -72,8 +72,45 @@ impl Time for Monotonic {
 /// Gets the answer to one request. On a Host thread it holds up every match,
 /// and there it must not call what waits for the Host: [`Host::handle`],
 /// [`Host::set_seats`] and the deletions would wait for themselves for ever.
-/// [`Host::submit`] is fine.
+/// [`Host::submit`] is fine, and so is everything else that takes a reply.
 pub type Reply = Box<dyn FnOnce(Response) + Send>;
+
+/// Gets what became of a change of seats or a deletion: whether the match or
+/// study exists. The same holds for it as for a [`Reply`].
+pub type AdminReply = Box<dyn FnOnce(Result<bool, StoreError>) + Send>;
+
+/// Gets what the operator should know, above all why something was
+/// `unavailable`. The same holds for it as for a [`Reply`].
+pub type Log = Box<dyn Fn(&StoreError) + Send>;
+
+/// What a Host gets from the system that it runs on.
+pub struct Setup {
+    pub time: Arc<dyn Time>,
+    /// Without it, machine games and hints answer `unavailable`.
+    pub searches: Option<Arc<dyn Searches>>,
+    pub log: Log,
+}
+
+impl Setup {
+    /// The system's clock, a thread for each search, and standard error. Not
+    /// for a browser, which has none of them.
+    pub fn new(engines: Option<Arc<dyn Engines>>) -> Self {
+        Self::with_time(engines, Arc::new(Monotonic(Instant::now())))
+    }
+
+    fn with_time(engines: Option<Arc<dyn Engines>>, time: Arc<dyn Time>) -> Self {
+        Self {
+            time,
+            searches: engines.map(|e| Arc::new(Threads(e)) as Arc<dyn Searches>),
+            log: Box::new(complain),
+        }
+    }
+}
+
+/// Nobody may be reading, which `eprintln!` would answer with a panic.
+fn complain(e: &StoreError) {
+    let _ = writeln!(io::stderr(), "tk-host: {e}");
+}
 
 enum Job {
     Call {
@@ -87,7 +124,7 @@ enum Job {
         turn: Option<String>,
         found: Option<Found>,
     },
-    Admin(Admin, Sender<Result<bool, StoreError>>),
+    Admin(Admin, AdminReply),
     Stop,
 }
 
@@ -240,7 +277,31 @@ impl Inbox {
 /// the message itself.
 pub struct Host {
     inbox: Inbox,
+    /// `None` if there is a [`Pump`] instead.
     worker: Option<JoinHandle<()>>,
+}
+
+/// The work of a Host that has no thread of its own, as in a browser. Nothing
+/// happens in the Host unless [`Pump::run`] is called.
+///
+/// To close such a Host, drop the [`Host`] and run the pump once more.
+/// Dropping the pump instead is like a crash: no further reply runs, and the
+/// clocks stay as they were last written.
+pub struct Pump(Option<Worker>);
+
+impl Pump {
+    /// Does everything there is to do, answers included, and returns how long
+    /// there will be nothing more. Call it again when that time is over, and
+    /// before that whenever something has been handed to the Host or a search
+    /// has ended. `None` once the Host is closed: all is written and the
+    /// database is free.
+    pub fn run(&mut self) -> Option<Duration> {
+        let wait = self.0.as_mut()?.pump();
+        if wait.is_none() {
+            self.0 = None;
+        }
+        wait
+    }
 }
 
 impl Host {
@@ -254,10 +315,12 @@ impl Host {
         engines: Option<Arc<dyn Engines>>,
         time: Arc<dyn Time>,
     ) -> Result<Self, StoreError> {
-        let store = Store::open(path)?;
-        let (sender, jobs) = mpsc::channel();
-        let inbox = Inbox::new(sender, time);
-        let worker = Worker::new(store, engines, inbox.clone(), jobs);
+        Self::with(path, Setup::with_time(engines, time))
+    }
+
+    /// A Host on a thread of its own.
+    pub fn with(path: &Path, setup: Setup) -> Result<Self, StoreError> {
+        let (inbox, worker) = Worker::open(path, setup)?;
         let worker = thread::Builder::new()
             .name("tk-host".to_owned())
             .spawn(move || worker.run())
@@ -268,6 +331,18 @@ impl Host {
         })
     }
 
+    /// A Host that works only while its [`Pump`] runs. What waits for the Host
+    /// ([`Host::handle`], [`Host::set_seats`] and the deletions) would wait for
+    /// ever on the pump's own thread; use what takes a reply there.
+    pub fn without_thread(path: &Path, setup: Setup) -> Result<(Self, Pump), StoreError> {
+        let (inbox, worker) = Worker::open(path, setup)?;
+        let host = Self {
+            inbox,
+            worker: None,
+        };
+        Ok((host, Pump(Some(worker))))
+    }
+
     /// Queues a request. `reply` runs once and must be quick: on a Host thread,
     /// or on this one if the request is not queued at all, because it breaks a
     /// limit of the wire (`invalid_request`) or [`MAX_WAITING`] others wait
@@ -275,7 +350,7 @@ impl Host {
     /// Hints answer later than requests queued after them.
     pub fn submit(&self, actor: &str, call: Call, reply: Reply) {
         if !call.within_limits() {
-            return reply(refuse(ErrorCode::InvalidRequest, None).into());
+            return reply(error(ErrorCode::InvalidRequest, None));
         }
         let job = Job::Call {
             actor: actor.to_owned(),
@@ -283,7 +358,7 @@ impl Host {
             reply,
         };
         if let Err(Job::Call { reply, .. }) = self.inbox.send(job) {
-            reply(refuse(ErrorCode::Busy, None).into());
+            reply(error(ErrorCode::Busy, None));
         }
     }
 
@@ -292,10 +367,7 @@ impl Host {
         let (sender, answer) = mpsc::channel();
         let reply = Box::new(move |response| drop(sender.send(response)));
         self.submit(actor, call, reply);
-        answer.recv().unwrap_or(Response::Error {
-            code: ErrorCode::Unavailable,
-            current_rev: None,
-        })
+        answer.recv().unwrap_or(error(ErrorCode::Unavailable, None))
     }
 
     /// One JSON message in, one out. An error means that the message cannot be
@@ -314,10 +386,7 @@ impl Host {
             }
             Err(DecodeError::Invalid { request_id }) => reply(wire::encode(
                 &request_id,
-                &Response::Error {
-                    code: ErrorCode::InvalidRequest,
-                    current_rev: None,
-                },
+                &error(ErrorCode::InvalidRequest, None),
             )),
             Err(DecodeError::Transport) => return Err(DecodeError::Transport),
         }
@@ -333,27 +402,54 @@ impl Host {
         actor: &str,
         seats: Option<Seats>,
     ) -> Result<bool, StoreError> {
-        self.admin(Admin::Seats(match_id.to_owned(), actor.to_owned(), seats))
+        wait_for(|reply| self.submit_seats(match_id, actor, seats, reply))
     }
 
     /// Deletes a match with its receipts. Returns whether it existed.
     pub fn delete_match(&self, match_id: &str) -> Result<bool, StoreError> {
-        self.admin(Admin::DeleteMatch(match_id.to_owned()))
+        wait_for(|reply| self.submit_match_deletion(match_id, reply))
     }
 
     pub fn delete_study(&self, study_id: &str) -> Result<bool, StoreError> {
-        self.admin(Admin::DeleteStudy(study_id.to_owned()))
+        wait_for(|reply| self.submit_study_deletion(study_id, reply))
     }
 
-    fn admin(&self, admin: Admin) -> Result<bool, StoreError> {
-        let (sender, answer) = mpsc::channel();
-        if self.inbox.send(Job::Admin(admin, sender)).is_err() {
-            return Err(StoreError::Busy);
-        }
-        answer
-            .recv()
-            .unwrap_or_else(|_| Err(StoreError::Damaged("the Host has stopped".to_owned())))
+    /// [`Host::set_seats`] without waiting. `reply` runs as in
+    /// [`Host::submit`]; here [`StoreError::Busy`] says that too many wait.
+    pub fn submit_seats(
+        &self,
+        match_id: &str,
+        actor: &str,
+        seats: Option<Seats>,
+        reply: AdminReply,
+    ) {
+        let admin = Admin::Seats(match_id.to_owned(), actor.to_owned(), seats);
+        self.admin(admin, reply);
     }
+
+    /// [`Host::delete_match`] without waiting, like [`Host::submit_seats`].
+    pub fn submit_match_deletion(&self, match_id: &str, reply: AdminReply) {
+        self.admin(Admin::DeleteMatch(match_id.to_owned()), reply);
+    }
+
+    /// [`Host::delete_study`] without waiting, like [`Host::submit_seats`].
+    pub fn submit_study_deletion(&self, study_id: &str, reply: AdminReply) {
+        self.admin(Admin::DeleteStudy(study_id.to_owned()), reply);
+    }
+
+    fn admin(&self, admin: Admin, reply: AdminReply) {
+        if let Err(Job::Admin(_, reply)) = self.inbox.send(Job::Admin(admin, reply)) {
+            reply(Err(StoreError::Busy));
+        }
+    }
+}
+
+fn wait_for(submit: impl FnOnce(AdminReply)) -> Result<bool, StoreError> {
+    let (sender, answer) = mpsc::channel();
+    submit(Box::new(move |result| drop(sender.send(result))));
+    answer
+        .recv()
+        .unwrap_or_else(|_| Err(StoreError::Damaged("the Host has stopped".to_owned())))
 }
 
 impl Drop for Host {
@@ -372,36 +468,33 @@ impl Drop for Host {
 struct Refusal {
     code: ErrorCode,
     rev: Option<u64>,
+    /// The wire says only `unavailable`; the operator needs to know why.
+    cause: Option<StoreError>,
 }
 
 impl From<StoreError> for Refusal {
     fn from(e: StoreError) -> Self {
-        report(&e);
-        refuse(ErrorCode::Unavailable, None)
-    }
-}
-
-impl From<Refusal> for Response {
-    fn from(r: Refusal) -> Self {
-        Self::Error {
-            code: r.code,
-            current_rev: r.rev,
+        Self {
+            cause: Some(e),
+            ..refuse(ErrorCode::Unavailable, None)
         }
     }
 }
 
 fn refuse(code: ErrorCode, rev: Option<u64>) -> Refusal {
-    Refusal { code, rev }
+    Refusal {
+        code,
+        rev,
+        cause: None,
+    }
 }
 
-/// The wire says only `unavailable`; the operator needs to know why. Nobody
-/// may be reading, which `eprintln!` would answer with a panic.
-fn report(e: &StoreError) {
-    let _ = writeln!(io::stderr(), "tk-host: {e}");
+fn error(code: ErrorCode, current_rev: Option<u64>) -> Response {
+    Response::Error { code, current_rev }
 }
 
 /// A caller's code must not take the Host down with it.
-fn answer(reply: Reply, response: Response) {
+fn answer<T>(reply: Box<dyn FnOnce(T) + Send>, response: T) {
     let reply = std::panic::AssertUnwindSafe(|| reply(response));
     let _ = std::panic::catch_unwind(reply);
 }
@@ -477,12 +570,12 @@ struct Turn {
     turn_rev: u64,
     attempts: u8,
     /// `None` once the Host has given up.
-    running: Option<(u64, StopToken)>,
+    running: Option<(u64, Cancel)>,
 }
 
 struct Hint {
     ticket: u64,
-    stop: StopToken,
+    cancel: Cancel,
     actor: String,
     request_id: String,
     asked: (String, u64, Side),
@@ -515,7 +608,8 @@ enum Stage<'a> {
 
 struct Worker {
     store: Store,
-    engines: Option<Arc<dyn Engines>>,
+    searches: Option<Arc<dyn Searches>>,
+    log: Log,
     inbox: Inbox,
     jobs: Receiver<(Duration, Job)>,
     /// Jobs taken from the channel but not handled yet, oldest first.
@@ -533,7 +627,7 @@ struct Worker {
     turns: HashMap<String, Turn>,
     hints: Vec<Hint>,
     finished_hints: VecDeque<FinishedHint>,
-    /// Tickets of search threads still alive, cancelled ones included.
+    /// Tickets of searches that have not ended, cancelled ones included.
     hint_threads: Vec<u64>,
     turn_threads: Vec<u64>,
     tickets: u64,
@@ -541,15 +635,25 @@ struct Worker {
 }
 
 impl Worker {
+    fn open(path: &Path, setup: Setup) -> Result<(Inbox, Self), StoreError> {
+        let store = Store::open(path)?;
+        let (sender, jobs) = mpsc::channel();
+        let inbox = Inbox::new(sender, setup.time);
+        let worker = Self::new(store, setup.searches, setup.log, inbox.clone(), jobs);
+        Ok((inbox, worker))
+    }
+
     fn new(
         store: Store,
-        engines: Option<Arc<dyn Engines>>,
+        searches: Option<Arc<dyn Searches>>,
+        log: Log,
         inbox: Inbox,
         jobs: Receiver<(Duration, Job)>,
     ) -> Self {
         Self {
             store,
-            engines,
+            searches,
+            log,
             inbox,
             jobs,
             queue: VecDeque::new(),
@@ -569,34 +673,51 @@ impl Worker {
     }
 
     fn run(mut self) {
+        while let Some(wait) = self.pump() {
+            match self.jobs.recv_timeout(wait) {
+                Ok(job) => self.queue_up(job),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    /// Does all there is to do and returns how long there is nothing more.
+    /// `None` once it has been told to stop.
+    fn pump(&mut self) -> Option<Duration> {
         loop {
             let now = self.catch_up();
             let Some((came_in, job)) = self.next() else {
-                let Some(wait) = self.rest(now) else {
-                    continue;
-                };
-                match self.jobs.recv_timeout(wait) {
-                    Ok(job) => self.queue_up(job),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
+                if let Some(wait) = self.rest(now) {
+                    return Some(wait);
                 }
                 continue;
             };
             if matches!(job, Job::Stop) {
-                return self.stop(came_in);
+                self.stop(came_in);
+                return None;
             }
             self.step(came_in, job);
         }
     }
 
+    fn report(&self, e: &StoreError) {
+        let log = std::panic::AssertUnwindSafe(|| (self.log)(e));
+        let _ = std::panic::catch_unwind(log);
+    }
+
     /// With nothing in the queue: does what time alone brings, and returns how
-    /// long there is nothing more to do. `None` if jobs came in meanwhile,
-    /// because every commit takes over what has been sent.
+    /// long there is nothing more to do. `None` if jobs came in meanwhile. The
+    /// Host itself may have caused them: a reply that asks for more, or a search
+    /// that ended as soon as it was started or cancelled.
     fn rest(&mut self, now: Duration) -> Option<Duration> {
         self.flag_all(now);
         self.checkpoint_if_due(now);
         self.retry_due(now);
-        self.queue.is_empty().then(|| self.idle(now))
+        let until = now + self.idle(now);
+        // Nothing may decide to wait on what it saw before this.
+        let later = self.catch_up();
+        self.queue.is_empty().then(|| until.saturating_sub(later))
     }
 
     /// Takes over everything sent so far and returns the time. Whatever comes
@@ -764,8 +885,9 @@ impl Worker {
         match job {
             Job::Call { actor, call, reply } => self.call(&actor, call, reply, came_in),
             Job::Searched { ticket, found, .. } => self.searched(ticket, found, came_in),
-            Job::Admin(admin, done) => {
-                let _ = done.send(self.admin(admin));
+            Job::Admin(admin, reply) => {
+                let result = self.admin(admin);
+                answer(reply, result);
             }
             Job::Stop => {}
         }
@@ -815,7 +937,7 @@ impl Worker {
     /// Writes the running clocks of these matches.
     fn checkpoint(&mut self, now: Duration, which: impl Fn(&str) -> bool) {
         if let Err(e) = self.try_checkpoint(now, which) {
-            report(&e);
+            self.report(&e);
             self.checkpoint_at = self.checkpoint_at.min(now + RETRY);
         }
     }
@@ -850,17 +972,17 @@ impl Worker {
 
     /// Nobody can send anything once the Host is being dropped, so the time it
     /// then takes to answer the queue is not charged to anyone.
-    fn stop(mut self, came_in: Duration) {
+    fn stop(&mut self, came_in: Duration) {
         self.flag_all(came_in);
         self.checkpoint(came_in, |_| true);
         for turn in self.turns.values() {
-            if let Some((_, stop)) = &turn.running {
-                stop.cancel();
+            if let Some((_, cancel)) = &turn.running {
+                cancel();
             }
         }
         for hint in std::mem::take(&mut self.hints) {
-            hint.stop.cancel();
-            answer(hint.reply, refuse(ErrorCode::Unavailable, None).into());
+            (hint.cancel)();
+            answer(hint.reply, error(ErrorCode::Unavailable, None));
         }
     }
 
@@ -885,7 +1007,7 @@ impl Worker {
         if next.flag().is_some() {
             let body = json!({"type": "flag_fall"}).to_string();
             if let Err(e) = self.commit_as_host(next, body, Change::default()) {
-                report(&e);
+                self.report(&e);
             }
         }
     }
@@ -937,14 +1059,14 @@ impl Worker {
 
     /// Lets go of what the engine keeps for this match.
     fn forget(&self, id: &str) {
-        if let Some(engines) = &self.engines {
-            engines.forget(id);
+        if let Some(searches) = &self.searches {
+            searches.forget(id);
         }
     }
 
     fn drop_turn(&mut self, id: &str) {
-        if let Some((_, stop)) = self.turns.remove(id).and_then(|t| t.running) {
-            stop.cancel();
+        if let Some((_, cancel)) = self.turns.remove(id).and_then(|t| t.running) {
+            cancel();
         }
     }
 
@@ -958,7 +1080,7 @@ impl Worker {
         if let Some((next, change)) = machine_declines(m, now) {
             let body = json!({"type": "machine_declines_draw"}).to_string();
             if let Err(e) = self.commit_as_host(next, body, change) {
-                report(&e);
+                self.report(&e);
                 self.retries.insert(id.to_owned(), now + RETRY);
             }
         }
@@ -979,7 +1101,7 @@ impl Worker {
             Some(t) => t.attempts,
             None => 0,
         };
-        if self.engines.is_none() {
+        if self.searches.is_none() {
             return;
         }
         let running = if self.turn_threads.len() < MAX_TURNS {
@@ -1003,8 +1125,10 @@ impl Worker {
         );
     }
 
-    fn search(&mut self, id: &str, purpose: Purpose) -> Option<(u64, StopToken)> {
+    /// `None` if no search can start now.
+    fn search(&mut self, id: &str, purpose: Purpose) -> Option<(u64, Cancel)> {
         let m = self.matches.get(id)?;
+        let searches = self.searches.as_ref()?;
         let increment = m.settings.time.map_or(0, |t| t.increment_ms);
         let need = Need {
             purpose,
@@ -1012,25 +1136,21 @@ impl Worker {
             // As the engine starts, not as of the request that led here.
             clock: m.reading(self.inbox.time.now()).map(|c| (c, increment)),
         };
-        let (engine, budget) = self.engines.as_ref()?.open(need)?;
         self.tickets += 1;
         let ticket = self.tickets;
-        let stop = StopToken::default();
-        let (game, token, inbox) = (m.game().clone(), stop.clone(), self.inbox.clone());
         let turn = matches!(purpose, Purpose::Machine(_)).then(|| id.to_owned());
-        thread::Builder::new()
-            .name("tk-search".to_owned())
-            .stack_size(tk_engine::STACK)
-            .spawn(move || {
-                let found = search::run(engine, &game, budget, &token);
-                let _ = inbox.send(Job::Searched {
-                    ticket,
-                    turn,
-                    found,
-                });
-            })
-            .ok()?;
-        Some((ticket, stop))
+        let inbox = self.inbox.clone();
+        let done = Done::new(move |found| {
+            let _ = inbox.send(Job::Searched {
+                ticket,
+                turn,
+                found,
+            });
+        });
+        // If it does not start, `done` may still send its job. Nobody waits for
+        // that ticket, so the job does nothing.
+        let cancel = searches.start(need, m.game(), done)?;
+        Some((ticket, cancel))
     }
 
     fn searched(&mut self, ticket: u64, found: Option<Found>, now: Duration) {
@@ -1053,7 +1173,7 @@ impl Worker {
                     rev: *rev,
                     mv,
                 },
-                None => refuse(ErrorCode::Unavailable, Some(*rev)).into(),
+                None => error(ErrorCode::Unavailable, Some(*rev)),
             };
             return self.end_hint(hint, response);
         }
@@ -1070,7 +1190,7 @@ impl Worker {
         match self.machine_moves(&id, best, found, now) {
             Ok(()) => self.advance(&id, now),
             Err(e) => {
-                report(&e);
+                self.report(&e);
                 // The search was fine, so it does not count as useless.
                 if let Some(turn) = self.turns.get_mut(&id) {
                     turn.attempts -= 1;
@@ -1110,8 +1230,8 @@ impl Worker {
         let (end, keep) = std::mem::take(&mut self.hints).into_iter().partition(which);
         self.hints = keep;
         for hint in end {
-            hint.stop.cancel();
-            self.end_hint(hint, refuse(code, rev).into());
+            (hint.cancel)();
+            self.end_hint(hint, error(code, rev));
         }
     }
 
@@ -1205,10 +1325,18 @@ impl Worker {
             Request::ImportPgn { pgn } => self.import(actor, &request_id, pgn),
             Request::GetStudy { study_id } => self.study(actor, &study_id),
         };
-        answer(reply, result.unwrap_or_else(Response::from));
+        let response = result.unwrap_or_else(|refusal| self.refused(refusal));
+        answer(reply, response);
         if let Some(id) = touched {
             self.advance(&id, now);
         }
+    }
+
+    fn refused(&self, refusal: Refusal) -> Response {
+        if let Some(e) = &refusal.cause {
+            self.report(e);
+        }
+        error(refusal.code, refusal.rev)
     }
 
     /// Drops matches that nothing is going on in. The database has them.
@@ -1217,14 +1345,14 @@ impl Worker {
             return;
         }
         let (turns, retries, hints) = (&self.turns, &self.retries, &self.hints);
-        let engines = &self.engines;
+        let searches = &self.searches;
         self.matches.retain(|id, m| {
             let keep = m.flag_at().is_some()
                 || turns.contains_key(id)
                 || retries.contains_key(id)
                 || hints.iter().any(|h| h.asked.0 == *id);
-            if let Some(engines) = engines.as_ref().filter(|_| !keep) {
-                engines.forget(id);
+            if let Some(searches) = searches.as_ref().filter(|_| !keep) {
+                searches.forget(id);
             }
             keep
         });
@@ -1294,7 +1422,7 @@ impl Worker {
             let response = self.replay(&id, 0)?;
             return Ok((id, response));
         }
-        if settings.machine_side().is_some() && self.engines.is_none() {
+        if settings.machine_side().is_some() && self.searches.is_none() {
             return Err(refuse(ErrorCode::Unavailable, None));
         }
         let seats = first_seats(&settings);
@@ -1375,9 +1503,9 @@ impl Worker {
             body,
             seats,
         };
-        self.commit(next, cause, change).map_err(|e| {
-            report(&e);
-            refuse(ErrorCode::Unavailable, Some(rev))
+        self.commit(next, cause, change).map_err(|e| Refusal {
+            rev: Some(rev),
+            ..e.into()
         })
     }
 
@@ -1435,11 +1563,11 @@ impl Worker {
         now: Duration,
     ) {
         match self.start_hint(actor, &request_id, &asked, now) {
-            Ok(Some((ticket, stop))) => {
+            Ok(Some((ticket, cancel))) => {
                 self.hint_threads.push(ticket);
                 self.hints.push(Hint {
                     ticket,
-                    stop,
+                    cancel,
                     actor: actor.to_owned(),
                     request_id,
                     asked,
@@ -1451,7 +1579,10 @@ impl Worker {
                 let response = earlier.expect("start_hint found it").response.clone();
                 answer(reply, response);
             }
-            Err(refusal) => answer(reply, refusal.into()),
+            Err(refusal) => {
+                let response = self.refused(refusal);
+                answer(reply, response);
+            }
         }
     }
 
@@ -1462,7 +1593,7 @@ impl Worker {
         request_id: &str,
         asked: &(String, u64, Side),
         now: Duration,
-    ) -> Result<Option<(u64, StopToken)>, Refusal> {
+    ) -> Result<Option<(u64, Cancel)>, Refusal> {
         let (id, expected_rev, side) = asked;
         let seats = self.enter(actor, id, now)?;
         let rev = Some(self.matches[id].rev);
@@ -1609,7 +1740,7 @@ mod tests {
     use serde_json::Value;
     use tk_engine::{Rating, Strength};
     use tk_protocol::Outcome;
-    use tk_search_api::{Budget, Report, SearchEngine, SearchError};
+    use tk_search_api::{Budget, Report, SearchEngine, SearchError, StopToken};
 
     use super::*;
     use crate::{store::tests::Folder, Engine, Thinker};
@@ -1692,8 +1823,9 @@ mod tests {
             let inbox = Inbox::new(sender, time.clone());
             let store = Store::open(&folder.db()).unwrap();
             let engines = Arc::new(Silence::default());
+            let searches = Setup::new(Some(engines.clone())).searches;
             Self {
-                worker: Worker::new(store, Some(engines.clone()), inbox, jobs),
+                worker: Worker::new(store, searches, Box::new(complain), inbox, jobs),
                 engines,
                 time,
                 requests: 0,
@@ -1913,7 +2045,7 @@ mod tests {
         b.refuse_events(FLAG);
         b.pass(61_000);
         b.searched("e2e4");
-        let expected = refuse(ErrorCode::Unavailable, Some(0)).into();
+        let expected = error(ErrorCode::Unavailable, Some(0));
         assert_eq!(answer.try_recv(), Ok(expected));
     }
 
@@ -2444,7 +2576,7 @@ mod tests {
         b.pass(10_000);
         b.worker.step(
             queued,
-            Job::Admin(Admin::DeleteStudy("none".to_owned()), mpsc::channel().0),
+            Job::Admin(Admin::DeleteStudy("none".to_owned()), Box::new(drop)),
         );
         assert_eq!(left(&b, &m), 60_000 - 49_000);
     }
@@ -2798,7 +2930,7 @@ mod tests {
         }
         let nobody = || {
             let seats = Admin::Seats(m.clone(), "nobody".to_owned(), None);
-            Job::Admin(seats, mpsc::channel().0)
+            Job::Admin(seats, Box::new(drop))
         };
         for _ in 0..MAX_ADMIN_WAITING {
             b.put(nobody());
@@ -2842,7 +2974,7 @@ mod tests {
             b.pass(5000);
             let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
             let seats = Admin::Seats(m.clone(), "guest".to_owned(), then);
-            b.put(Job::Admin(seats, mpsc::channel().0));
+            b.put(Job::Admin(seats, Box::new(drop)));
             let answer = b.queue_as("guest", command_body(&m, 0, "white", play("e2e4")));
             b.pass(20_000);
             b.serve();
@@ -2855,7 +2987,7 @@ mod tests {
         let m = b.create(json!({"type": "local"}));
         b.pass(5000);
         let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
-        let gone = Job::Admin(Admin::DeleteMatch(m.clone()), mpsc::channel().0);
+        let gone = Job::Admin(Admin::DeleteMatch(m.clone()), Box::new(drop));
         b.put(gone);
         let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
         b.pass(20_000);
@@ -2952,7 +3084,7 @@ mod tests {
                 let actor = ["me", "me", "me", "guest"][roll(4)];
                 if faulty && roll(12) == 0 {
                     let gone = Admin::DeleteMatch(id.clone());
-                    b.put(Job::Admin(gone, mpsc::channel().0));
+                    b.put(Job::Admin(gone, Box::new(drop)));
                     continue;
                 }
                 if roll(8) == 0 {
@@ -2963,7 +3095,7 @@ mod tests {
                         Some(Seats::only(Side::Black)),
                     ][roll(4)];
                     let seats = Admin::Seats(id.clone(), actor.to_owned(), seats);
-                    b.put(Job::Admin(seats, mpsc::channel().0));
+                    b.put(Job::Admin(seats, Box::new(drop)));
                     continue;
                 }
                 if roll(6) == 0 {
@@ -3174,7 +3306,8 @@ mod tests {
         b.pass(5000);
         let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
         let (done, failed) = mpsc::channel();
-        b.put(Job::Admin(admin(&m), done));
+        let done = move |result| drop(done.send(result));
+        b.put(Job::Admin(admin(&m), Box::new(done)));
         let mv = b.queue(command_body(&m, 0, "white", play("e2e4")));
         b.pass(20_000);
         b.serve();
@@ -3202,6 +3335,34 @@ mod tests {
         b.serve();
         assert_eq!(answer.try_recv().unwrap()["type"], "snapshot");
         assert!(b.worker.rest(now).is_some());
+    }
+
+    /// What a log function does counts like everything else that runs during a
+    /// rest: what it sends, and the time it takes.
+    #[test]
+    fn a_rest_ends_with_a_look_at_what_was_sent_and_at_the_clock() {
+        let folder = Folder::new("rest-sends");
+        let mut b = Bench::new(&folder);
+        b.create(json!({"type": "local"}));
+        b.refuse_events(FLAG);
+        let (inbox, time) = (b.worker.inbox.clone(), b.time.clone());
+        let sends = Arc::new(AtomicU64::new(1));
+        let left = sends.clone();
+        b.worker.log = Box::new(move |_| {
+            time.0.fetch_add(400, Ordering::Relaxed);
+            if left.swap(0, Ordering::Relaxed) > 0 {
+                let job = Job::Admin(Admin::DeleteStudy("none".to_owned()), Box::new(drop));
+                assert!(inbox.send(job).is_ok());
+            }
+        });
+        b.pass(61_000);
+        let now = b.worker.catch_up();
+        assert_eq!(b.worker.rest(now), None);
+        b.serve_all();
+        // The flag still cannot be stored. Of the second until the next try,
+        // the log has used a part.
+        let now = b.worker.catch_up();
+        assert_eq!(b.worker.rest(now), Some(RETRY - Duration::from_millis(400)));
     }
 
     /// A `create_match` sent again lets the machine try its answer again. If
@@ -3337,6 +3498,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_operator_hears_of_every_failure_once() {
+        let folder = Folder::new("log");
+        let mut b = Bench::new(&folder).without_checkpoints();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let log = heard.clone();
+        b.worker.log = Box::new(move |e| {
+            log.lock().unwrap().push(e.to_string());
+            panic!("on purpose: a bad log must not take the Host down");
+        });
+        let heard = || std::mem::take(&mut *heard.lock().unwrap());
+        let m = b.create(json!({"type": "local"}));
+        let other = b.create(json!({"type": "local"}));
+        // A refusal is nothing to tell the operator.
+        assert_eq!(
+            b.command(&m, 7, "white", play("e2e4"))["code"],
+            "stale_revision"
+        );
+        assert!(heard().is_empty());
+
+        let full = ["database: disk full"];
+        b.refuse_events("NEW.reason IS NULL");
+        let answer = b.command(&m, 0, "white", play("e2e4"));
+        assert_eq!(
+            (&answer["code"], &answer["current_rev"]),
+            (&json!("unavailable"), &json!(0))
+        );
+        assert_eq!(heard(), full);
+        let answer = b.ask(settings(json!({"type": "local"}), "casual_v1"));
+        assert_eq!(answer["code"], "unavailable");
+        assert_eq!(heard(), full);
+        b.accept_events();
+
+        b.refuse_events(FLAG);
+        b.pass(61_000);
+        let now = b.worker.catch_up();
+        b.worker.flag(&m, now);
+        assert_eq!(heard(), full);
+        b.accept_events();
+
+        // A match that cannot be read, for a hint and for everything else.
+        b.worker.matches.remove(&other);
+        b.worker
+            .store
+            .sql("UPDATE events SET reason = 'nonsense' WHERE rev = 0");
+        let hint = json!({"type": "hint", "match_id": other, "expected_rev": 0,
+                          "as_side": "white"});
+        for message in [hint, json!({"type": "get_snapshot", "match_id": other})] {
+            assert_eq!(b.ask(message)["code"], "unavailable");
+            assert_eq!(heard().len(), 1);
+        }
+    }
+
     /// The correction may fail too. Then it is tried again a second later, not
     /// at the next checkpoint, and without waiting for another command.
     #[test]
@@ -3394,7 +3608,7 @@ mod tests {
             let _ = b.queue(look);
             let _ = b.queue(untimed);
             let seats = Admin::Seats(m.clone(), "me".to_owned(), None);
-            b.put(Job::Admin(seats, mpsc::channel().0));
+            b.put(Job::Admin(seats, Box::new(drop)));
             let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
             b.pass(20_000);
             b.serve();
