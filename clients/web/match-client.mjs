@@ -49,10 +49,16 @@ export class MatchClient {
   #serial = 0; #applied = 0; #receivedAt = 0; #frozenAt = null; #pending = null;
   #blocked = false; #hint = null; #review = null; #hintResult = null;
   #error = null; #fresh = false; #floor = 0;
-  constructor(exchange, {makeId = () => crypto.randomUUID(), now = () => performance.now(), journal = null} = {}) {
+  constructor(exchange, {makeId = () => crypto.randomUUID(), now = () => performance.now(), journal = null, signal = null} = {}) {
     require(typeof exchange === 'function', 'transport required');
     if (journal !== null) require(['load','save','clear'].every(k => typeof journal[k] === 'function'), 'invalid journal');
     this.#exchange = exchange; this.#makeId = makeId; this.#now = now; this.#journal = journal;
+    // A retired browser session may not keep a playable clock or board.
+    if(signal){
+      const lost=()=>this.#disconnect();
+      signal.addEventListener('abort',lost,{once:true});
+      if(signal.aborted)lost();
+    }
   }
   get snapshot() { return this.#snapshot; }
   get pending() { return this.#pending?.request ?? null; }
