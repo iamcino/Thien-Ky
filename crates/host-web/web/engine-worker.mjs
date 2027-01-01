@@ -1,7 +1,8 @@
 // A Worker with the engine: a second instance of the same program, of which it
-// only calls `think`. `engines.mjs` starts and ends it. It posts
-// `ready`, one message for each search, and `null` if it cannot go on.
-let engine = null, starting;
+// only calls `think`. `engines.mjs` starts and ends it, and asks nothing before
+// it has posted `ready`. Then it posts one message for each search, and `null`
+// if it cannot go on.
+let engine;
 const memory = (at, len) => new Uint8Array(engine.memory.buffer, at, len);
 const text = (at, len) => new TextDecoder().decode(memory(at, len));
 const never = () => { throw Error('only the Host does this'); };
@@ -15,15 +16,17 @@ const imports = {
   files: new Proxy({}, {get: () => never}),
 };
 
-async function think({ask, asked}) {
-  engine ??= (await starting).exports;
+async function open({module}) {
+  engine = (await WebAssembly.instantiate(module, imports)).exports;
+  postMessage('ready');
+}
+
+async function think({ask, late_ms}) {
   const bytes = new TextEncoder().encode(ask), at = engine.room(bytes.length);
   memory(at, bytes.length).set(bytes);
-  // Starting this Worker took time, and the player's clock did not wait.
-  engine.think(performance.timeOrigin + performance.now() - asked);
+  engine.think(late_ms);
 }
 
 globalThis.onmessage = ({data}) => {
-  if (data.type === 'open') { starting = WebAssembly.instantiate(data.module, imports); starting.then(() => postMessage('ready'), () => postMessage(null)); }
-  else think(data).catch((e) => { console.warn('tk-engine:', e); postMessage(null); });
+  (data.type === 'open' ? open : think)(data).catch((e) => { console.warn('tk-engine:', e); postMessage(null); });
 };

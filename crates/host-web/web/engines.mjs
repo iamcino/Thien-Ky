@@ -23,7 +23,11 @@ export class Engines {
     if (!known) return false;
     this.#workers.delete(key); this.#workers.set(key, known); // the latest last
     known.id = id;
-    known.worker.postMessage({type: 'think', ask, asked: performance.timeOrigin + performance.now()});
+    // A new Worker takes a while to come, and the player's clock does not wait.
+    // Only this clock can tell how long: no two Workers need agree on the time.
+    const asked = performance.now();
+    known.send = () => known.worker.postMessage({type: 'think', ask, late_ms: performance.now() - asked});
+    if (known.ready) known.send();
     return true;
   }
   cancel(id) {
@@ -39,9 +43,14 @@ export class Engines {
       if (!idle) return null;
       this.#end(idle[0]);
     }
-    const known = {worker: this.#start(), id: null};
+    const known = {worker: this.#start(), id: null, ready: false};
     known.timer = setTimeout(() => this.#done(key, known, null), TIMEOUT);
-    known.worker.onmessage = ({data}) => { clearTimeout(known.timer); if (data !== 'ready') this.#done(key, known, data); };
+    known.worker.onmessage = ({data}) => {
+      if (this.#workers.get(key) !== known) return; // ended meanwhile
+      clearTimeout(known.timer);
+      if (data !== 'ready') return this.#done(key, known, data);
+      known.ready = true; known.send();
+    };
     known.worker.onerror = (e) => { e.preventDefault?.(); this.#done(key, known, null); };
     this.#workers.set(key, known);
     return known;
