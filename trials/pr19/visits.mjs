@@ -17,7 +17,7 @@ if (process.env.ONLY) { await visit(process.env.ONLY); await stop(); } else {
 await visit('durability,smoke'); await stop();
 await visit('hold'); await visit('second'); await stop(); await visit('after'); await stop();
 await visit('reload'); await stop();
-await visit('away'); await stop();
+await visit('away'); await stop(); await visit('away_real'); await stop();
 await visit('real'); await stop(); await visit('errors'); await stop();
 }
 server.close(); process.exit(code);

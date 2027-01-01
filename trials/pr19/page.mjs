@@ -1,13 +1,14 @@
 // Team A's journal and lock (PR 19, unchanged) in whatever browser this is.
 import {openBrowserJournal} from '../../clients/web/browser-journal.mjs';
 import {openLocalBrowserSession} from '../../clients/web/browser-session.mjs';
-import {BrowserHost} from '../../crates/host-web/web/browser-host.mjs';
+import {browserHost} from '../../crates/host-web/web/browser-host.mjs';
 const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
 const ACTOR = 'tab-actor';
 const settings = {mode: {type: 'local'}, policy: {ruleset: 'casual_v1', allow_undo: true, allow_pause: true, allow_hint: true}, time_control: null};
 const request = {version: 1, type: 'create_match', request_id: 'tab-1', settings};
 const steps = JSON.parse(sessionStorage.steps ?? '[]'), step = (text) => { steps.push(text); sessionStorage.steps = JSON.stringify(steps); };
 const check = (ok, why) => { if (!ok) throw Error(why); };
+const openReal = browserHost('/tk_host_web.wasm');
 const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
 const attempt = () => openBrowserJournal(ACTOR).then((lease) => ({lease}), (e) => ({error: e.message}));
 /// How often and how long it says "another tab" although there is none.
@@ -77,7 +78,7 @@ const tests = {
   // The same with the real Host behind the session, and a second session after it.
   async away_real() {
     if (sessionStorage.arrived) return {back: 'loaded anew', steps, other_page: JSON.parse(sessionStorage.arrived)};
-    const openHost = () => BrowserHost.open('/tk_host_web.wasm');
+    const openHost = () => openReal(ACTOR);
     const old = await openLocalBrowserSession(ACTOR, openHost);
     await old.client.create(settings); step('match');
     const back = new Promise((resolve) => addEventListener('pageshow', (e) => { step(`pageshow ${e.persisted}`); if (e.persisted) resolve(); }));
@@ -112,7 +113,7 @@ const tests = {
     let raw, hook = null;
     const openHost = async (actor) => {
       check(actor === ACTOR, 'actor');
-      const host = await BrowserHost.open('/tk_host_web.wasm'); raw = host.exchange;
+      const host = await openReal(ACTOR); raw = host.exchange;
       return {exchange: (request) => hook ? hook(request) : host.exchange(request), close: () => host.close()};
     };
     const started = performance.now();
@@ -152,10 +153,10 @@ const tests = {
   // What the page gets when the Host refuses, or stops, through the session.
   async errors() {
     const seen = {};
-    const other = await BrowserHost.open('/tk_host_web.wasm');
-    const refused = await openLocalBrowserSession(ACTOR, () => BrowserHost.open('/tk_host_web.wasm')).catch((e) => e);
+    const other = await openReal(ACTOR);
+    const refused = await openLocalBrowserSession(ACTOR, () => openReal(ACTOR)).catch((e) => e);
     seen.refused = {name: refused.name, why: refused.why}; await other.close();
-    let host; const session = await openLocalBrowserSession(ACTOR, async () => host = await BrowserHost.open('/tk_host_web.wasm'));
+    let host; const session = await openLocalBrowserSession(ACTOR, async () => host = await openReal(ACTOR));
     await session.client.create(settings);
     host.crash(); // and the next request starts it anew
     await session.client.poll().then(() => seen.poll_at_crash = 'answer', (e) => seen.poll_at_crash = e.message);
