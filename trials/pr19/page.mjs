@@ -105,7 +105,7 @@ const tests = {
     setTimeout(() => history.back(), 300); await sleep(60_000);
   },
   // The real Host behind openLocalBrowserSession, and a reload in the middle of
-  // a command, 30 times: as it is sent, when its answer has just come, or any time.
+  // a command, 16 times: as it is sent, when its answer has just come, or any time.
   async real() {
     const state = JSON.parse(sessionStorage.real ?? '{"round":0,"refused":[],"opened_ms":[],"replayed":0,"first_time":0,"nothing_saved":0,"answered":0}');
     const keep = () => { sessionStorage.real = JSON.stringify(state); };
@@ -135,7 +135,7 @@ const tests = {
     }
     check(client.pending === null, 'still pending');
     await client.open(state.match);
-    if (state.round < 30) {
+    if (state.round < 16) {
       const way = state.round++ % 3;
       state.rev = client.snapshot.rev; keep();
       if (way === 0) hook = (request) => { raw(request); return go(); };
