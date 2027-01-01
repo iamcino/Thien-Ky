@@ -38,6 +38,34 @@ const tests = {
     }
     return 'FAIL no result';
   },
+  async marked() {
+    const frame = document.createElement('iframe');
+    frame.src = '/trials/pr19/marked-smoke.html'; document.body.append(frame);
+    let text = '';
+    for (let n = 0; n < 500 && !/^(PASS|FAIL)/.test(text); n++) { text = frame.contentDocument?.querySelector('#result')?.textContent ?? ''; await sleep(20); }
+    return text;
+  },
+  // Is the one who held a lock told that it was stolen?
+  async steal() {
+    const seen = {}; let told = 'nothing within 3 s';
+    await new Promise((got) => navigator.locks.request('steal-probe', () => { got(); return new Promise(() => {}); }).then(() => told = 'ended', (e) => told = e.name));
+    navigator.locks.request('steal-probe', {steal: true}, () => { seen.stolen = true; return sleep(4000); }).catch((e) => seen.thief = e.name);
+    await sleep(3000); return {...seen, told};
+  },
+  // What the clock gets back after a reload, by what closes the Host.
+  async clocks() {
+    const ways = ['none', 'pagehide', 'beforeunload', 'visibilitychange'];
+    const state = JSON.parse(sessionStorage.clocks ?? '{"n":0,"back":{}}');
+    const host = await openReal(ACTOR), ask = (type, body) => host.exchange({version: 1, type, request_id: crypto.randomUUID(), ...body});
+    const white = async () => (await ask('get_snapshot', {match_id: state.match})).snapshot.clock.white_ms;
+    const way = ways[Math.floor(state.n / 4)];
+    if (state.match) (state.back[ways[Math.floor((state.n - 1) / 4)]] ??= []).push(await white() - state.white);
+    if (!way) { await host.close(); return state.back; }
+    state.match = (await ask('create_match', {settings: {...settings, time_control: {initial_ms: 60_000, increment_ms: 0}}})).snapshot.match_id;
+    if (way !== 'none') addEventListener(way, () => { if (way !== 'visibilitychange' || document.hidden) host.close(); });
+    await sleep(400); state.white = await white(); state.n++;
+    sessionStorage.clocks = JSON.stringify(state); location.reload(); await sleep(60_000);
+  },
   async hold() { const {lease, refused, ms} = await patiently(); window.lease = lease; await lease.journal.save(request); return {saved: (await lease.journal.load()).request_id, refused, ms}; },
   async second() { return (await attempt()).error ?? 'FAIL got the lease'; },
   async after() {
