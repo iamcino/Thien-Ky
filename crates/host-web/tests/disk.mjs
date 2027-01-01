@@ -91,13 +91,13 @@ globalThis.Worker = EngineWorker;
 /// One Worker. Only the newest one is alive.
 export class HostWorker {
   #waiting = new Map(); #calls = 0; #ids = 0; notes = []; state = 'opening';
-  static async open(disk, actor = 'local') {
+  static async open(disk, actor = 'local', stored = true) {
     const self = new HostWorker();
     Object.defineProperty(globalThis.navigator, 'storage', {value: disk, configurable: true});
     globalThis.postMessage = (data) => self.#hear(data);
     await import(`../web/host-worker.mjs?${++instances}`);
     self.#tell = globalThis.onmessage;
-    await new Promise((settled) => { self.settled = settled; self.#tell({data: {type: 'open', module, actor}}); });
+    await new Promise((settled) => { self.settled = settled; self.#tell({data: {type: 'open', module, actor, stored}}); });
     return self;
   }
   #tell;
@@ -113,12 +113,12 @@ export class HostWorker {
   #settle(call, answer) { this.#waiting.get(call)(answer); this.#waiting.delete(call); }
 
   /// Resolves to the answer, or to `null` if the Worker died first.
-  send(message) {
+  send(message, type = 'message') {
     const call = ++this.#calls, text = typeof message === 'string' ? message : JSON.stringify(message);
     return new Promise((resolve) => {
       if (this.state !== 'ready') return resolve(null);
       this.#waiting.set(call, resolve);
-      this.#tell({data: {type: 'message', call, text}});
+      this.#tell({data: {type, call, text}});
     });
   }
   ask(type, body = {}) { return this.send({version: 1, type, request_id: `r${++this.#ids}-${instances}`, ...body}); }
@@ -128,6 +128,8 @@ export class HostWorker {
   }
   play(match_id, rev, uci, request_id = `m${rev}`) { return this.send(move(match_id, rev, uci, request_id)); }
   async read(match_id) { return (await this.ask('get_snapshot', {match_id}))?.snapshot; }
+  saveMatches() { return this.send('', 'save_matches'); }
+  loadMatches(text) { return this.send(text, 'load_matches'); }
   close() { this.#tell({data: {type: 'close'}}); }
   save() { this.#tell({data: {type: 'save'}}); }
   crash() { this.#tell({data: {type: 'crash'}}); }

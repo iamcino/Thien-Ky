@@ -3,6 +3,7 @@
 // for synchronous use, and each only once at a time. `browser-host.mjs` starts
 // it; nothing else should.
 import {Engines} from './engines.mjs';
+import {MemoryFile} from './memory-file.mjs';
 
 const FOLDER = 'thien-ky-host';
 // Must agree with `files.rs`, where a file's number is its place.
@@ -54,7 +55,12 @@ const imports = {
   },
 };
 
-async function openFiles() {
+async function openFiles(stored) {
+  if (!stored) {
+    handles = FILES.map(() => new MemoryFile());
+    there = FILES.map(() => false);
+    return;
+  }
   const root = await navigator.storage.getDirectory();
   const folder = await root.getDirectoryHandle(FOLDER, {create: true});
   for (const name of FILES) {
@@ -96,11 +102,11 @@ function why(e) {
   return 'storage_blocked'; // SecurityError, or a browser without OPFS
 }
 
-async function open({module, actor}) {
+async function open({module, actor, stored}) {
   program = module;
   engines = new Engines(startEngine, found, note);
   const refuse = (reason) => { host = null; closeFiles(); postMessage({type: 'refused', why: reason}); };
-  try { await openFiles(); } catch (e) { note(e); return refuse(why(e)); }
+  try { await openFiles(stored); } catch (e) { note(e); return refuse(why(e)); }
   const {exports} = await WebAssembly.instantiate(module, imports);
   host = exports;
   give(actor);
@@ -144,6 +150,8 @@ const actions = {
     if (!host.message(call)) postMessage({type: 'rejected', call});
     pump();
   },
+  save_matches({call}) { host.save_matches(call); pump(); },
+  load_matches({call, text}) { give(text); host.load_matches(call); pump(); },
   save() { host.save_clocks(); pump(); },
   close() {
     clearTimeout(timer);

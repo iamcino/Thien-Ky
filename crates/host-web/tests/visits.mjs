@@ -20,7 +20,7 @@ const visit = (run, data) => {
 };
 let code = 0;
 try {
-  const alone = await visit('flow,refused,whole_match,flag,left');
+  const alone = await visit('flow,refused,whole_match,matches,unstored,flag,left,kept');
   const machine = await visit('machine');
   const trouble = [await visit('trouble'), await visit('no_engine'), await visit('silent_engine')];
   await stop();

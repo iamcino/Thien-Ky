@@ -9,14 +9,18 @@
 //! * [`Pump`] and [`Searches`]: the same Host where there are no threads.
 mod engine;
 mod game;
+mod saved;
 mod search;
 mod service;
 mod store;
 pub mod wire;
 
 pub use engine::TkEngines;
+pub use saved::{Loaded, Saving, Sorted};
 pub use search::{
     Cancel, Done, Engine, Engines, Found, Need, Opponent, Purpose, Searches, Thinker,
 };
-pub use service::{AdminReply, Host, Log, Pump, Reply, Setup, Time, MAX_WAITING};
+pub use service::{
+    AdminReply, Host, LoadReply, Log, Pump, Reply, SaveReply, Setup, Time, MAX_WAITING,
+};
 pub use store::{Seats, StoreError};
