@@ -156,3 +156,70 @@ test('explicit busy/unavailable on first attempt can be abandoned; new action ne
   b.resolve(response(b.r,base,'receipt'));await next;
   assert.equal(h.c.matchId,base.match_id);
 });
+
+test('lost timed receipt replay before poll cannot refresh clock or enable input',async()=>{
+  const h=harness();await open(h);
+  const p=h.c.command('black',{type:'play',uci:'e7e5'}), original=h.last();
+  original.reject(Error('receipt lost'));await assert.rejects(p);
+  h.tick(3000);
+  const replay=h.c.retry();
+  assert.deepEqual(h.last().r,original.r);
+  const stale=snap({rev:2,side_to_move:'white',controlled_sides:['white','black'],
+    clock:{...base.clock,sample_seq:11,running:'white',white_ms:60000}});
+  settle(h,stale,'receipt');await replay;
+  assert.equal(h.c.pending,null);assert.equal(h.c.connected,false);
+  assert.equal(h.c.clock().connected,false);assert.equal(h.c.playable,false);
+  // A late read below the confirmed revision cannot restore input.
+  const old=h.c.poll();settle(h,snap({clock:{...base.clock,sample_seq:12}}));assert.equal(await old,false);
+  assert.equal(h.c.connected,false);
+  const fresh=h.c.poll();settle(h,{...stale,clock:{...stale.clock,sample_seq:13,white_ms:57000}});
+  assert.equal(await fresh,true);assert.equal(h.c.clock().white_ms,57000);
+  assert.equal(h.c.playable,true);
+});
+
+test('unsent mutation can be abandoned even when journal storage is denied',async()=>{
+  let deny=true,calls=0,clears=0,n=0;
+  const journal={load:async()=>null,save:async()=>{if(deny)throw Error('storage denied')},
+    clear:async()=>{clears++;if(deny)throw Error('storage denied')}};
+  const c=new MatchClient(async r=>{calls++;return response(r,base,r.type==='get_snapshot'?'snapshot':'receipt')},
+    {journal,makeId:()=>`storage-${++n}`});
+  await assert.rejects(c.create(base.settings),/storage denied/);
+  const first=c.pending;assert.equal(calls,0);
+  await c.abandonRetry();assert.equal(c.pending,null);assert.equal(clears,0);
+  await c.open(base.match_id);assert.equal(c.playable,true);
+  await assert.rejects(c.command('black',{type:'play',uci:'e7e5'}),/storage denied/);
+  assert.equal(calls,1);await c.abandonRetry();assert.equal(c.pending,null);assert.equal(clears,0);
+  deny=false;await c.create(base.settings);assert.equal(calls,2);
+  assert.notEqual(c.snapshot,null);assert.notEqual(first.request_id,`storage-${n}`);
+});
+
+test('journal failure during retry must not make a previously sent mutation abandonable',async()=>{
+  let deny=false,calls=0;
+  const journal={load:async()=>null,save:async()=>{if(deny)throw Error('storage denied')},clear:async()=>{}};
+  const c=new MatchClient(async()=>{calls++;throw Error('lost receipt')},{journal});
+  await assert.rejects(c.create(base.settings),/lost receipt/);
+  deny=true;await assert.rejects(c.retry(),/storage denied/);
+  assert.equal(calls,1);await assert.rejects(c.abandonRetry(),/cannot abandon/);
+  assert.notEqual(c.pending,null);
+});
+
+test('fresh poll before retry stays current; replay never resets sample or clock',async()=>{
+  const h=harness();await open(h);
+  const move=h.c.command('black',{type:'play',uci:'e7e5'});h.last().reject(Error('lost receipt'));await assert.rejects(move);
+  const replayed=snap({rev:2,clock:{...base.clock,sample_seq:11,black_ms:60000}});
+  const poll=h.c.poll();settle(h,{...replayed,clock:{...replayed.clock,sample_seq:12,black_ms:57000}});await poll;
+  h.tick(100);
+  const retry=h.c.retry();settle(h,replayed,'receipt');await retry;
+  assert.equal(h.c.connected,true);assert.equal(h.c.clock().black_ms,56900);
+  assert.equal(h.c.snapshot.clock.sample_seq,12);assert.equal(h.c.pending,null);
+});
+
+test('save failing after confirmed busy preserves safe abandon but clears saved record',async()=>{
+  let deny=false,stored=null,calls=0;
+  const journal={load:async()=>stored,save:async r=>{if(deny)throw Error('storage denied');stored=r},
+    clear:async id=>{assert.equal(id,stored.request_id);stored=null}};
+  const c=new MatchClient(async r=>{calls++;return error(r,'busy')},{journal});
+  await c.create(base.settings);assert.equal(calls,1);assert.deepEqual(stored,c.pending);
+  deny=true;await assert.rejects(c.retry(),/storage denied/);assert.equal(calls,1);
+  await c.abandonRetry();assert.equal(stored,null);assert.equal(c.pending,null);
+});

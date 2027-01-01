@@ -138,7 +138,7 @@ export class MatchClient {
     }
   }
   // The optional single-writer journal belongs to the local Host adapter's
-  // session/actor. save must complete durably before exchange; clear must
+  // session/actor. save must complete durably before exchange (reject atomically); clear must
   // delete only the matching request. Browser storage/locking is not a Host.
   async restorePending() {
     require(this.#journal && !this.#pending && !this.#match,'restore before opening a match');
@@ -152,7 +152,7 @@ export class MatchClient {
           request.type === 'command' && id(request.match_id) && uint(request.expected_rev) &&
           side(request.as_side) && request.command), 'invalid saved mutation');
       this.#reset(request.type === 'command' ? request.match_id : null);
-      this.#pending={request:copy(request),inFlight:false,uncertain:true,retryable:false};
+      this.#pending={request:copy(request),inFlight:false,attempted:true,uncertain:true,retryable:false};
       return this.#pending.request;
     } catch(e) {this.#pending=null;throw e;}
   }
@@ -180,18 +180,18 @@ export class MatchClient {
     }));
   }
   async #mutate(request) {
-    this.#pending = {request, inFlight:false,uncertain:false,retryable:false};
+    this.#pending = {request, inFlight:false,attempted:false,uncertain:false,retryable:false};
     return this.retry();
   }
   async retry() {
     const pending = this.#pending;
     require(pending && !pending.inFlight, 'no retryable mutation');
-    pending.inFlight = true; pending.retryable=false;
+    pending.inFlight = true;
     let exchanged=false;
     const generation = this.#generation, serial = ++this.#serial, request = pending.request;
     try {
       if (this.#journal) await this.#journal.save(request);
-      exchanged=true;
+      exchanged=true; pending.attempted=true; pending.retryable=false;
       const r = await this.#call(request,'receipt');
       if (r.type === 'error') {
         // Busy/unavailable: exact retry is safe, never create a new command ID.
@@ -211,7 +211,20 @@ export class MatchClient {
       } else require(r.snapshot.match_id === request.match_id, 'receipt match mismatch');
       // A replay might already be behind current rev/sample, or predate a
       // permission failure. Retire its pending ID without restoring its state.
-      if (generation === this.#generation && !this.#blocked) this.#apply(r.snapshot,serial,true);
+      if (pending.uncertain) {
+        // An exact retry can return the original receipt, not a new clock
+        // sample. Confirm its revision but never refresh from that receipt.
+        // Preserve a sufficiently recent authoritative poll, if already read.
+        this.#floor = Math.max(this.#floor,r.snapshot.rev);
+        const current = this.#snapshot;
+        const caughtUp = current && (current.rev > r.snapshot.rev ||
+          current.rev === r.snapshot.rev &&
+          (r.snapshot.clock === null || current.clock !== null &&
+            current.clock.sample_seq >= r.snapshot.clock.sample_seq));
+        if (!this.#fresh || !caughtUp) this.#disconnect();
+      } else if (generation === this.#generation && !this.#blocked) {
+        this.#apply(r.snapshot,serial,true);
+      }
       if (this.#journal) await this.#journal.clear(request.request_id);
       this.#pending = null;
       return r;
@@ -225,10 +238,12 @@ export class MatchClient {
     const p=this.#pending;
     // Busy/unavailable proves THIS attempt did not commit, not that an
     // earlier lost attempt did not. Never discard an ambiguous mutation.
-    require(p && !p.inFlight && p.retryable && !p.uncertain,'cannot abandon unresolved mutation');
+    require(p && !p.inFlight && !p.uncertain && (!p.attempted || p.retryable),'cannot abandon unresolved mutation');
     p.inFlight=true;
     try {
-      if(this.#journal)await this.#journal.clear(p.request.request_id);
+      // A rejected atomic save before the first exchange created no
+      // durable record. In particular, storage may refuse clear as well.
+      if(this.#journal && p.attempted)await this.#journal.clear(p.request.request_id);
       this.#pending=null;
     } finally {p.inFlight=false;}
   }

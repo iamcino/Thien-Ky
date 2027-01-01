@@ -82,6 +82,28 @@ try {
   else {assert.equal(hint.type,'hint');assert.equal(hint.match_id,id);assert.equal(hint.rev,reopened.snapshot.rev);assert.ok(reopened.snapshot.legal_moves.includes(hint.uci));}
   await reopened.command('black',{type:'resign'});assert.ok(reopened.snapshot.outcome);
   assert.equal(reopened.playable,false);
+  // Regression: retry BEFORE any poll after the receipt was lost, not
+  // after reopening/polling as above. Retried receipt has its old sample.
+  const timed=new MatchClient(async req=>{
+    const r=await host.call(req);
+    if(lose){lose=false;lastRequest=req;throw Error('receipt lost after commit');}
+    return r;
+  },{journal});
+  await timed.create({...settings,time_control:{initial_ms:60000,increment_ms:0}});
+  lose=true;await assert.rejects(timed.command('white',{type:'play',uci:'e2e4'}),/receipt lost/);
+  const frozen=timed.clock();
+  await new Promise(resolve=>setTimeout(resolve,3000));
+  const oldReceipt=await timed.retry();
+  assert.equal(oldReceipt.snapshot.clock.black_ms,60000);
+  assert.equal(timed.pending,null);assert.equal(await journal.load(),null);
+  assert.equal(timed.connected,false);assert.equal(timed.playable,false);
+  assert.deepEqual(timed.clock(),frozen);
+  await timed.poll();
+  assert.equal(timed.snapshot.rev,1);assert.equal(timed.snapshot.history.length,1);
+  assert.ok(timed.snapshot.clock.black_ms<=57500,timed.snapshot.clock.black_ms);
+  assert.equal(timed.connected,true);assert.equal(timed.playable,true);
+  console.log('PASS replay-before-poll: old black='+oldReceipt.snapshot.clock.black_ms+
+    ' ms, fresh black='+timed.snapshot.clock.black_ms+' ms; clock frozen until poll');
   const v=new MatchClient(req=>host.call(req));
   const un=await v.create({...settings,mode:{type:'machine',human_side:'white',level:'sovereign'}});
   if(un.type==='error'){assert.equal(un.code,'unavailable');assert.equal(v.snapshot,null);await v.abandonRetry();assert.equal(v.pending,null);}

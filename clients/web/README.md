@@ -39,15 +39,20 @@ MatchClient (match-client.mjs)
   mutation chưa xác định bị chặn. Lỗi stale/forbidden/not_found/request_conflict
   buộc đọc mới. Input bị chặn trong review, pause, terminal và khi còn mutation.
 - Timeout/mất receipt giữ đúng ID **và toàn bộ payload**, `retry()` không tạo
-  ID mới, bao gồm busy/unavailable. Chỉ được bỏ retry khi lần đầu chắc chắn
-  bị busy/unavailable, chưa từng mất receipt; không bỏ request mơ hồ.
+  ID mới, bao gồm busy/unavailable. Receipt phát lại sau mất phản hồi/khôi phục journal chỉ xác nhận ID và
+  rev, không cấp clock sample mới. Giữ clock đóng băng và khóa input cho
+  đến poll đủ mới; nếu đã có poll đủ mới thì giữ nguyên nó.
+  Chỉ được bỏ retry khi chưa gọi exchange, hoặc đã nhận busy/unavailable
+  và chưa hề mất receipt; không bỏ request mơ hồ.
   Không tự retry vô hạn. Adapter phải có
   timeout hữu hạn. Đọc snapshot vẫn được trong lúc chờ để thấy Host mới nhất.
 - Journal tùy chọn `{load, save, clear}`: **adapter** sở hữu journal cho duy
   nhất một writer và cùng local actor. `save(request)` phải atomic/durable,
   idempotent cho đúng payload, từ chối nếu có payload khác; `clear(id)` chỉ
   xóa đúng record. Nếu browser lưu trữ lỗi thì không gửi request trước khi
-  save xong; lỗi clear giữ lại ID để replay an toàn. Lúc khởi động gọi
+  save xong. Save bị từ chối phải không tạo record mới (giao dịch atomic);
+  trước lần exchange đầu tiên có thể bỏ lệnh không cần clear.
+  Sau exchange, lỗi clear giữ lại ID để replay an toàn. Lúc khởi động gọi
   `restorePending()` trước mở/tạo ván, nếu có command khôi phục thì có thể
   poll rồi retry; create chưa có match_id thì retry trực tiếp. Test journal
   dùng RAM hoặc file tạm; **chưa chọn/triển khai IndexedDB và single-writer
@@ -78,11 +83,12 @@ python -m http.server 8769 --bind 127.0.0.1
 # Mở http://127.0.0.1:8769/clients/web/browser-smoke.html trong browser thật.
 ```
 
-- 16 test độc lập: ordering/cancel/permission/retry/reload journal, clock,
+- 21 test độc lập: ordering/cancel/permission/retry/reload journal, clock,
   lịch sử, promotion; fixtures chỉ kiểm state machine, không nghiệm thu luật.
 - Real `tk-host --db FILE` test (SQLite native, file tạm): create, e2e4;
   bỏ receipt sau khi commit, lưu journal, tắt Host/presenter, mở lại, poll
-  và replay cùng ID (history không nhân đôi); e7e5, review, pause/resume,
+  và replay cùng ID (history không nhân đôi); thêm ván 60 giây mất receipt,
+  chờ 3 giây rồi retry trước poll, không cấp lại clock cũ; e7e5, review, pause/resume,
   reopen clock sample, undo, resign. Machine/hint unavailable đúng với
   main hiện tại (B chưa nối engine). Không phải Web Host thật hay luật thay thế.
 - Chromium 158.0.8127.0 thật trên localhost: Worker bận đồng bộ, Stop/Retry
