@@ -20,19 +20,18 @@ const visit = (run, data) => {
 };
 let code = 0;
 try {
-  const alone = await visit('flow,whole_match,journal,flag,left');
+  const alone = await visit('flow,refused,whole_match,flag,left');
   const machine = await visit('machine');
   await stop();
   const left = (await visit('leave')).leave;
   const second = await visit('hold');
-  const third = await visit('take,resend', left);
   await stop(); // with the Host open, and without a goodbye
+  const reloads = await visit('reloads');
+  await stop();
   const later = await visit('hold,resend', left);
   await stop();
-  assert.ok(!JSON.stringify([alone, machine]).includes('FAIL'));
-  assert.equal(second.hold, 'in_use');
-  assert.equal(third.take, 'open');
-  assert.deepEqual(third.resend, left.answer, 'the same receipt in another tab');
+  assert.ok(!JSON.stringify([alone, machine, reloads]).includes('FAIL'));
+  assert.match(second.hold, /another tab/);
   assert.equal(later.hold, 'open');
   assert.deepEqual(later.resend, left.answer, 'the same receipt after the browser was killed');
   console.log('all visits passed');

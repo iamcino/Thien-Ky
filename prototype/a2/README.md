@@ -63,7 +63,7 @@ Tất cả sprite dùng cùng origin của mesh tại (0,0,0). Điểm chiếu c
 - Every model/angle/side has alpha-derived pointer mask. Pointer input goes to visible sculpted piece even when its head extends into a neighboring rank; touch and drag use the same target. Keyboard and accessibility remain on the 64 semantic squares. Shadows no longer have rectangular fade boundaries.
 - Run test-browser-smoke.mjs, test-drag.mjs, test-accessibility.mjs using Playwright and optional local test-only runner (see CHECKS-v7.md). The included browser-1440.png and browser-390.png are actual Chromium captures.
 
-- 31/12: menu đấu máy có 5 mức Easy/Medium/Hard/Auto/Sovereign; Thiên Vương (EN menu Sovereign; full Celestial Sovereign), wire sovereign. Chơi hết sức, không nhường/không adaptive. Chỉ fixture setup cho tới khi Đội B cập nhật Host/engine.
+- 31/12: menu đấu máy có 5 mức Easy/Medium/Hard/Auto/Sovereign; Thiên Vương (EN menu Sovereign; full Celestial Sovereign), wire sovereign. Chơi hết sức, không nhường, không điều chỉnh theo sức người chơi. Kỹ năng phong cách vẫn có thể đọc nước đối thủ trong ván. A2 vẫn chỉ fixture; native Host/engine đã vào main qua PR #17, chờ A3 browser Host.
 
 ## Revision 10–11 — mobile UX and material atlas
 - Mobile layout prioritizes board and clocks, compact header. Separate settings/info disclosures, 44px controls, focus restore, and material previews drawn from the actual texture/model. Desktop panels stay visible.

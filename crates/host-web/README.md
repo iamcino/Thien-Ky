@@ -3,8 +3,8 @@
 Chính [`tk-host`](../host/README.md) biên dịch sang WebAssembly, không phải Host thứ hai. Nó chạy trong một Web Worker riêng và lưu ván bằng SQLite vào OPFS, vùng file riêng mà trình duyệt cấp cho từng trang web. Máy đi và hint chạy bằng chính [`tk-engine`](../engine/README.md), trong các Worker riêng.
 
 ```
-trang: MatchClient (clients/web)
-  │ exchange(request), journal      một trang giữ quyền (Web Locks)
+trang: openLocalBrowserSession, MatchClient, journal, khóa tab (clients/web)
+  │ exchange(request), close()      một trang giữ quyền
   ▼
 Worker: host-worker.mjs ─ tk_host_web.wasm ─ SQLite ─ OPFS
   │ thế cờ, mức, giờ còn lại      ▲ nước tìm được
@@ -14,7 +14,7 @@ Worker: engine-worker.mjs ─ tk_host_web.wasm, chỉ dùng phần engine
 
 | File | Việc |
 |---|---|
-| `web/browser-host.mjs` | Phần trang dùng: mở Host, `exchange`, journal, khóa giữa các tab |
+| `web/browser-host.mjs` | Phần trang dùng: adapter cho `openLocalBrowserSession` |
 | `web/host-worker.mjs` | Worker: mở file, gọi `pump` và hẹn giờ |
 | `web/engines.mjs` | Ván nào dùng Worker engine nào |
 | `web/engine-worker.mjs` | Một Worker engine |
@@ -26,29 +26,29 @@ Worker: engine-worker.mjs ─ tk_host_web.wasm, chỉ dùng phần engine
 
 ## Dùng
 ```js
-import {BrowserHost, HostRefused} from '/host/browser-host.mjs';
-const host = await BrowserHost.open('/host/tk_host_web.wasm');       // hoặc {takeOver: true}
-host.onlost = (why) => { /* 'taken' hoặc 'left': hỏi có chơi tiếp ở đây không */ };
-const client = new MatchClient(host.exchange, {journal: host.journal});
-await client.restorePending();
+import {openLocalBrowserSession} from '/web/browser-session.mjs';
+import {browserHost} from '/host/browser-host.mjs';
+const openHost = browserHost('/host/tk_host_web.wasm', {onleft: () => { /* mở session mới */ }});
+const session = await openLocalBrowserSession('player-1', openHost);
 ```
 Các file trong `web/` phải nằm cùng thư mục. Trang cần HTTPS hoặc localhost, không cần header COOP hay COEP. File `.wasm` phải được gửi với kiểu `application/wasm`.
 
+- **Actor key** của session là actor mà Host gắn cho mọi request. Ván tạo bằng key này thì key khác nhận `forbidden`, nên trang phải dùng mãi một key.
 - **`exchange(request)`** nhận một request wire v1 và trả đúng câu trả lời của nó. Reject nghĩa là không ai biết request đã được làm hay chưa: gửi lại y nguyên. Host bị sập thì lần gọi sau tự mở lại từ DB. Quá 10 giây không có câu trả lời thì reject.
-- **`journal`** là `{load, save, clear}` như `MatchClient` cần: một dòng trong IndexedDB, ghi với `durability: 'strict'`. Chỉ trang đang giữ Host dùng được.
-- **`close()`** làm nốt việc đang chờ, ghi đồng hồ rồi nhường cho tab khác. Trang bị đóng hay tải lại cũng làm việc này.
-- **`onlost(why)`**: `taken` khi tab khác đã lấy quyền, `left` khi trình duyệt dựng lại một trang đã rời đi (nút Back). Muốn chơi tiếp thì gọi `open` lại.
+- **`close()`** làm nốt việc đang chờ, ghi đồng hồ rồi tắt Worker. Mất tối đa 1 giây, không bao giờ lỗi, và sau đó không còn lời gọi nào treo.
+- Trang bị đóng hay tải lại thì Host cũng tự đóng như vậy. Thiếu bước này, đồng hồ trả lại tối đa khoảng 5 giây.
+- **`onleft()`**: trình duyệt dựng lại một trang đã rời đi (nút Back), Host của nó đã đóng. Muốn chơi tiếp thì đóng session cũ rồi mở session mới.
 - **`onnote(text)`** nhận lỗi của Host cho người phát triển, mặc định ra console.
 
-`open` không được thì ném `HostRefused`, `why` là một trong:
+Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` là một trong:
 
 | `why` | Nghĩa | UI nên |
 |---|---|---|
-| `in_use` | Tab khác đang giữ Host | Hỏi "Chơi ở đây?", đồng ý thì gọi lại với `takeOver: true` |
 | `storage_blocked` | Trình duyệt không cho trang lưu file, hoặc quá cũ | Nói rõ là không lưu được ván |
 | `storage_full` | Không còn chỗ cho file đầu tiên | Nhờ người chơi dọn bớt |
 | `too_new` | Ván do bản web mới hơn ghi | Tải lại trang |
 | `database` | File ván không đọc được | Báo lỗi, không tự xóa |
+| `in_use` | File đang bị nơi khác giữ. Khóa tab của session đã chặn trước, nên hiếm gặp | Như khi tab khác đang chơi |
 
 Đây là lý do lúc mở, không phải mã lỗi của wire. Hết chỗ giữa chừng thì wire trả `unavailable`, rev không tăng và gửi lại y nguyên được.
 
@@ -81,7 +81,7 @@ node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ 
 ```
 - `host-worker.test.mjs` chạy dưới Node, **không** phải trình duyệt: WASM và SQLite thật, ổ đĩa giả có thể hết chỗ và mất điện ở bất kỳ bước ghi nào. Phần chưa `flush` lúc đó có thể còn, mất hoặc còn một nửa. Sau 400 lần mất điện, mọi receipt đã trả vẫn còn nguyên và không lệnh nào được làm hai lần.
 - `engines.test.mjs` cũng chạy dưới Node, mỗi Worker là một luồng: máy chơi tới hết ván ở 2 màu × 5 mức, hint, hủy hint, undo và sập giữa lúc máy đang nghĩ.
-- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván với `MatchClient` của `clients/web`, ván với máy tới hết ở 2 màu × 5 mức, hai tab, tải lại trang, hết chỗ lưu, tắt ngang cả trình duyệt.
+- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván qua session của `clients/web`, ván với máy tới hết ở 2 màu × 5 mức, tải lại trang giữa lúc gửi lệnh, hai tab, hết chỗ lưu, tắt ngang cả trình duyệt.
 - `visits.mjs` mở trang trong trình duyệt bất kỳ rồi để trang tự chạy và báo về.
 
 ## Chưa có

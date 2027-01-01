@@ -117,5 +117,7 @@ test('hints, undo and crashes while the engine thinks', async () => {
   EngineWorker.all.at(-1).onerror({});
   const after = await until(async () => { const now = await h.read(s.match_id); return now.rev > s.rev && now; });
   assert.equal(after.history.length, 4);
+  assert.ok(EngineWorker.all.some((worker) => !worker.ended), 'the match goes on, so its Worker stays');
   h.close();
+  assert.ok(EngineWorker.all.every((worker) => worker.ended), 'until the Host closes');
 });

@@ -79,13 +79,13 @@ globalThis.Worker = EngineWorker;
 /// One Worker. Only the newest one is alive.
 export class HostWorker {
   #waiting = new Map(); #calls = 0; #ids = 0; notes = []; state = 'opening';
-  static async open(disk) {
+  static async open(disk, actor = 'local') {
     const self = new HostWorker();
     Object.defineProperty(globalThis.navigator, 'storage', {value: disk, configurable: true});
     globalThis.postMessage = (data) => self.#hear(data);
     await import(`../web/host-worker.mjs?${++instances}`);
     self.#tell = globalThis.onmessage;
-    await new Promise((settled) => { self.settled = settled; self.#tell({data: {type: 'open', module}}); });
+    await new Promise((settled) => { self.settled = settled; self.#tell({data: {type: 'open', module, actor}}); });
     return self;
   }
   #tell;
