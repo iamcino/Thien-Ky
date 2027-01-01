@@ -169,7 +169,9 @@ const tests = {
       const w = new Worker('min-worker.mjs', {type: 'module'});
       const module = f.includes('sent') ? await WebAssembly.compileStreaming(fetch('/tk_host_web.wasm')) : null;
       await new Promise((got) => { w.onmessage = got; w.postMessage({f, module}); });
-      if (f.includes('close')) addEventListener('pagehide', () => w.postMessage({close: true}));
+      if (f.includes('save')) addEventListener('beforeunload', () => w.postMessage({close: 'save'}));
+      if (f.includes('end')) w.onmessage = ({data}) => { if (data === 'closed') w.terminate(); };
+      if (f.includes('close')) addEventListener('pagehide', () => { w.postMessage({close: true}); if (f.includes('race')) setTimeout(() => w.terminate(), 1000); });
     }
     if (f.includes('kill')) addEventListener('pagehide', () => started.forEach((w) => w.terminate()));
     const back = new Promise((resolve) => addEventListener('pageshow', (e) => { if (e.persisted) resolve(); }));

@@ -1,7 +1,18 @@
-let handle, instance;
+let handle, instance, others = [], close_slowly = 0, trunc = false;
+const root = () => navigator.storage.getDirectory();
 const tiny = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 5, 3, 1, 0, 1, 7, 5, 1, 1, 102, 0, 0, 10, 4, 1, 2, 0, 11]);
 onmessage = async ({data: {f, module, close}}) => {
-  if (close) { handle?.close(); return postMessage('closed'); }
+  if (close === 'save') return postMessage('saved');
+  if (close) {
+    for (const end = performance.now() + close_slowly; performance.now() < end;);
+    if (trunc) { handle.truncate(0); handle.flush(); }
+    handle?.close(); others.forEach((h) => h.close()); return postMessage('closed');
+  }
+  close_slowly = Number(f.find((x) => x.startsWith('slow'))?.slice(4) ?? 0); trunc = f.includes('trunc');
+  if (f.includes('files3')) for (const n of ['a', 'b']) {
+    const file = await (await root()).getFileHandle(n, {create: true});
+    for (let k = 0; k < 100; k++) { try { others.push(await file.createSyncAccessHandle()); break; } catch { await new Promise((r) => setTimeout(r, 20)); } }
+  }
   if (f.includes('opfs')) {
     const file = await (await navigator.storage.getDirectory()).getFileHandle('min', {create: true});
     for (let n = 0; n < 100 && !handle; n++) { try { handle = await file.createSyncAccessHandle(); } catch { await new Promise((r) => setTimeout(r, 20)); } }
