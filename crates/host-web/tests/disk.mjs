@@ -63,15 +63,26 @@ let instances = 0;
 
 /// The engine's Worker as a thread of Node. Only what `engines.mjs` uses.
 export class EngineWorker {
-  static all = []; static ahead_ms = 0;
+  /// `fault` says what goes wrong with all that start from now on.
+  static all = []; static ahead_ms = 0; static fault = null; static tries = 0;
   constructor(url) {
-    this.ended = false; this.asked = 0;
+    EngineWorker.tries++;
+    if (EngineWorker.fault === 'start') throw exception('SecurityError');
+    this.ended = false; this.asked = 0; this.fault = EngineWorker.fault;
+    if (this.fault === 'load') url = new URL('./missing.mjs', url);
     this.thread = new Thread(new URL('./engine-thread.mjs', import.meta.url), {workerData: {url: String(url), ahead_ms: EngineWorker.ahead_ms}});
-    this.thread.on('message', (data) => { if (!this.ended) this.onmessage({data}); });
-    this.thread.on('error', () => { if (!this.ended) this.onerror({}); });
+    this.thread.on('message', (data) => {
+      if (this.ended) return;
+      if (this.fault === 'messageerror') this.onmessageerror?.({}); else this.onmessage({data});
+    });
+    this.thread.on('error', ({message}) => { if (!this.ended) this.onerror({message}); });
     EngineWorker.all.push(this);
   }
-  postMessage(data) { if (data.type === 'think') this.asked++; this.thread.postMessage(data); }
+  postMessage(data) {
+    if (data.type === this.fault) throw exception('DataCloneError');
+    if (data.type === 'think') this.asked++;
+    this.thread.postMessage(this.fault === 'run' && data.type === 'think' ? {...data, ask: null, late_ms: 0n} : data);
+  }
   terminate() { this.ended = true; this.thread.terminate(); }
 }
 globalThis.Worker = EngineWorker;

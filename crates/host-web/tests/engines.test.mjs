@@ -46,7 +46,9 @@ test('each match keeps its Worker, and cancelling ends it', () => {
   // A Worker that breaks says so once, and the next search gets a new one.
   results.length = 0;
   answer(1, null); answer(1, 'never');
-  made[4].onerror({}); made[4].onerror({});
+  let prevented = 0; const error = {preventDefault: () => { prevented++; }};
+  made[4].onerror(error); made[4].onerror(error);
+  assert.equal(prevented, 2, 'or the page would take it for the Host');
   assert.deepEqual(results, [[4, ''], [9, '']]);
   assert.ok(made[1].ended && made[4].ended);
   assert.ok(engines.search(10, 'b', 'b'));
@@ -68,7 +70,7 @@ test('a Worker that never comes is given up', (t) => {
   }, (...result) => results.push(result));
   for (const key of ['silent', 'thinks']) engines.search(made.length, key, 'ask');
   made[1].onmessage({data: 'ready'});
-  t.mock.timers.tick(9_999);
+  t.mock.timers.tick(7_999);
   assert.deepEqual(results, []);
   t.mock.timers.tick(1);
   assert.deepEqual([results, made.map((worker) => worker.ended)], [[[0, '']], [true, false]], 'only the one that gave no sign');
@@ -77,6 +79,55 @@ test('a Worker that never comes is given up', (t) => {
   engines.close();
   t.mock.timers.tick(60_000);
   assert.equal(results.length, 1);
+});
+
+// `search` is called from within the Host, so it may neither throw nor answer.
+test('whatever fails in a Worker, the search has failed and no more', (t) => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const results = [], why = [], made = [];
+  let fault = null;
+  const engines = new Engines(() => {
+    if (fault === 'start') throw Error('no Worker');
+    const worker = {postMessage() { if (fault === 'think') throw Error('no message'); }, terminate() { worker.ended = true; }};
+    made.push(worker); return worker;
+  }, (...result) => results.push(result), (text) => why.push(text));
+  const search = (id) => { assert.equal(engines.search(id, 'a', 'ask'), true, 'not busy, or the Host would try for ever'); assert.deepEqual(results, [], 'not yet'); };
+  const failed = (id) => { t.mock.timers.tick(0); assert.deepEqual(results.splice(0), [[id, '']]); assert.equal(why.splice(0).length, 1); };
+
+  fault = 'start'; search(1); failed(1);
+  search(2); engines.cancel(2); t.mock.timers.tick(0);
+  assert.deepEqual(results, [], 'cancelled in between');
+  fault = 'think'; search(3); made[0].onmessage({data: 'ready'}); failed(3);
+  assert.ok(made[0].ended);
+  fault = null; search(4); made[1].onmessage({data: 'ready'}); made[1].onmessage({data: 'found'});
+  assert.deepEqual(results.splice(0), [[4, 'found']]);
+  fault = 'think'; search(5); failed(5); // one that was there already
+  fault = null; search(6); made[2].onmessageerror({}); failed(6);
+  fault = 'start'; search(7); engines.close(); t.mock.timers.tick(60_000);
+  assert.deepEqual([results, why], [[], []]);
+});
+
+// The same with the real Host: a hint is refused, the machine tries three times,
+// and every other match goes on.
+for (const fault of ['start', 'open', 'think', 'load', 'run', 'messageerror']) test(`the Host outlives an engine that fails: ${fault}`, async (t) => {
+  t.after(() => { EngineWorker.fault = null; });
+  const h = await HostWorker.open(new Disk()), {snapshot: local} = await h.create();
+  EngineWorker.fault = fault;
+  const hint = await h.ask('hint', {match_id: local.match_id, expected_rev: 0, as_side: 'white'});
+  assert.equal(hint?.code, 'unavailable', `${h.state}: ${JSON.stringify(hint)}`);
+  const before = EngineWorker.tries, {snapshot: s} = await h.create(300_000, machine('black', 'easy'));
+  await until(() => EngineWorker.tries === before + 3);
+  await sleep(1200); // the Host tries again after a second what it could not start
+  assert.equal(EngineWorker.tries, before + 3, 'three for a turn');
+  assert.equal((await h.play(local.match_id, 0, 'e2e4')).type, 'receipt');
+  assert.equal((await h.read(s.match_id)).rev, 0);
+  assert.deepEqual([h.state, h.notes.length, h.notes.every((note) => note.startsWith('tk-engine: '))], ['ready', 4, true], h.notes.join());
+  assert.ok(EngineWorker.all.every((worker) => worker.ended), 'no Worker is left behind');
+
+  // Once engines work again, so does everything else.
+  EngineWorker.fault = null;
+  assert.equal((await h.ask('hint', {match_id: local.match_id, expected_rev: 1, as_side: 'black'})).type, 'hint');
+  h.close();
 });
 
 test('the time a Worker takes to come is counted, on one clock only', async (t) => {

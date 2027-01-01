@@ -151,6 +151,27 @@ const page = window.page = {
     same(notes, [], 'nothing to complain about');
     return {ends, slowest_answer_ms: +Math.max(...answers).toFixed(1)};
   },
+  // Engines that never work: the Host goes on, and the same one all along.
+  async no_engine() {
+    for (const name of ['no_engine', 'bad_engine', 'dying_engine']) {
+      const heard = [], {browserHost: other} = await import(`/trouble/${name}/browser-host.mjs`);
+      await open(other('/tk_host_web.wasm', {onnote: (note) => heard.push(note)}));
+      const local = await page.create();
+      const hint = (rev) => ask('hint', {match_id: local, expected_rev: rev, as_side: rev % 2 ? 'black' : 'white'});
+      same((await hint(0)).code, 'unavailable', `${name}: a hint`);
+      const {snapshot: {match_id}} = await ask('create_match', {settings: {...settings(), mode: {type: 'machine', human_side: 'black', level: 'easy'}}});
+      for (const end = performance.now() + 20_000; heard.length < 4 && performance.now() < end;) await sleep(20);
+      await sleep(1200);
+      same((await host.exchange(command(local, 0, 'e2e4'))).type, 'receipt', `${name}: a local match goes on`);
+      same((await page.read(match_id)).rev, 0, `${name}: the machine`);
+      same([heard.length, heard.every((note) => note.startsWith('tk-engine: '))], [4, true], `${name}: a hint and three tries, ${heard}`);
+      await session.close();
+      await open();
+      for (const end = performance.now() + 20_000; !(await page.read(match_id)).rev;) { if (performance.now() > end) throw Error(`${name}: no move later`); await sleep(20); }
+      same((await hint(1)).type, 'hint', `${name}: a hint later`);
+      await session.close();
+    }
+  },
   // The Host ends a match by itself when time is up.
   async flag() {
     await open();
