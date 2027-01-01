@@ -6,10 +6,6 @@ use tk_host::{Host, Pump, Setup, StoreError, Time};
 
 use crate::{files, js, searches::Workers};
 
-/// Whoever may use this browser profile is the one player here, and holds both
-/// seats of a local match.
-const ACTOR: &str = "local";
-
 struct Performance;
 
 impl Time for Performance {
@@ -19,16 +15,20 @@ impl Time for Performance {
 }
 
 thread_local! {
-    static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+    /// The Host, and the one who plays in this browser profile. The page names
+    /// them when it opens the Host; no message can.
+    static HOST: RefCell<Option<(Host, String)>> = const { RefCell::new(None) };
     static PUMP: RefCell<Option<Pump>> = const { RefCell::new(None) };
 }
 
-/// Opens the database. 0 if the Host is ready; the other numbers must agree
-/// with `REFUSED` in `host-worker.mjs`. `complain` gets the details.
+/// Opens the database for the player named in `room`. 0 if the Host is ready;
+/// the other numbers must agree with `REFUSED` in `host-worker.mjs`. `complain`
+/// gets the details.
 #[allow(unsafe_code)] // for the name alone
 #[no_mangle]
 pub extern "C" fn open() -> u32 {
     std::panic::set_hook(Box::new(|info| js::complain(&info.to_string())));
+    let actor = String::from_utf8_lossy(&js::take_message()).into_owned();
     if let Err(e) = files::install() {
         js::complain(&e);
         return 1;
@@ -40,7 +40,7 @@ pub extern "C" fn open() -> u32 {
     };
     match Host::without_thread(Path::new(files::DATABASE), setup) {
         Ok((host, pump)) => {
-            HOST.set(Some(host));
+            HOST.set(Some((host, actor)));
             PUMP.set(Some(pump));
             0
         }
@@ -64,7 +64,7 @@ pub extern "C" fn message(call: u32) -> bool {
     let reply = move |answer: String| js::answer(call, &answer);
     HOST.with_borrow(|host| {
         let host = host.as_ref();
-        host.is_some_and(|host| host.submit_wire(ACTOR, &message, reply).is_ok())
+        host.is_some_and(|(host, actor)| host.submit_wire(actor, &message, reply).is_ok())
     })
 }
 

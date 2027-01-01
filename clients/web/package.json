@@ -1,0 +1,7 @@
+{
+  "name": "thien-ky-web-tests",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {"test": "node --test match-client.test.mjs"},
+  "devDependencies": {"playwright": "1.66.1"}
+}

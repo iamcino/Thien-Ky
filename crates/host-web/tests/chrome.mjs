@@ -65,7 +65,7 @@ class Browser {
 const checks = {
   async alone(profile) {
     const b = await Browser.start(profile), p = await b.tab(), results = {};
-    for (const name of ['flow', 'whole_match', 'journal', 'flag', 'left']) results[name] = (await p.on(name)) ?? 'ok';
+    for (const name of ['flow', 'refused', 'whole_match', 'flag', 'left']) results[name] = (await p.on(name)) ?? 'ok';
     await b.kill(); return results;
   },
   async machine(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('machine'); await b.kill(); return result; },
@@ -74,16 +74,20 @@ const checks = {
     assert.equal(await one.on('hold'), 'open');
     const id = await one.on('create', 60_000), sent = command(id, 0, 'e2e4'), first = await one.on('send', sent);
     assert.equal(first.type, 'receipt');
-    assert.equal(await two.on('hold'), 'in_use');
-    assert.equal(await one.on('lost'), null, 'asking alone takes nothing away');
-    assert.equal(await two.on('take'), 'open');
-    assert.equal(await one.on('lost'), 'taken');
-    assert.match((await one.on('send', command(id, 1, 'e7e5'))).rejected, /closed/);
+    assert.match(await two.on('hold'), /another tab/);
+    assert.equal((await one.on('send', command(id, 1, 'e7e5'))).type, 'receipt', 'and the first one goes on');
+    await one.close();
+    assert.equal(await two.on('hold'), 'open', 'free as soon as the tab is gone');
     assert.deepEqual(await two.on('send', sent), first, 'the same receipt in the other tab');
-    await two.close();
-    assert.equal(await one.on('hold'), 'open', 'free again as soon as the tab is gone');
-    assert.deepEqual(await one.on('send', sent), first);
     await b.kill();
+  },
+  /// A reload in the middle of a command, 24 times.
+  async reloads(profile) {
+    const b = await Browser.start(profile), p = await b.tab();
+    let result = null;
+    // The page that is asked goes away, and the next one goes on.
+    while (!result) { result = await p.on('reloads').catch((e) => { if (!/navigated|context/i.test(e.message)) throw e; }); await p.loaded(); }
+    await b.kill(); return result;
   },
   async reload_gives_no_time_back(profile) {
     const b = await Browser.start(profile), p = await b.tab();
