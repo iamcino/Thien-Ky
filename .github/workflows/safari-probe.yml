@@ -29,7 +29,7 @@ jobs:
           sudo sysctl -w kernel.core_pattern=core > /dev/null; ulimit -c 0
           go() { echo "== $1 | $3"; ONLY="$2" timeout 400 xvfb-run -a node trials/pr19/visits.mjs 'pkill -9 chrome' google-chrome --user-data-dir=$PROFILE --no-first-run --no-default-browser-check --enable-logging=stderr $3 || true; }
           PROFILE=/tmp/fresh
-          M=''; for f in lock.host.close lock.worker.close.end lock.worker.opfs.close.end lock.worker.opfs.close.end.slow5 lock.worker.close.end.slow5 lock.worker.close.slow5 lock.worker.close.slow30 lock.worker.opfs.close.slow5 lock.worker.opfs.close.trunc lock.worker.opfs.close.trunc.end lock.worker.opfs.close.files3.trunc.end lock.worker.close.end.slow30 lock.worker.close.end.race lock.worker.save.close.end lock.worker.opfs.files3.wasm.save.close.trunc.slow5.end.race; do M="$M min?f=$f"; done
+          M=''; for f in lock.host.close.v-same lock.host.close.v-nothing lock.host.close.v-nosql lock.host.close.v-keepfiles lock.host.close.v-silent lock.host.close.v-nosql-keepfiles lock.host.close.v-nosql-silent lock.host.close.v-keepfiles-silent lock.host.close.v-nosql-keepfiles-silent lock.host.close.noterminate lock.host.close.nosave lock.host.close.nosave.noterminate lock.host.close.v-keeptimer lock.host.close.v-nosql-keepfiles-silent-keeptimer-keephost; do M="$M min?f=$f"; done
           go 'parts' "$M $M $M" | grep -vE '^[0-9.]+ |^$'
           python3 -I trials/pr19/dump.py $HOME/.config 3
           sudo dmesg | grep -iE 'trap|segfault' | grep -o 'segfault at [0-9a-f]*.*in chrome.[0-9a-f]*' | sed 's/ip.*in/in/' | sort | uniq -c

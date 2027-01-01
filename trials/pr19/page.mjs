@@ -158,7 +158,12 @@ const tests = {
   async min() {
     if (sessionStorage.arrived) return {back: 'loaded anew', lock: sessionStorage.arrived};
     const f = query.get('f').split('.'), started = [], Real = Worker;
-    globalThis.Worker = class extends Real { constructor(...a) { super(...a); started.push(this); } };
+    globalThis.Worker = class extends Real { constructor(url, o) {
+      const v = f.find((x) => x.startsWith('v-'))?.slice(2);
+      super(v ? `/trials/pr19/host-worker-v.mjs?v=${v}` : url, o); started.push(this);
+      if (f.includes('noterminate')) this.terminate = () => {};
+    }
+    postMessage(data, ...rest) { if (!(f.includes('nosave') && data.type === 'save')) super.postMessage(data, ...rest); } };
     if (f.includes('lock')) await new Promise((got) => { navigator.locks.request('min', () => { got(); return new Promise(() => {}); }); });
     if (f.includes('host')) {
       const host = await openReal(ACTOR);
