@@ -8,7 +8,7 @@ use tk_search_api::StopToken;
 
 use crate::{ask, js};
 
-/// Hints share one Worker. No match has this ID.
+/// Hints share one Worker. No match has this ID. Must agree with `engines.mjs`.
 const HINTS: &str = "hints";
 
 #[derive(Default)]

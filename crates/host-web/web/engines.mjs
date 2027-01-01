@@ -10,10 +10,16 @@
 // never called from within `search`, where the Host is still at work.
 /// Each takes some 35 MB once it has searched.
 const MOST = 3;
-/// A Worker that gives no sign of itself by then is broken: its file may never
-/// have come. How long it thinks after that is the search's own affair. The page
-/// waits ten seconds for an answer, so a hint can still get one.
-const TIMEOUT = 8_000;
+/// A Worker that is silent for so long is broken, and gives up its place. First
+/// its file may never come.
+const OPENING = 8_000;
+/// A hint thinks for one second. The page waits ten for an answer, however long
+/// the Worker took to open, so this counts from the moment it was asked for.
+const HINT = 9_000;
+/// The machine thinks for five at most, which counts from when it is told to.
+const MACHINE = 10_000;
+/// Must agree with `searches.rs`.
+const HINTS = 'hints';
 
 export class Engines {
   #workers = new Map(); #start; #found; #complain;
@@ -32,7 +38,11 @@ export class Engines {
     // A new Worker takes a while to come, and the player's clock does not wait.
     // Only this clock can tell how long: no two Workers need agree on the time.
     const asked = performance.now();
-    known.send = () => this.#attempt(key, known, () => known.worker.postMessage({type: 'think', ask, late_ms: performance.now() - asked}));
+    known.send = () => {
+      const late_ms = performance.now() - asked;
+      this.#expect(key, known, key === HINTS ? HINT - late_ms : MACHINE, 'no result of it in time');
+      this.#attempt(key, known, () => known.worker.postMessage({type: 'think', ask, late_ms}));
+    };
     if (known.ready) known.send();
     return true;
   }
@@ -51,7 +61,7 @@ export class Engines {
     }
     const known = {worker: null, id: null, ready: false};
     this.#workers.set(key, known);
-    known.timer = setTimeout(() => this.#broken(key, known, 'no sign of it in time'), TIMEOUT);
+    this.#expect(key, known, OPENING, 'no sign of it in time');
     this.#attempt(key, known, () => {
       const worker = known.worker = this.#start();
       worker.onmessage = ({data}) => {
@@ -69,10 +79,12 @@ export class Engines {
   }
   /// If this fails the Worker is broken, but the Host hears of it only later.
   #attempt(key, known, action) {
-    try { action(); } catch (e) {
-      clearTimeout(known.timer);
-      known.timer = setTimeout(() => this.#broken(key, known, e), 0);
-    }
+    try { action(); } catch (e) { this.#expect(key, known, 0, e); }
+  }
+  /// Broken, unless it says something by then. Nobody waits for an idle one.
+  #expect(key, known, ms, why) {
+    clearTimeout(known.timer);
+    known.timer = setTimeout(() => this.#broken(key, known, why), ms);
   }
   #broken(key, known, why) {
     if (this.#workers.get(key) !== known) return; // ended meanwhile

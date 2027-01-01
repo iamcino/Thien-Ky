@@ -130,6 +130,42 @@ for (const fault of ['start', 'open', 'think', 'load', 'run', 'messageerror']) t
   h.close();
 });
 
+test('no search may take for ever, and its limit ends with it', (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const pass = (ms) => { now += ms; t.mock.timers.tick(ms); };
+  const made = [], results = [];
+  const engines = new Engines(() => {
+    const worker = {asks: [], postMessage: ({ask}) => worker.asks.push(ask), terminate() { worker.ended = true; }};
+    made.push(worker); return worker;
+  }, (...result) => results.push(result));
+  const say = (n, data) => made[n].onmessage({data});
+  const after = (ms, result, why) => { pass(ms - 1); assert.deepEqual(results, [], why); pass(1); assert.deepEqual(results.splice(0), [result], why); };
+
+  // The page waits ten seconds for a hint, and does not care what took them.
+  engines.search(1, 'hints', 'a'); pass(7_000); say(0, 'ready'); after(2_000, [1, ''], 'a hint, with the time to open');
+  assert.ok(made[0].ended); say(0, 'too late');
+  engines.search(2, 'match', 'b'); pass(7_000); say(1, 'ready'); after(10_000, [2, ''], 'a machine, without it');
+
+  // One that is used again: the old limit is gone, and there is a new one.
+  for (const [n, key, limit] of [[2, 'hints', 9_000], [3, 'match', 10_000]]) {
+    engines.search(10, key, 'c'); say(n, 'ready'); pass(5_000); say(n, 'found');
+    assert.deepEqual(results.splice(0), [[10, 'found']]);
+    pass(60_000);
+    assert.ok(!made[n].ended, 'nobody waits for an idle one');
+    engines.search(11, key, 'd'); after(limit, [11, ''], `${key}, silent the second time`);
+    assert.deepEqual([made[n].ended, made[n].asks], [true, ['c', 'd']]);
+  }
+
+  // Nothing comes after the end.
+  engines.search(20, 'hints', 'e'); say(4, 'ready'); engines.cancel(20);
+  engines.search(21, 'match', 'f'); say(5, 'ready'); engines.forget('match');
+  engines.search(22, 'match', 'g'); say(6, 'ready'); engines.close();
+  pass(60_000);
+  assert.deepEqual([results, made.slice(4).map((worker) => worker.ended)], [[], [true, true, true]]);
+});
+
 test('the time a Worker takes to come is counted, on one clock only', async (t) => {
   let now = 1000;
   t.mock.method(performance, 'now', () => now);
