@@ -27,7 +27,7 @@ jobs:
           name: tk-host-web
           path: built/
           retention-days: 3
-      - run: node --test --test-force-exit crates/host-web/tests/host-worker.test.mjs
+      - run: node --test --test-force-exit crates/host-web/tests/*.test.mjs
       - if: always()
         run: google-chrome --version && node crates/host-web/tests/chrome.mjs google-chrome
       - name: Firefox
