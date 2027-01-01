@@ -433,6 +433,56 @@ fn a_search_may_end_before_it_has_started() {
     assert_eq!(p.ask(p.hint(&m))["uci"], "e2e4");
 }
 
+/// Team A found this one. Nothing is stored when the retry starts its search, so
+/// nothing but the pump itself can notice that the result is there already.
+#[test]
+fn a_retried_search_may_end_at_once_too() {
+    let p = Page::new();
+    let m = p.create(machine("white", "easy"), Value::Null);
+    *p.searches.closed.lock().unwrap() = true;
+    p.act(&m, "white", play(ENGLISH));
+    *p.searches.closed.lock().unwrap() = false;
+    *p.searches.at_once.lock().unwrap() = Some("e7e5");
+    p.time.pass(1000);
+    assert!(p.run() > 60_000, "nothing is left to do");
+    // Looked up in the database, because asking this Host would run it again.
+    let Page {
+        host, pump, folder, ..
+    } = p;
+    drop(pump);
+    drop(host);
+    assert_eq!(Page::open(folder).snapshot(&m)["rev"], 2);
+}
+
+#[test]
+fn what_a_reply_asks_for_is_answered_in_the_same_run() {
+    let mut p = Page::new();
+    let m = p.create(json!({"type": "local"}), minutes(1, 0));
+    let host = Arc::new(p.host.take().unwrap());
+    let (sender, answer) = mpsc::channel();
+    let message = |id: &str, body: Value| {
+        let mut body = body;
+        body["version"] = json!(1);
+        body["request_id"] = json!(id);
+        body.to_string().into_bytes()
+    };
+    let more = message("more", json!({"type": "get_snapshot", "match_id": m}));
+    let hint = json!({"type": "hint", "match_id": m, "expected_rev": 0, "as_side": "white"});
+    let inner = host.clone();
+    host.submit_wire(ME, &message("hint", hint), move |_| {
+        let reply = move |text| sender.send(text).unwrap();
+        inner.submit_wire(ME, &more, reply).unwrap();
+    })
+    .unwrap();
+    p.let_pass(59_999);
+    assert!(answer.try_recv().is_err());
+    // The flag falls without any message, which ends the hint.
+    p.time.pass(1);
+    assert!(p.run() > 60_000);
+    let answer: Value = serde_json::from_str(&answer.try_recv().unwrap()).unwrap();
+    assert_eq!(answer["snapshot"]["outcome"]["reason"], "timeout");
+}
+
 #[test]
 fn closing_cancels_searches() {
     let p = Page::new();
