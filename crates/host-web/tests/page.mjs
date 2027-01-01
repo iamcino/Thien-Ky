@@ -117,6 +117,19 @@ const page = window.page = {
     await host.close();
     same([s.rev, s.outcome?.reason, s.clock.white_ms], [1, 'timeout', 0], 'flag');
   },
+  // The browser may keep a page that was left and bring it back. Only the
+  // events are real here, the browser does not do it.
+  async left() {
+    await open();
+    dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    await fails(() => ask('get_study', {study_id: 'none'}), 'left');
+    await open(); // somebody else, or the page itself a moment later
+    const other = host;
+    same(lost, null, 'not before it comes back');
+    dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+    same([lost, (await other.exchange({version: 1, type: 'get_study', request_id: 'r', study_id: 'none'})).code], ['left', 'not_found'], 'told, and nobody else disturbed');
+    await host.close();
+  },
   // Single steps, for what takes more than one page.
   hold: () => open().then(() => 'open', refusal),
   take: () => open({takeOver: true}).then(() => 'open', refusal),

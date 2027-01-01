@@ -20,7 +20,7 @@ const visit = (run, data) => {
 };
 let code = 0;
 try {
-  const alone = await visit('flow,whole_match,journal,flag');
+  const alone = await visit('flow,whole_match,journal,flag,left');
   await stop();
   const left = (await visit('leave')).leave;
   const second = await visit('hold');
