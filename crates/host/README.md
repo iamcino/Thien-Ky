@@ -7,12 +7,20 @@ Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../cont
 | `wire` | Đọc request nghiêm ngặt (key trùng, `1.0`, `-0`, thuộc tính lạ đều bị từ chối), ghi response |
 | `game` | Một ván trong bộ nhớ: luật, đồng hồ, pause, undo; dựng lại ván và receipt từ event |
 | `store` | SQLite: event, trạng thái, đồng hồ và receipt trong một transaction; migration |
-| `service` | Một luồng giữ mọi ván; quyền theo ghế, idempotency, hint, lượt máy |
-| `search` | Chỗ cắm engine (`Engines`) |
+| `service` | Một vòng lặp giữ mọi ván, chạy trong luồng riêng hoặc do người dùng gọi (`Pump`); quyền theo ghế, idempotency, hint, lượt máy |
+| `search` | Chỗ chạy search (`Searches`) và chỗ cắm engine (`Engines`) |
 | `engine` | `TkEngines`: cắm `tk-engine` vào chỗ đó, không tự mở luồng, không tự đọc đồng hồ |
 
 ## Dùng
 Trong cùng tiến trình: `Host::open(path, Some(Arc::new(TkEngines::new())))`, rồi `handle` (kiểu Rust) hoặc `submit_wire` (JSON). Đưa `None` thay cho engine thì ván với máy và hint trả `unavailable`. `actor` do transport xác định, không bao giờ lấy từ message.
+
+Muốn tự đưa đồng hồ, chỗ chạy search hay hàm ghi lỗi thì dùng `Host::with(path, Setup { time, searches, log })`. `Setup::new(engines)` là bộ mặc định: đồng hồ hệ thống, mỗi search một luồng, lỗi ra stderr.
+
+Nơi không có luồng, như trình duyệt: `Host::without_thread(path, setup)` trả về `Host` và `Pump`.
+- Gọi `pump.run()` sau mỗi request, mỗi search xong, và khi hết số thời gian mà lần gọi trước trả về. Mọi câu trả lời chạy bên trong `run()`. Không gọi thì Host đứng yên, kể cả đồng hồ; lệnh vẫn được xét theo lúc nó đến.
+- Chỉ dùng các hàm trả lời bằng callback: `submit`, `submit_wire`, `submit_seats`, `submit_match_deletion`, `submit_study_deletion`. `handle`, `set_seats` và hai hàm xóa đứng chờ kết quả, nên gọi ở đây sẽ chờ mãi.
+- `Searches::start` giao thế cờ cho nơi khác nghĩ và trả về cách hủy. Kết quả đưa lại qua `Done::found`; `Done` bị bỏ thì tính là search hỏng, nên một search bị mất không làm ván đứng.
+- Đóng: bỏ `Host` rồi gọi `run()` thêm một lần, nó trả `None` khi đã ghi xong và nhả file.
 
 Ngoài tiến trình: `tk-host --db FILE`, mỗi dòng một message JSON qua stdin/stdout. Ai mở tiến trình là chủ duy nhất. Dòng không trả lời được trên wire thì báo ở stderr. Client không đọc stdout thì Host vẫn chạy đồng hồ, chỉ thôi nhận thêm request khi có 256 câu trả lời chưa được đọc; vì thế ở đây không ai nhận `busy` do hàng đợi đầy. Request kiểu Rust chịu đúng các giới hạn của wire, sai thì trả `invalid_request`. Mỗi file DB chỉ một Host mở được; đường dẫn rỗng hoặc `:memory:` bị từ chối vì không giữ được gì.
 
@@ -77,7 +85,7 @@ Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Má
 - **Cờ thế:** contract riêng theo quyết định ngày 30/12/2026.
 - **Đo với người thật:** tỉ lệ người chơi được ở mỗi mức mới đo bằng máy giả lập người, xem README của engine.
 - **Máy hỏng:** wire v1 chưa có trường báo máy không tìm được nước sau ba lần thử; ván khi đó đứng ở lượt máy. Nước máy đến không kèm báo hiệu, UI phải đọc lại trạng thái.
-- **Host trên Web:** cần đưa đồng hồ cho engine bằng `tk_engine::use_clock`, nếu không search có hạn giờ trả `Unavailable`.
+- **Host trên Web:** phần trong crate này đã có (`Pump`, `Searches`, callback, `log`), còn thiếu crate WASM với lớp file và Worker. Ở đó phải đưa đồng hồ cho engine bằng `tk_engine::use_clock`, nếu không search có hạn giờ trả `Unavailable`. Nâng version DB dùng `std::fs`, trình duyệt không có; phải xong trước schema v2.
 - **Thử thật:** ngủ/thức máy (đồng hồ hệ thống có thể tính hoặc không tính lúc ngủ tùy hệ điều hành), mất điện, đĩa đầy trên phần cứng thật.
 
 ## Thư viện ngoài
@@ -94,6 +102,8 @@ Chọn bản có giấy phép cho phép phân phối đóng, khóa trong `Cargo.
 Chỉ khi build: `cc`, `find-msvc-tools`, `shlex`, `pkg-config`, `vcpkg` (MIT hoặc Apache-2.0). `Cargo.lock` còn ghi `serde`, `serde_derive`, `syn`, `quote`, `proc-macro2`, `unicode-ident` nhưng không gói nào được build. Khi phát hành cần kèm các thông báo giấy phép MIT.
 
 ## Kiểm
+`tests/pump.rs` chạy Host không luồng, test tự đóng vai trình duyệt và engine; có một test so từng câu trả lời với Host có luồng.
+
 ```sh
 cargo test --locked -p tk-host
 ```
