@@ -16,8 +16,8 @@ const visit = (run) => {
       console.log('STUCK', run, '| renderers', sh("ps -eo pid,stat,pcpu,etimes,args | grep -- '--type=renderer' | grep -v grep | awk '{print $1,$2,$3,$4}'").replace(/\n/g, '; '), '| crashes', sh("find /tmp/chrome-19 ~/.config/google-chrome -name '*.dmp' 2>/dev/null | wc -l"));
       console.log(sh("for p in $(pgrep -f -- '--type=renderer'); do echo \"$p $(for t in /proc/$p/task/*; do echo $(cat $t/comm | tr ' ' _):$(awk '{print $3\":\"$14+$15}' $t/stat):$(sudo cat $t/wchan); done | tr '\\n' ' ')\"; done"));
       console.log(sh("command -v import >/dev/null && import -window root /tmp/screen.png && ls -l /tmp/screen.png"));
-    }, run.startsWith('away') ? 9_000 : 55_000);
-    const timer = setTimeout(() => { console.log(`FAIL no report from ${run}`); code = 1; resolve(); }, run.startsWith('away') ? 17_000 : 60_000);
+    }, 55_000);
+    const timer = setTimeout(() => { console.log(`FAIL no report from ${run}`); code = 1; resolve(); }, /^(away|min)/.test(run) ? 10_000 : 60_000);
     arrived = (report) => { clearTimeout(timer); clearTimeout(look); const text = JSON.stringify(report); console.log(run, text); if (text.includes('FAIL')) code = 1; resolve(); };
   });
 };

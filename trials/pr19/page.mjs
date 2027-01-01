@@ -154,6 +154,34 @@ const tests = {
     await back; return {back: 'kept alive'};
   },
   async plain() { step('plain'); sessionStorage.arrived = '1'; setTimeout(() => history.back(), 1000); await sleep(60_000); },
+  // Nothing but what is named: a lock the next page asks for, and a Worker.
+  async min() {
+    if (sessionStorage.arrived) return {back: 'loaded anew', lock: sessionStorage.arrived};
+    const f = query.get('f').split('.'), started = [], Real = Worker;
+    globalThis.Worker = class extends Real { constructor(...a) { super(...a); started.push(this); } };
+    if (f.includes('lock')) await new Promise((got) => { navigator.locks.request('min', () => { got(); return new Promise(() => {}); }); });
+    if (f.includes('host')) {
+      const host = await openReal(ACTOR);
+      if (f.includes('create')) await host.exchange({...request, request_id: crypto.randomUUID()});
+      if (f.includes('close')) addEventListener('pagehide', () => { host.close(); });
+    }
+    if (f.includes('worker')) {
+      const w = new Worker('min-worker.mjs', {type: 'module'});
+      const module = f.includes('sent') ? await WebAssembly.compileStreaming(fetch('/tk_host_web.wasm')) : null;
+      await new Promise((got) => { w.onmessage = got; w.postMessage({f, module}); });
+      if (f.includes('close')) addEventListener('pagehide', () => w.postMessage({close: true}));
+    }
+    if (f.includes('kill')) addEventListener('pagehide', () => started.forEach((w) => w.terminate()));
+    const back = new Promise((resolve) => addEventListener('pageshow', (e) => { if (e.persisted) resolve(); }));
+    await sleep(500); location.href = `/trials/pr19/page.html?keep&run=min_next&turn=${turn}`;
+    await back; return {back: 'kept alive', lock: sessionStorage.arrived};
+  },
+  async min_next() {
+    const at = performance.now();
+    sessionStorage.arrived = 'not given';
+    navigator.locks.request('min', () => { sessionStorage.arrived = `given after ${Math.round(performance.now() - at)} ms`; });
+    setTimeout(() => history.back(), 1000); await sleep(60_000);
+  },
   // Parts of it: the session with a Worker of no account, and the Host alone.
   async away_raw() { return tests.away_with(async () => {
     const worker = new Worker('raw-worker.mjs', {type: 'module'}), ask = (what) => new Promise((done) => { worker.onmessage = done; worker.postMessage(what); });
