@@ -67,7 +67,13 @@ export async function openBrowserJournal(actorKey,{holdOnPageHide=false}={}) {
     const reason=localError('local_session_lost','journal closed: local writer lease lost');
     // Invalidate before notifying the session, even if the browser restores
     // this exact JavaScript heap from bfcache. No old transaction may write.
-    for(const tx of active.keys())try{tx.abort();}catch{/* already settled */}
+    // Safari can omit onabort if db.close() follows abort. Also a commit
+    // may already be durable without oncomplete reaching this page. Retire
+    // every unsettled promise now; the next lease reads the actual record.
+    for(const [tx,{reject}] of active){
+      try{tx.abort();}catch{/* already committed or aborted */}
+      reject(reason);
+    }
     db?.close();
     lifetime.abort(reason);
     acquired.reject(reason);
@@ -86,8 +92,9 @@ export async function openBrowserJournal(actorKey,{holdOnPageHide=false}={}) {
     const run=(mode,update)=>{
       lifetime.signal.throwIfAborted();
       ensure(!closed&&!obsolete,'journal closed');
-      let tx;
+      let tx, rejectOnLoss;
       const promise=new Promise((resolve,reject)=>{
+        rejectOnLoss=reject;
         let failure, result;
         try {
           tx=mode==='readwrite'?db.transaction(STORE,mode,{durability:'strict'}):db.transaction(STORE,mode);
@@ -109,11 +116,11 @@ export async function openBrowserJournal(actorKey,{holdOnPageHide=false}={}) {
               ensure(record.fingerprint===mutation(record.request),'invalid journal record');
             }
             result=update(store,record);
-          }catch(e){failure=e;tx.abort();}
+          }catch(e){failure=e;try{tx.abort();}catch{/* already settled */}}
         };
       });
       if(tx){
-        active.set(tx,promise);
+        active.set(tx,{promise,reject:rejectOnLoss});
         promise.then(()=>active.delete(tx),()=>active.delete(tx));
       }
       return promise;
@@ -144,7 +151,7 @@ export async function openBrowserJournal(actorKey,{holdOnPageHide=false}={}) {
       if(!closing){
         closed=true;
         closing=(async()=>{
-          await Promise.allSettled([...active.values()]);
+          await Promise.allSettled([...active.values()].map(({promise})=>promise));
           db.close();
           finishRelease();
           // A revoked lock can reject with AbortError. Once invalidated the
