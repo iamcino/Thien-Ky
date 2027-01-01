@@ -1,0 +1,89 @@
+# tk-host-web: Host trong trình duyệt
+
+Chính [`tk-host`](../host/README.md) biên dịch sang WebAssembly, không phải Host thứ hai. Nó chạy trong một Web Worker riêng và lưu ván bằng SQLite vào OPFS, vùng file riêng mà trình duyệt cấp cho từng trang web. Chưa nối engine: ván với máy và hint còn trả `unavailable`.
+
+```
+trang: MatchClient (clients/web)
+  │ exchange(request), journal      một trang giữ quyền (Web Locks)
+  ▼
+Worker: host-worker.mjs ─ tk-host.wasm ─ SQLite ─ OPFS
+```
+
+| File | Việc |
+|---|---|
+| `web/browser-host.mjs` | Phần trang dùng: mở Host, `exchange`, journal, khóa giữa các tab |
+| `web/host-worker.mjs` | Worker: mở file, gọi `pump` và hẹn giờ |
+| `src/lib.rs` | Nhận message, trả câu trả lời |
+| `src/files.rs` | File của SQLite trên OPFS |
+| `src/js.rs` | Mọi lời gọi qua lại với JavaScript. `unsafe` chỉ ở đây; `tk-host` vẫn không có |
+
+## Dùng
+```js
+import {BrowserHost, HostRefused} from '/host/browser-host.mjs';
+const host = await BrowserHost.open('/host/tk_host_web.wasm');       // hoặc {takeOver: true}
+host.onlost = (why) => { /* 'taken' hoặc 'left': hỏi có chơi tiếp ở đây không */ };
+const client = new MatchClient(host.exchange, {journal: host.journal});
+await client.restorePending();
+```
+`browser-host.mjs` và `host-worker.mjs` phải nằm cùng thư mục. Trang cần HTTPS hoặc localhost, không cần header COOP hay COEP. File `.wasm` phải được gửi với kiểu `application/wasm`.
+
+- **`exchange(request)`** nhận một request wire v1 và trả đúng câu trả lời của nó. Reject nghĩa là không ai biết request đã được làm hay chưa: gửi lại y nguyên. Host bị sập thì lần gọi sau tự mở lại từ DB. Quá 10 giây không có câu trả lời thì reject.
+- **`journal`** là `{load, save, clear}` như `MatchClient` cần: một dòng trong IndexedDB, ghi với `durability: 'strict'`. Chỉ trang đang giữ Host dùng được.
+- **`close()`** làm nốt việc đang chờ, ghi đồng hồ rồi nhường cho tab khác. Trang bị đóng hay tải lại cũng làm việc này.
+- **`onlost(why)`**: `taken` khi tab khác đã lấy quyền, `left` khi trình duyệt dựng lại một trang đã rời đi (nút Back). Muốn chơi tiếp thì gọi `open` lại.
+- **`onnote(text)`** nhận lỗi của Host cho người phát triển, mặc định ra console.
+
+`open` không được thì ném `HostRefused`, `why` là một trong:
+
+| `why` | Nghĩa | UI nên |
+|---|---|---|
+| `in_use` | Tab khác đang giữ Host | Hỏi "Chơi ở đây?", đồng ý thì gọi lại với `takeOver: true` |
+| `storage_blocked` | Trình duyệt không cho trang lưu file, hoặc quá cũ | Nói rõ là không lưu được ván |
+| `storage_full` | Không còn chỗ cho file đầu tiên | Nhờ người chơi dọn bớt |
+| `too_new` | Ván do bản web mới hơn ghi | Tải lại trang |
+| `database` | File ván không đọc được | Báo lỗi, không tự xóa |
+
+Đây là lý do lúc mở, không phải mã lỗi của wire. Hết chỗ giữa chừng thì wire trả `unavailable`, rev không tăng và gửi lại y nguyên được.
+
+## Giữ ván an toàn
+- Host chỉ trả receipt sau khi SQLite đã `flush` file (WAL, `synchronous = FULL`), như bản native.
+- OPFS chỉ cho một nơi mở file, nên dù khóa tab có lỗi thì hai tab cũng không ghi đè nhau.
+- Worker cũ vừa bị tắt có thể còn giữ file một lúc; Worker mới thử lại tối đa 2 giây rồi mới báo `in_use`.
+- Đồng hồ chạy theo `performance.now()` của Worker. Bị tắt đột ngột thì trả lại tối đa khoảng 5 giây, như bản native.
+- Trình duyệt vẫn có thể tự xóa dữ liệu của trang. Xin giữ lâu dài và tải ván về máy là phần sau.
+
+## Build
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --locked --profile web -p tk-host-web --target wasm32-unknown-unknown
+# target/wasm32-unknown-unknown/web/tk_host_web.wasm, 1,6 MB, nén gzip còn 0,6 MB
+```
+SQLite là code C nên cần `clang` biên dịch được cho `wasm32`. Runner `ubuntu-latest` của GitHub có sẵn. Ngoài target này crate rỗng, nên build và test native không cần gì thêm.
+
+## Kiểm
+```sh
+node --test --test-force-exit crates/host-web/tests/host-worker.test.mjs
+node crates/host-web/tests/chrome.mjs google-chrome
+node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ ...   # Firefox, Safari
+```
+- `host-worker.test.mjs` chạy dưới Node, **không** phải trình duyệt: WASM và SQLite thật, ổ đĩa giả có thể hết chỗ và mất điện ở bất kỳ bước ghi nào. Phần chưa `flush` lúc đó có thể còn, mất hoặc còn một nửa. Sau 400 lần mất điện, mọi receipt đã trả vẫn còn nguyên và không lệnh nào được làm hai lần.
+- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván với `MatchClient` của `clients/web`, hai tab, tải lại trang, hết chỗ lưu, tắt ngang cả trình duyệt.
+- `visits.mjs` mở trang trong trình duyệt bất kỳ rồi để trang tự chạy và báo về.
+
+## Chưa có
+- Engine trong Worker riêng: máy đi và hint.
+- "Chơi không lưu", xin trình duyệt giữ dữ liệu, tải ván về máy và nạp lại.
+- Nâng version DB trong trình duyệt. Phải xong trước schema v2.
+- Hàm xóa ván và đổi ghế cho trang: `tk-host` đã có bản callback, ở đây chưa mở ra vì chưa có chỗ dùng.
+- Thử trên điện thoại, Windows, cửa sổ ẩn danh, nút Back thật (mới giả lập sự kiện), tab nằm nền lâu, máy ngủ rồi thức, mất điện thật.
+
+## Thư viện ngoài
+Ngoài những gói của [`tk-host`](../host/README.md#thư-viện-ngoài), khóa trong `Cargo.lock`:
+
+| Trong file WASM | Giấy phép |
+|---|---|
+| `sqlite-wasm-rs` 0.7.1, kèm SQLite 3.55.0 | MIT; SQLite là public domain |
+| `rsqlite-vfs` 0.2.0 | MIT |
+| `thiserror` 2.0.30 | MIT hoặc Apache-2.0 |
+
+Chỉ khi build: `thiserror-impl` 2.0.30, `syn`, `quote`, `proc-macro2` (MIT hoặc Apache-2.0) và `unicode-ident` (thêm Unicode-3.0). Trong `sqlite-wasm-rs` còn có một phần thư viện C musl, gồm smoothsort của Valentin Ochs, và `printf` của Marco Paland, đều MIT; khi phát hành phải kèm thông báo của họ.

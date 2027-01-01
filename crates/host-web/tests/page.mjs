@@ -91,6 +91,38 @@ const page = window.page = {
     times.sort((a, b) => a - b);
     return {move_ms: [times[Math.floor(times.length / 2)], times.at(-1)].map((ms) => +ms.toFixed(1))};
   },
+  // Against the machine to the end, in both colours and at every level. The
+  // person plays moves at random, so most end in mate.
+  async machine() {
+    await open();
+    const ends = {}, answers = [];
+    let seed = 2463534242;
+    const roll = (sides) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % sides; };
+    for (const level of ['easy', 'medium', 'hard', 'auto', 'sovereign']) for (const human_side of ['white', 'black']) {
+      const c = new MatchClient(host.exchange, {journal: host.journal});
+      await c.create({...settings(8000), mode: {type: 'machine', human_side, level}});
+      for (const end = performance.now() + 30_000; !c.snapshot.outcome;) {
+        if (performance.now() > end) throw Error(`${level}, ${human_side}: does not end`);
+        if (c.snapshot.side_to_move === human_side) {
+          const {legal_moves} = c.snapshot, r = await c.command(human_side, {type: 'play', uci: legal_moves[roll(legal_moves.length)]});
+          if (r.type !== 'receipt') throw Error(text(r));
+        } else {
+          const started = performance.now(); await c.poll(); answers.push(performance.now() - started);
+          await sleep(5);
+        }
+      }
+      const {outcome, history} = c.snapshot;
+      if (outcome.winner === human_side || outcome.reason === 'timeout') throw Error(`${level}, ${human_side}: ${text(outcome)}`);
+      ends[`${level} ${human_side}`] = `${outcome.reason} ${history.length}`;
+    }
+    const c = new MatchClient(host.exchange);
+    await c.create(settings());
+    const hint = await c.requestHint();
+    same([hint.type, c.snapshot.legal_moves.includes(hint.uci)], ['hint', true], 'a hint');
+    await host.close();
+    same(notes, [], 'nothing to complain about');
+    return {ends, slowest_answer_ms: +Math.max(...answers).toFixed(1)};
+  },
   async journal() {
     await open();
     const {journal} = host, one = command('m', 0, 'e2e4', 'one'), two = command('m', 0, 'd2d4', 'two');
@@ -116,6 +148,19 @@ const page = window.page = {
     const {snapshot: s} = await ask('get_snapshot', {match_id});
     await host.close();
     same([s.rev, s.outcome?.reason, s.clock.white_ms], [1, 'timeout', 0], 'flag');
+  },
+  // The browser may keep a page that was left and bring it back. Only the
+  // events are real here, the browser does not do it.
+  async left() {
+    await open();
+    dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    await fails(() => ask('get_study', {study_id: 'none'}), 'left');
+    await open(); // somebody else, or the page itself a moment later
+    const other = host;
+    same(lost, null, 'not before it comes back');
+    dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+    same([lost, (await other.exchange({version: 1, type: 'get_study', request_id: 'r', study_id: 'none'})).code], ['left', 'not_found'], 'told, and nobody else disturbed');
+    await host.close();
   },
   // Single steps, for what takes more than one page.
   hold: () => open().then(() => 'open', refusal),

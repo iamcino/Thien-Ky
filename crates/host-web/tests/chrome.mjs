@@ -65,9 +65,10 @@ class Browser {
 const checks = {
   async alone(profile) {
     const b = await Browser.start(profile), p = await b.tab(), results = {};
-    for (const name of ['flow', 'whole_match', 'journal', 'flag']) results[name] = (await p.on(name)) ?? 'ok';
+    for (const name of ['flow', 'whole_match', 'journal', 'flag', 'left']) results[name] = (await p.on(name)) ?? 'ok';
     await b.kill(); return results;
   },
+  async machine(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('machine'); await b.kill(); return result; },
   async two_tabs(profile) {
     const b = await Browser.start(profile), one = await b.tab(), two = await b.tab();
     assert.equal(await one.on('hold'), 'open');
