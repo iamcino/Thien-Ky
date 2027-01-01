@@ -33,7 +33,7 @@ const session = await openLocalBrowserSession('player-1', openHost);
 ```
 Các file trong `web/` phải nằm cùng thư mục. Trang cần HTTPS hoặc localhost, không cần header COOP hay COEP. File `.wasm` phải được gửi với kiểu `application/wasm`.
 
-- **Actor key** của session là actor mà Host gắn cho mọi request. Ván tạo bằng key này thì key khác nhận `forbidden`, nên trang phải dùng mãi một key.
+- **Actor key** của session là actor mà Host gắn cho mọi request. Ván tạo bằng key này thì key khác nhận `not_found`, nên trang phải dùng mãi một key.
 - **`exchange(request)`** nhận một request wire v1 và trả đúng câu trả lời của nó. Reject nghĩa là không ai biết request đã được làm hay chưa: gửi lại y nguyên. Host bị sập thì lần gọi sau tự mở lại từ DB. Quá 10 giây không có câu trả lời thì reject.
 - **`close()`** làm nốt việc đang chờ, ghi đồng hồ rồi tắt Worker. Mất tối đa 1 giây, không bao giờ lỗi, và sau đó không còn lời gọi nào treo.
 - Trang bị đóng hay tải lại thì Host cũng tự đóng như vậy. Thiếu bước này, đồng hồ trả lại tối đa khoảng 5 giây.
