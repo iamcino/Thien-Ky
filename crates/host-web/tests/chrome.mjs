@@ -80,6 +80,14 @@ const checks = {
     assert.deepEqual(await two.on('send', sent), first, 'the same receipt in the other tab');
     await b.kill();
   },
+  /// A reload in the middle of a command, 24 times.
+  async reloads(profile) {
+    const b = await Browser.start(profile), p = await b.tab();
+    let result = null;
+    // The page that is asked goes away, and the next one goes on.
+    while (!result) { result = await p.on('reloads').catch((e) => { if (!/navigated|context/i.test(e.message)) throw e; }); await p.loaded(); }
+    await b.kill(); return result;
+  },
   async reload_gives_no_time_back(profile) {
     const b = await Browser.start(profile), p = await b.tab();
     assert.equal(await p.on('hold'), 'open');
