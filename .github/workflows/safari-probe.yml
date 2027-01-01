@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        copy: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -25,7 +25,6 @@ jobs:
           TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
         run: |
           google-chrome --version
-          WAYS='raw,raw+opfs,raw+opfs+lock+idb,raw+opfs+lock+idb+beforeunload,raw+opfs+lock+idb+beforeunload+pagehide,raw+opfs+lock+idb+beforeunload+pagehide+terminate,host_left_open,session'
-          # The newer one never showed it: enough there is to look a few times.
-          if google-chrome --version | grep -q 159.0.8154.58; then N=25; else N=8; fi
-          xvfb-run -a node trials/pr19/chain-run.mjs google-chrome $N $WAYS
+          google-chrome --version | grep -q 159.0.8154.58 || exit 0
+          export FRESH=${{ matrix.copy }}
+          timeout 760 xvfb-run -a node trials/pr19/chain-run.mjs google-chrome 25 session,none,raw,host_closed_first,raw+opfs,host_left_open,raw+opfs+lock+idb,raw+opfs+lock+idb+beforeunload+pagehide
