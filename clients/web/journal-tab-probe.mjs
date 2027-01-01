@@ -33,19 +33,26 @@ try {
  });
  if(!busy.includes('another tab'))throw Error(busy);
  await one.close(); // abrupt page close: no close() call, no cleanup
- const reopened=await two.evaluate(async()=>{
+ // A closed document's lock is released asynchronously by Chromium.
+ // Use the same fail-closed ifAvailable acquisition and only retry the
+ // explicit busy result, with a short deadline. Never steal the lease.
+ const acquireAfterRelease = page=>page.evaluate(async()=>{
    const {openBrowserJournal}=await import('./browser-journal.mjs');
-   window.lease=await openBrowserJournal('tab-actor');
-   return await window.lease.journal.load();
+   const deadline=performance.now()+5000;
+   while(true){
+     try{return await (window.lease=await openBrowserJournal('tab-actor')).journal.load();}
+     catch(e){
+       if(e.message!=='local Host already open in another tab'||performance.now()>=deadline)throw e;
+       await new Promise(resolve=>setTimeout(resolve,25));
+     }
+   }
  });
+ const reopened=await acquireAfterRelease(two);
  if(reopened.request_id!=='tab-1')throw Error('lost after tab close');
  await two.reload(); // no close, browser releases Web Lock
- const after=await two.evaluate(async()=>{
-   const {openBrowserJournal}=await import('./browser-journal.mjs');
-   const l=await openBrowserJournal('tab-actor'),r=await l.journal.load();
-   await l.journal.clear(r.request_id);await l.close();return r.request_id;
- });
- if(after!=='tab-1')throw Error('lost after reload');
+ const after=await acquireAfterRelease(two);
+ if(after.request_id!=='tab-1')throw Error('lost after reload');
+ await two.evaluate(async id=>{await window.lease.journal.clear(id);await window.lease.close();},after.request_id);
  console.log('PASS: independent tabs denied concurrent lease; abrupt close and reload retained exact outbox.');
  await context.close();
 }finally{await browser.close()}
