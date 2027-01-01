@@ -34,6 +34,8 @@ export const serve = (onreport, isTurn) => new Promise((ready) => {
 /// was all there is to say, and otherwise the file comes as usual.
 const begin = (out) => out.writeHead(200, {'content-type': 'application/wasm', 'cache-control': 'no-store'});
 const script = (out, text) => out.writeHead(200, {'content-type': 'text/javascript', 'cache-control': 'no-store'}).end(text);
+const SILENT = "onmessage = ({data}) => { if (data.type === 'open') postMessage('ready'); }";
+const seen = {}, first = (many, of) => (seen[of] = (seen[of] ?? 0) + 1) <= many;
 const troubles = {
   no_answer: () => true,
   stands_still: (out, _, data) => begin(out).write(data.subarray(0, 500_000)) || true,
@@ -58,6 +60,9 @@ const troubles = {
   no_engine: (out, file) => file === 'engine-worker.mjs' && out.writeHead(404).end(),
   bad_engine: (out, file) => file === 'engine-worker.mjs' && script(out, "throw Error('as it loads')"),
   dying_engine: (out, file) => file === 'engine-worker.mjs' && script(out, "onmessage = ({data}) => { if (data.type === 'open') postMessage('ready'); else throw Error('as it thinks'); }"),
+  // The first engines get ready and then say nothing; those after them are fine.
+  silent_hint: (out, file) => file === 'engine-worker.mjs' && first(1, 'hint') && script(out, SILENT),
+  silent_machines: (out, file) => file === 'engine-worker.mjs' && first(3, 'machines') && script(out, SILENT),
   lost_worker: (out, file) => file === 'host-worker.mjs' && out.writeHead(404).end(),
 };
 export const PAGE = '/crates/host-web/tests/page.html';

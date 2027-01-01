@@ -22,7 +22,7 @@ let code = 0;
 try {
   const alone = await visit('flow,refused,whole_match,flag,left');
   const machine = await visit('machine');
-  const trouble = [await visit('trouble'), await visit('no_engine')];
+  const trouble = [await visit('trouble'), await visit('no_engine'), await visit('silent_engine')];
   await stop();
   const left = (await visit('leave')).leave;
   const second = await visit('hold');

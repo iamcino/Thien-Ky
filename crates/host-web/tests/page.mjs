@@ -172,6 +172,29 @@ const page = window.page = {
       await session.close();
     }
   },
+  // Engines that get ready and then say nothing do not keep their places.
+  async silent_engine() {
+    const opened = async (name) => {
+      const heard = [], {browserHost: other} = await import(`/trouble/${name}/browser-host.mjs`);
+      await open(other('/tk_host_web.wasm', {onnote: (note) => heard.push(note)}));
+      return heard;
+    };
+    let heard = await opened('silent_hint'), match_id = await page.create();
+    const hint = () => ask('hint', {match_id, expected_rev: 0, as_side: 'white'}), started = performance.now();
+    same((await hint()).code, 'unavailable', 'a hint, before the page waits no longer');
+    const hint_ms = Math.round(performance.now() - started);
+    same([(await hint()).type, heard.length], ['hint', 1], 'the next one');
+    await session.close();
+    heard = await opened('silent_machines');
+    const ids = [];
+    for (let n = 0; n < 3; n++) ids.push((await ask('create_match', {settings: {...settings(), mode: {type: 'machine', human_side: 'black', level: 'easy'}}})).snapshot.match_id);
+    await sleep(14_000);
+    same(await Promise.all(ids.map(async (id) => (await page.read(id)).rev)), [1, 1, 1], `three machines, ${heard}`);
+    match_id = await page.create();
+    same([(await hint()).type, heard.length], ['hint', 3], 'and there is a place for a hint');
+    await session.close();
+    return {hint_ms};
+  },
   // The Host ends a match by itself when time is up.
   async flag() {
     await open();

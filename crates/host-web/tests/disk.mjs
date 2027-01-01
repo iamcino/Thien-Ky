@@ -73,6 +73,7 @@ export class EngineWorker {
     this.thread = new Thread(new URL('./engine-thread.mjs', import.meta.url), {workerData: {url: String(url), ahead_ms: EngineWorker.ahead_ms}});
     this.thread.on('message', (data) => {
       if (this.ended) return;
+      if (this.fault === 'silent' && data !== 'ready') return;
       if (this.fault === 'messageerror') this.onmessageerror?.({}); else this.onmessage({data});
     });
     this.thread.on('error', ({message}) => { if (!this.ended) this.onerror({message}); });
