@@ -2,7 +2,7 @@
 // WebAssembly, on a disk that only these tests have. NOT a browser; the other
 // files here are for those.
 // cargo build --locked --profile web -p tk-host-web --target wasm32-unknown-unknown
-// node --test crates/host-web/tests/host-worker.test.mjs
+// node --test --test-force-exit crates/host-web/tests/host-worker.test.mjs
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {Disk, HostWorker, move} from './disk.mjs';
@@ -34,9 +34,13 @@ test('a match is there again after closing and after a crash', async () => {
 });
 
 test('time runs and ends a match without any message', async () => {
-  const h = await HostWorker.open(new Disk());
+  const disk = new Disk();
+  let h = await HostWorker.open(disk);
   const {snapshot: {match_id: m}} = await h.create(300);
   await sleep(600);
+  // Asking this one would make it look at the clock.
+  h.crash();
+  h = await HostWorker.open(disk);
   const {rev, outcome, clock} = await h.read(m);
   assert.deepEqual([rev, outcome?.reason, clock.white_ms], [1, 'timeout', 0]);
   h.close();
