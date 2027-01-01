@@ -1,0 +1,155 @@
+// What the tests do inside a page. `chrome.mjs` and `visits.mjs` call it. The
+// MatchClient is the one the site uses.
+import {BrowserHost, HostRefused} from '../web/browser-host.mjs';
+import {MatchClient} from '../../../clients/web/match-client.mjs';
+
+const text = (x) => JSON.stringify(x);
+const same = (a, b, why) => { if (text(a) !== text(b)) throw Error(`${why}: ${text(a)} is not ${text(b)}`); };
+const fails = async (action, why) => { let e = null; try { await action(); } catch (error) { e = error; } if (!e) throw Error(`${why}: no error`); return String(e); };
+const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
+const settings = (initial_ms = 300_000) => ({mode: {type: 'local'}, policy: {ruleset: 'casual_v1', allow_undo: true, allow_pause: true, allow_hint: true}, time_control: {initial_ms, increment_ms: 0}});
+const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
+const command = (match_id, rev, uci, request_id = `m${rev}`) => ({version: 1, type: 'command', request_id, match_id, expected_rev: rev, as_side: rev % 2 ? 'black' : 'white', command: {type: 'play', uci}});
+
+let host = null, lost = null;
+const notes = [];
+async function open(options) {
+  const opened = await BrowserHost.open('/tk_host_web.wasm', options);
+  opened.onlost = (why) => { lost = why; };
+  opened.onnote = (note) => notes.push(note);
+  lost = null;
+  return host = opened;
+}
+const ask = (type, body = {}) => host.exchange({version: 1, type, request_id: crypto.randomUUID(), ...body});
+const refusal = (e) => e instanceof HostRefused ? e.why : String(e.stack ?? e);
+
+const page = window.page = {
+  // As `clients/web/host-smoke.mjs` does it with the native Host.
+  async flow() {
+    await open();
+    let lose = false, sent = null;
+    const exchange = async (request) => {
+      const answer = await host.exchange(request);
+      if (lose) { lose = false; sent = request; throw Error('receipt lost'); }
+      return answer;
+    };
+    let c = new MatchClient(exchange, {journal: host.journal});
+    await c.create(settings());
+    const id = c.matchId;
+    same([c.snapshot.rev, c.snapshot.legal_moves.length], [0, 20], 'a new match');
+    lose = true;
+    await fails(() => c.command('white', {type: 'play', uci: 'e2e4'}), 'the lost receipt');
+    same(await host.journal.load(), sent, 'the journal keeps what is not settled');
+    const crashed = ask('get_snapshot', {match_id: id}).catch(() => null);
+    host.crash(); // no goodbye, as when a tab dies
+    await crashed;
+    c = new MatchClient(exchange, {journal: host.journal});
+    await c.restorePending(); await c.poll();
+    same([c.snapshot.rev, c.playable], [1, false], 'the move had been stored');
+    const first = await c.retry();
+    same([first.snapshot.rev, await host.journal.load()], [1, null], 'played once');
+    same(await host.exchange(sent), first, 'the same receipt every time');
+    same((await host.exchange({...sent, as_side: 'black'})).code, 'request_conflict', 'one ID, one request');
+    await c.poll();
+    await c.command('black', {type: 'play', uci: 'e7e5'});
+    same((await c.readPly(0)).fen, c.snapshot.initial_fen, 'an earlier position'); c.live();
+    await c.command('white', {type: 'pause'}); await c.command('white', {type: 'resume'});
+    const before = c.snapshot;
+    same([await host.close(), await host.close()], [true, false], 'closed once');
+    await fails(() => host.exchange(sent), 'a closed Host');
+    await fails(() => host.journal.load(), 'the journal of a closed Host');
+    await open();
+    const again = new MatchClient(host.exchange); await again.open(id);
+    same([again.snapshot.rev, again.snapshot.fen], [before.rev, before.fen], 'opened again');
+    if (!(again.snapshot.clock.sample_seq > before.clock.sample_seq)) throw Error('sample_seq went back');
+    await again.command('white', {type: 'undo'});
+    same(again.snapshot.history.length, 1, 'undo');
+    await again.command('black', {type: 'resign'});
+    same(again.snapshot.outcome.reason, 'resignation', 'resign');
+    const pgn = await ask('export_pgn', {match_id: id, expected_rev: again.snapshot.rev});
+    const study = await ask('import_pgn', {pgn: pgn.pgn});
+    same((await ask('get_study', {study_id: study.study_id})).type, 'study', 'PGN out and in');
+    await fails(() => host.exchange({version: 1}), 'no wire message');
+    await host.close();
+    same([notes.filter((note) => !note.includes('a crash for the tests')), lost], [[], null], 'nothing to complain about');
+  },
+  // One local match from the first move to mate, each move on the disk.
+  async whole_match() {
+    await open();
+    const c = new MatchClient(host.exchange, {journal: host.journal});
+    await c.create(settings());
+    const moves = 'e2e4 e7e5 g1f3 d7d6 d2d4 c8g4 d4e5 g4f3 d1f3 d6e5 f1c4 g8f6 f3b3 d8e7 b1c3 c7c6 c1g5 b7b5 c3b5 c6b5 c4b5 b8d7 e1c1 a8d8 d1d7 d8d7 h1d1 e7e6 b5d7 f6d7 b3b8 d7b8 d1d8'.split(' ');
+    const times = [];
+    for (const [n, uci] of moves.entries()) {
+      const started = performance.now();
+      const answer = await c.command(n % 2 ? 'black' : 'white', {type: 'play', uci});
+      if (answer.type !== 'receipt') throw Error(text(answer));
+      times.push(performance.now() - started);
+    }
+    same([c.snapshot.outcome.reason, c.snapshot.history.length], ['checkmate', moves.length], 'mate');
+    await host.close();
+    times.sort((a, b) => a - b);
+    return {move_ms: [times[Math.floor(times.length / 2)], times.at(-1)].map((ms) => +ms.toFixed(1))};
+  },
+  async journal() {
+    await open();
+    const {journal} = host, one = command('m', 0, 'e2e4', 'one'), two = command('m', 0, 'd2d4', 'two');
+    same(await journal.load(), null, 'empty');
+    await journal.clear('one');
+    await journal.save(one); await journal.save(one);
+    await fails(() => journal.save(two), 'a second request');
+    await fails(() => journal.clear('two'), 'another ID');
+    same(await journal.load(), one, 'still the first');
+    await host.close();
+    await fails(() => journal.save(one), 'closed');
+    await open();
+    same(await host.journal.load(), one, 'still there');
+    await host.journal.clear('one');
+    same(await host.journal.load(), null, 'cleared');
+    await host.close();
+  },
+  // The Host ends a match by itself when time is up.
+  async flag() {
+    await open();
+    const {snapshot: {match_id}} = await ask('create_match', {settings: settings(500)});
+    await sleep(1000);
+    const {snapshot: s} = await ask('get_snapshot', {match_id});
+    await host.close();
+    same([s.rev, s.outcome?.reason, s.clock.white_ms], [1, 'timeout', 0], 'flag');
+  },
+  // Single steps, for what takes more than one page.
+  hold: () => open().then(() => 'open', refusal),
+  take: () => open({takeOver: true}).then(() => 'open', refusal),
+  lost: () => lost,
+  notes: () => notes,
+  create: async (ms) => (await ask('create_match', {settings: settings(ms)})).snapshot.match_id,
+  read: async (match_id) => (await ask('get_snapshot', {match_id})).snapshot,
+  send: (request) => host.exchange(request).catch((e) => ({rejected: String(e)})),
+  async leave() {
+    await open();
+    const request = command(await page.create(600_000), 0, 'e2e4');
+    return {request, answer: await host.exchange(request)};
+  },
+  resend: ({request}) => page.send(request),
+  // Plays without end and keeps what was last asked and answered, until killed.
+  async endless(match_id, rev) {
+    for (;; rev++) {
+      if (rev >= 12) { match_id = await page.create(3_600_000); rev = 0; }
+      const request = command(match_id, rev, MOVES[rev % 4]);
+      window.tell(text({request}));
+      window.tell(text({request, answer: await host.exchange(request)}));
+    }
+  },
+};
+
+// page.html?run=flow,flag&turn=1 runs by itself and reports to `visits.mjs`.
+const query = new URLSearchParams(location.search), run = query.get('run');
+// A browser may open old pages again after a crash; those stay idle.
+if (run && await (await fetch(`/turn/${query.get('turn')}`)).text() === 'yes') {
+  const report = {browser: navigator.userAgent}, data = JSON.parse(query.get('data') ?? 'null');
+  for (const name of run.split(',')) {
+    try { report[name] = (await page[name](data)) ?? 'ok'; } catch (e) { report[name] = `FAIL ${refusal(e)}`; }
+  }
+  document.getElementById('result').textContent = text(report);
+  await fetch('/report', {method: 'POST', body: text(report)});
+}
