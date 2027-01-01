@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/rules", "crates/search-api", "crates/engine", "crates/uci", "crates/host", "crates/cli"]
+members = ["crates/protocol", "crates/rules", "crates/search-api", "crates/engine", "crates/uci", "crates/host", "crates/host-web", "crates/cli"]
 resolver = "2"
 
 [workspace.package]
@@ -17,3 +17,14 @@ unsafe_code = "forbid"
 [profile.dev.package]
 tk-rules = { opt-level = 2 }
 tk-engine = { opt-level = 2 }
+
+# For `tk-host-web`: whoever opens the page has to download it.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+# The engine is worth its size.
+[profile.web.package]
+tk-rules = { opt-level = 3 }
+tk-engine = { opt-level = 3 }

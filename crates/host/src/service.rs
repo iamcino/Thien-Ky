@@ -302,6 +302,16 @@ impl Pump {
         }
         wait
     }
+
+    /// Writes the running clocks now and not only every five seconds, for when
+    /// the Host may soon end without being closed, as a page that is left. This
+    /// alone; [`Pump::run`] has to be called as usual after it.
+    pub fn save_clocks(&mut self) {
+        if let Some(worker) = &mut self.0 {
+            let now = worker.catch_up();
+            worker.checkpoint(now, |_| true);
+        }
+    }
 }
 
 impl Host {

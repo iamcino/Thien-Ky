@@ -1,0 +1,29 @@
+# Only for this trial.
+name: Safari probe
+on:
+  push:
+    branches: [cino/b-web-host-trial]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  chrome:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [engine, plain]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download ${{ matrix.host == 'engine' && '53093571407' || '53092065743' }} --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built
+      - if: matrix.host == 'plain'
+        run: mv trials/plain/*.mjs crates/host-web/web/
+      - env:
+          ONLY: away_real away_saving away_real away_saving
+          TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
+        run: xvfb-run -a node trials/pr19/visits.mjs 'pkill -9 chrome' google-chrome --user-data-dir=/tmp/chrome-19 --no-first-run --no-default-browser-check

@@ -20,7 +20,7 @@ Nơi không có luồng, như trình duyệt: `Host::without_thread(path, setup)
 - Gọi `pump.run()` sau mỗi request, mỗi search xong, và khi hết số thời gian mà lần gọi trước trả về. Mọi câu trả lời chạy bên trong `run()`. Không gọi thì Host đứng yên, kể cả đồng hồ; lệnh vẫn được xét theo lúc nó đến.
 - Chỉ dùng các hàm trả lời bằng callback: `submit`, `submit_wire`, `submit_seats`, `submit_match_deletion`, `submit_study_deletion`. `handle`, `set_seats` và hai hàm xóa đứng chờ kết quả, nên gọi ở đây sẽ chờ mãi.
 - `Searches::start` giao thế cờ cho nơi khác nghĩ và trả về cách hủy. Kết quả đưa lại qua `Done::found`; `Done` bị bỏ thì tính là search hỏng, nên một search bị mất không làm ván đứng.
-- Đóng: bỏ `Host` rồi gọi `run()` thêm một lần, nó trả `None` khi đã ghi xong và nhả file.
+- Đóng: bỏ `Host` rồi gọi `run()` thêm một lần, nó trả `None` khi đã ghi xong và nhả file. Sắp bị tắt mà không kịp đóng thì gọi `pump.save_clocks()` để ghi đồng hồ ngay, rồi vẫn gọi `run()` như thường.
 
 Ngoài tiến trình: `tk-host --db FILE`, mỗi dòng một message JSON qua stdin/stdout. Ai mở tiến trình là chủ duy nhất. Dòng không trả lời được trên wire thì báo ở stderr. Client không đọc stdout thì Host vẫn chạy đồng hồ, chỉ thôi nhận thêm request khi có 256 câu trả lời chưa được đọc; vì thế ở đây không ai nhận `busy` do hàng đợi đầy. Request kiểu Rust chịu đúng các giới hạn của wire, sai thì trả `invalid_request`. Mỗi file DB chỉ một Host mở được; đường dẫn rỗng hoặc `:memory:` bị từ chối vì không giữ được gì.
 
@@ -85,7 +85,7 @@ Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Má
 - **Cờ thế:** contract riêng theo quyết định ngày 30/12/2026.
 - **Đo với người thật:** tỉ lệ người chơi được ở mỗi mức mới đo bằng máy giả lập người, xem README của engine.
 - **Máy hỏng:** wire v1 chưa có trường báo máy không tìm được nước sau ba lần thử; ván khi đó đứng ở lượt máy. Nước máy đến không kèm báo hiệu, UI phải đọc lại trạng thái.
-- **Host trên Web:** phần trong crate này đã có (`Pump`, `Searches`, callback, `log`), còn thiếu crate WASM với lớp file và Worker. Ở đó phải đưa đồng hồ cho engine bằng `tk_engine::use_clock`, nếu không search có hạn giờ trả `Unavailable`. Nâng version DB dùng `std::fs`, trình duyệt không có; phải xong trước schema v2.
+- **Host trên Web** ở [`tk-host-web`](../host-web/README.md). Nâng version DB dùng `std::fs`, trình duyệt không có; phải xong trước schema v2.
 - **Thử thật:** ngủ/thức máy (đồng hồ hệ thống có thể tính hoặc không tính lúc ngủ tùy hệ điều hành), mất điện, đĩa đầy trên phần cứng thật.
 
 ## Thư viện ngoài

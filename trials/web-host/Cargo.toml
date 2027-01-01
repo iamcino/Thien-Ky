@@ -1,0 +1,29 @@
+# A trial, not part of the product: tk-host as WebAssembly in a browser. It has
+# its own workspace and lock file, so nothing here reaches the real crates.
+[workspace]
+
+[package]
+name = "tk-web-host-trial"
+version = "0.0.0"
+edition = "2021"
+authors = ["Cino"]
+license-file = "../../LICENSE"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["ffi-sqlite-wasm-rs"] }
+sqlite-wasm-rs = { version = "=0.7.1", default-features = false }
+serde_json = "1"
+tk-engine = { path = "../../crates/engine" }
+tk-host = { path = "../../crates/host" }
+tk-protocol = { path = "../../crates/protocol" }
+tk-rules = { path = "../../crates/rules" }
+tk-search-api = { path = "../../crates/search-api" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
