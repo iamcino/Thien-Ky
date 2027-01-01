@@ -75,6 +75,10 @@ pub enum StoreError {
     Busy,
     /// SQLite reports damage, or a stored match cannot be replayed.
     Damaged(String),
+    /// The text to load is not a file of saved matches.
+    NotSaved,
+    /// The file of saved matches comes from a newer version.
+    SavedByNewer,
 }
 
 impl fmt::Display for StoreError {
@@ -88,6 +92,8 @@ impl fmt::Display for StoreError {
             Self::MachineSeat => f.write_str("this seat belongs to the machine"),
             Self::Busy => f.write_str("too many changes are waiting; try again"),
             Self::Damaged(what) => write!(f, "damaged data: {what}"),
+            Self::NotSaved => f.write_str("this is not a file of saved matches"),
+            Self::SavedByNewer => f.write_str("these saved matches need a newer Host"),
         }
     }
 }
@@ -148,7 +154,7 @@ const MIGRATIONS: &[&str] = &[include_str!("schema_v1.sql")];
 /// "TkHo", stored in the file header.
 const APPLICATION_ID: i64 = 0x546b_486f;
 
-pub struct Store(Connection);
+pub struct Store(pub(crate) Connection);
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -402,21 +408,7 @@ impl Store {
     }
 
     pub fn add_study(&mut self, actor: &str, request_id: &str, study: &StudyRow) -> Result<()> {
-        let moves: Vec<String> = study.moves.iter().map(Move::to_string).collect();
-        self.0.execute(
-            "INSERT INTO studies VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                study.id,
-                actor,
-                request_id,
-                study.pgn,
-                study.start_fen,
-                moves.join(" "),
-                study.result,
-                study.variations,
-            ],
-        )?;
-        Ok(())
+        add_study(&self.0, actor, request_id, study)
     }
 
     pub fn study(&self, actor: &str, id: &str) -> Result<Option<StudyRow>> {
@@ -547,7 +539,7 @@ fn verify(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn load(db: &Connection, id: &str) -> Result<Option<MatchRow>> {
+pub(crate) fn load(db: &Connection, id: &str) -> Result<Option<MatchRow>> {
     db.query_row(
         "SELECT settings, rev, white_ms, black_ms, seq_reserved FROM matches WHERE id = ?1",
         [id],
@@ -566,7 +558,7 @@ fn load(db: &Connection, id: &str) -> Result<Option<MatchRow>> {
     .map_err(Into::into)
 }
 
-fn events(db: &Connection, id: &str, rev: u64) -> Result<Vec<Event>> {
+pub(crate) fn events(db: &Connection, id: &str, rev: u64) -> Result<Vec<Event>> {
     let mut query = db.prepare(
         "SELECT rev, actor, request_id, body, claim, undone, move, draw_offer, paused,
                     winner, reason, white_ms, black_ms, running, sample_seq, white_seat, black_seat
@@ -615,22 +607,45 @@ fn remove(trial: &Path) -> Result<()> {
     Ok(())
 }
 
-fn set_seats(tx: &Transaction<'_>, id: &str, actor: &str, seats: Seats) -> Result<()> {
-    tx.execute(
+pub(crate) fn set_seats(db: &Connection, id: &str, actor: &str, seats: Seats) -> Result<()> {
+    db.execute(
         "INSERT OR REPLACE INTO access VALUES (?1, ?2, ?3, ?4)",
         params![id, actor, seats.white, seats.black],
     )?;
     Ok(())
 }
 
-fn insert_event(tx: &Transaction<'_>, id: &str, e: &Event) -> Result<()> {
+pub(crate) fn add_study(
+    db: &Connection,
+    actor: &str,
+    request_id: &str,
+    study: &StudyRow,
+) -> Result<()> {
+    let moves: Vec<String> = study.moves.iter().map(Move::to_string).collect();
+    db.execute(
+        "INSERT INTO studies VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            study.id,
+            actor,
+            request_id,
+            study.pgn,
+            study.start_fen,
+            moves.join(" "),
+            study.result,
+            study.variations,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn insert_event(db: &Connection, id: &str, e: &Event) -> Result<()> {
     let (winner, reason) = match e.outcome {
         None => (None, None),
         Some(Outcome::Draw { reason }) => (None, Some(reason)),
         Some(Outcome::Win { winner, reason }) => (Some(winner), Some(reason)),
     };
     let clock = e.clock.map(|c| c.clock);
-    tx.execute(
+    db.execute(
         "INSERT INTO events VALUES
          (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
@@ -699,7 +714,7 @@ fn read_event(r: &Row<'_>) -> rusqlite::Result<Event> {
 }
 
 /// Every number here is a revision, a count or milliseconds, far below 2^63.
-fn int(n: u64) -> i64 {
+pub(crate) fn int(n: u64) -> i64 {
     i64::try_from(n).expect("the wire limits numbers to 2^53")
 }
 
@@ -890,6 +905,39 @@ pub(crate) mod tests {
         let gap = play(&mut next, "f1c4");
         assert!(store.commit("m-1", &gap, left(&gap), 0).is_err());
         assert_eq!(store.events("m-1", 9).unwrap().len(), 4);
+    }
+
+    /// Half a file would be worse than none: nobody could tell what is missing.
+    #[test]
+    fn loading_fails_as_a_whole() {
+        let folder = Folder::new("load");
+        let (store, m) = filled(&folder.db());
+        let good = store.save("me").unwrap();
+        let first = good.text.lines().nth(1).unwrap();
+        let other = first
+            .replace("m-1", "m-2")
+            .replace(r#""request_id":"r""#, r#""request_id":"q""#);
+        let text = format!("{}{other}\n", good.text);
+        let empty = Folder::new("load-into");
+        let mut there = Store::open(&empty.db()).unwrap();
+        there.sql(
+            "CREATE TEMP TRIGGER stop BEFORE INSERT ON main.events WHEN new.match_id = 'm-2'
+             AND new.rev = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        );
+        assert!(there.load_saved("me", &text).is_err());
+        assert_eq!(there.save("me").unwrap().matches, 0);
+        there.sql("DROP TRIGGER stop");
+        let loaded = there.load_saved("me", &text).unwrap();
+        assert_eq!(loaded.matches.added, ["m-1", "m-2"]);
+        assert_eq!(read(&there).game(), m.game());
+
+        // One that is damaged here is neither saved nor written over.
+        there.sql("UPDATE events SET move = 'e7e6e' WHERE match_id = 'm-1' AND rev = 2");
+        let saved = there.save("me").unwrap();
+        assert_eq!((saved.matches, saved.left_out), (1, 1));
+        let loaded = there.load_saved("me", &text).unwrap();
+        assert_eq!(loaded.matches.different, ["m-1"]);
+        assert_eq!(loaded.matches.known, ["m-2"]);
     }
 
     #[test]

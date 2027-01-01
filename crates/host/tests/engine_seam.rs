@@ -561,3 +561,57 @@ fn hints_are_limited() {
         search.is_ok() && t.rig.receive(&answer)["code"] == "cancelled"
     });
 }
+
+/// Loading a file that knows more of a match ends what was being searched for
+/// it here, and the machine goes on from where the match stands now.
+#[test]
+fn a_match_that_is_continued_gets_a_new_search() {
+    let (here, there) = (Table::new(), Table::new());
+    let m = here
+        .rig
+        .create(machine("white", "hard"), relaxed(), minutes(5, 0));
+    here.rig.play(&m, "e2e4");
+    let asked = here.search();
+    let early = here.rig.host().save(ME).unwrap().text;
+    let (_, hint) = {
+        asked.best("e7e5");
+        here.reach(&m, 2);
+        here.rig.play(&m, "g1f3");
+        here.search().best("b8c6");
+        here.reach(&m, 4);
+        here.hint(&m, 4, "white")
+    };
+    let late = here.rig.host().save(ME).unwrap().text;
+    drop(here.search());
+
+    let loaded = there.rig.host().load(ME, early.clone()).unwrap();
+    assert_eq!(loaded.matches.added, [m.as_str()]);
+    there.no_search();
+    there.rig.snapshot(&m);
+    let old = there.search();
+    let loaded = there.rig.host().load(ME, late).unwrap();
+    assert_eq!(loaded.matches.continued, [m.as_str()]);
+    old.wait_for_stop();
+    let s = there.reach(&m, 4);
+    assert_eq!(s["side_to_move"], "white");
+    there.rig.play(&m, "f1b5");
+    let next = there.search();
+    assert_eq!(next.moves, "e2e4 e7e5 g1f3 b8c6 f1b5");
+    next.best("a7a6");
+    there.reach(&m, 6);
+    drop(hint);
+
+    // The same for a hint: whoever asked learns that the match went on.
+    let (_, waiting) = there.hint(&m, 6, "white");
+    let search = there.search();
+    let ahead = Table::new();
+    let text = there.rig.host().save(ME).unwrap().text;
+    ahead.rig.host().load(ME, text).unwrap();
+    ahead.rig.play(&m, "b5c6");
+    let text = ahead.rig.host().save(ME).unwrap().text;
+    there.rig.host().load(ME, text).unwrap();
+    search.wait_for_stop();
+    let answer = there.rig.receive(&waiting);
+    assert_eq!(answer["code"], "stale_revision");
+    assert_eq!(answer["current_rev"], 7);
+}

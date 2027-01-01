@@ -26,6 +26,7 @@ use tk_rules::{pgn, Position};
 
 use crate::{
     game::{self, Cause, Change, Match},
+    saved::{Loaded, Saving},
     search::{Cancel, Done, Engines, Found, Need, Purpose, Searches, Threads},
     store::{Seats, Store, StoreError, StudyRow},
     wire::{
@@ -71,13 +72,21 @@ impl Time for Monotonic {
 
 /// Gets the answer to one request. On a Host thread it holds up every match,
 /// and there it must not call what waits for the Host: [`Host::handle`],
-/// [`Host::set_seats`] and the deletions would wait for themselves for ever.
-/// [`Host::submit`] is fine, and so is everything else that takes a reply.
+/// [`Host::set_seats`], the deletions, [`Host::save`] and [`Host::load`] would
+/// wait for themselves for ever. [`Host::submit`] is fine, and so is everything
+/// else that takes a reply.
 pub type Reply = Box<dyn FnOnce(Response) + Send>;
 
 /// Gets what became of a change of seats or a deletion: whether the match or
 /// study exists. The same holds for it as for a [`Reply`].
 pub type AdminReply = Box<dyn FnOnce(Result<bool, StoreError>) + Send>;
+
+/// Gets a player's matches as a text. The same holds for it as for a [`Reply`].
+pub type SaveReply = Box<dyn FnOnce(Result<Saving, StoreError>) + Send>;
+
+/// Gets what became of a text that was loaded. The same holds for it as for a
+/// [`Reply`].
+pub type LoadReply = Box<dyn FnOnce(Result<Loaded, StoreError>) + Send>;
 
 /// Gets what the operator should know, above all why something was
 /// `unavailable`. The same holds for it as for a [`Reply`].
@@ -125,6 +134,12 @@ enum Job {
         found: Option<Found>,
     },
     Admin(Admin, AdminReply),
+    Save(String, SaveReply),
+    Load {
+        actor: String,
+        text: String,
+        reply: LoadReply,
+    },
     Stop,
 }
 
@@ -145,7 +160,11 @@ impl Job {
             },
             Self::Searched { turn, .. } => turn.as_deref(),
             Self::Admin(Admin::Seats(id, ..) | Admin::DeleteMatch(id), _) => Some(id),
-            Self::Admin(Admin::DeleteStudy(_), _) | Self::Stop => None,
+            // What loading does to a match is settled there and then.
+            Self::Admin(Admin::DeleteStudy(_), _)
+            | Self::Save(..)
+            | Self::Load { .. }
+            | Self::Stop => None,
         }
     }
 
@@ -176,7 +195,10 @@ impl Job {
                 seats: *seats,
             }),
             Self::Admin(Admin::DeleteMatch(_), _) => Some(Attempt::Delete),
-            Self::Admin(Admin::DeleteStudy(_), _) | Self::Stop => None,
+            Self::Admin(Admin::DeleteStudy(_), _)
+            | Self::Save(..)
+            | Self::Load { .. }
+            | Self::Stop => None,
         }
     }
 }
@@ -213,7 +235,9 @@ impl Line {
     fn places(&mut self, job: &Job) -> Option<(&mut usize, usize)> {
         match job {
             Job::Call { .. } => Some((&mut self.requests, MAX_WAITING)),
-            Job::Admin(..) => Some((&mut self.admin, MAX_ADMIN_WAITING)),
+            Job::Admin(..) | Job::Save(..) | Job::Load { .. } => {
+                Some((&mut self.admin, MAX_ADMIN_WAITING))
+            }
             Job::Searched { .. } | Job::Stop => None,
         }
     }
@@ -342,8 +366,9 @@ impl Host {
     }
 
     /// A Host that works only while its [`Pump`] runs. What waits for the Host
-    /// ([`Host::handle`], [`Host::set_seats`] and the deletions) would wait for
-    /// ever on the pump's own thread; use what takes a reply there.
+    /// ([`Host::handle`], [`Host::set_seats`], the deletions, [`Host::save`] and
+    /// [`Host::load`]) would wait for ever on the pump's own thread; use what
+    /// takes a reply there.
     pub fn without_thread(path: &Path, setup: Setup) -> Result<(Self, Pump), StoreError> {
         let (inbox, worker) = Worker::open(path, setup)?;
         let host = Self {
@@ -447,6 +472,37 @@ impl Host {
         self.admin(Admin::DeleteStudy(study_id.to_owned()), reply);
     }
 
+    /// Everything that `actor` has created, as a text to keep somewhere else:
+    /// matches with their whole history, also unfinished ones, and studies.
+    /// Hints, and matches that somebody else created, are not in it.
+    pub fn save(&self, actor: &str) -> Result<Saving, StoreError> {
+        wait_for(|reply| self.submit_save(actor, reply))
+    }
+
+    /// Takes up what such a text holds, for `actor`, whoever saved it. This only
+    /// ever adds: a match that is not here, or the rest of one that is here up
+    /// to some revision. What differs otherwise stays as it is here. An error
+    /// means that nothing has changed.
+    pub fn load(&self, actor: &str, text: String) -> Result<Loaded, StoreError> {
+        wait_for(|reply| self.submit_load(actor, text, reply))
+    }
+
+    /// [`Host::save`] without waiting, like [`Host::submit_seats`].
+    pub fn submit_save(&self, actor: &str, reply: SaveReply) {
+        if let Err(Job::Save(_, reply)) = self.inbox.send(Job::Save(actor.to_owned(), reply)) {
+            reply(Err(StoreError::Busy));
+        }
+    }
+
+    /// [`Host::load`] without waiting, like [`Host::submit_seats`].
+    pub fn submit_load(&self, actor: &str, text: String, reply: LoadReply) {
+        let actor = actor.to_owned();
+        let job = Job::Load { actor, text, reply };
+        if let Err(Job::Load { reply, .. }) = self.inbox.send(job) {
+            reply(Err(StoreError::Busy));
+        }
+    }
+
     fn admin(&self, admin: Admin, reply: AdminReply) {
         if let Err(Job::Admin(_, reply)) = self.inbox.send(Job::Admin(admin, reply)) {
             reply(Err(StoreError::Busy));
@@ -454,7 +510,9 @@ impl Host {
     }
 }
 
-fn wait_for(submit: impl FnOnce(AdminReply)) -> Result<bool, StoreError> {
+type Answer<T> = Box<dyn FnOnce(Result<T, StoreError>) + Send>;
+
+fn wait_for<T: Send + 'static>(submit: impl FnOnce(Answer<T>)) -> Result<T, StoreError> {
     let (sender, answer) = mpsc::channel();
     submit(Box::new(move |result| drop(sender.send(result))));
     answer
@@ -899,6 +957,16 @@ impl Worker {
                 let result = self.admin(admin);
                 answer(reply, result);
             }
+            Job::Save(actor, reply) => {
+                // The clocks in the database may be seconds old.
+                let now = self.catch_up();
+                self.checkpoint(now, |_| true);
+                answer(reply, self.store.save(&actor));
+            }
+            Job::Load { actor, text, reply } => {
+                let result = self.load(&actor, &text);
+                answer(reply, result);
+            }
             Job::Stop => {}
         }
         self.retry_due(came_in);
@@ -1283,6 +1351,21 @@ impl Worker {
             }
             Admin::DeleteStudy(id) => self.store.delete_study(&id),
         }
+    }
+
+    fn load(&mut self, actor: &str, text: &str) -> Result<Loaded, StoreError> {
+        let loaded = self.store.load_saved(actor, text)?;
+        // These are not as this Host remembers them any more.
+        for id in &loaded.matches.continued {
+            self.drop_turn(id);
+            self.forget(id);
+            let rev = self.store.load(id).ok().flatten().map(|row| row.rev);
+            self.end_hints(|h| h.asked.0 == *id, ErrorCode::StaleRevision, rev);
+            self.matches.remove(id);
+            self.retries.remove(id);
+            self.stored.remove(id);
+        }
+        Ok(loaded)
     }
 
     fn call(&mut self, actor: &str, call: Call, reply: Reply, now: Duration) {
@@ -1700,15 +1783,8 @@ impl Worker {
             }
             return Ok(Response::ImportedStudy(study(earlier)?));
         }
-        let pgn = pgn::parse(&text).map_err(|_| refuse(ErrorCode::InvalidPgn, None))?;
-        let row = StudyRow {
-            id: self.store.new_id("s")?,
-            pgn: text,
-            start_fen: pgn.start.to_fen(),
-            moves: pgn.moves,
-            result: pgn.result.as_str().to_owned(),
-            variations: pgn.skipped.variations > 0,
-        };
+        let id = self.store.new_id("s")?;
+        let row = study_row(id, text).ok_or(refuse(ErrorCode::InvalidPgn, None))?;
         self.store.add_study(actor, request_id, &row)?;
         Ok(Response::ImportedStudy(study(row)?))
     }
@@ -1723,8 +1799,21 @@ impl Worker {
 }
 
 /// The seats of whoever creates a match.
-fn first_seats(settings: &Settings) -> Seats {
+pub(crate) fn first_seats(settings: &Settings) -> Seats {
     Seats::BOTH.without(settings.machine_side())
+}
+
+/// `None` if the text is not a PGN that can be read.
+pub(crate) fn study_row(id: String, text: String) -> Option<StudyRow> {
+    let pgn = pgn::parse(&text).ok()?;
+    Some(StudyRow {
+        id,
+        pgn: text,
+        start_fen: pgn.start.to_fen(),
+        moves: pgn.moves,
+        result: pgn.result.as_str().to_owned(),
+        variations: pgn.skipped.variations > 0,
+    })
 }
 
 fn study(row: StudyRow) -> Result<Study, StoreError> {
