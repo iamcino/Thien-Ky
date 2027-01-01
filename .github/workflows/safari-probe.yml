@@ -18,6 +18,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download 53086423028 --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built
       - env:
-          ONLY: steal,marked,clocks
+          ONLY: clocks steal marked
           TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
         run: node trials/pr19/visits.mjs 'pkill -9 Safari; pkill -9 -f com.apple.[W]ebKit' open -a Safari

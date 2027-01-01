@@ -13,7 +13,7 @@ const visit = (run) => {
     arrived = (report) => { clearTimeout(timer); const text = JSON.stringify(report); console.log(run, text); if (text.includes('FAIL')) code = 1; resolve(); };
   });
 };
-if (process.env.ONLY) { await visit(process.env.ONLY); await stop(); } else {
+if (process.env.ONLY) { for (const run of process.env.ONLY.split(' ')) { await visit(run); await stop(); } } else {
 await visit('durability,smoke'); await stop();
 await visit('hold'); await visit('second'); await stop(); await visit('after'); await stop();
 await visit('reload'); await stop();
