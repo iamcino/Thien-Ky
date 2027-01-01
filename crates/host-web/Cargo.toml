@@ -9,21 +9,16 @@ publish = false
 
 [lib]
 crate-type = ["cdylib"]
+# The tests are in `tests/`, and JavaScript runs them.
+test = false
 doctest = false
 
-[dependencies]
-serde_json = "1"
-tk-engine = { path = "../engine" }
-tk-host = { path = "../host" }
-tk-protocol = { path = "../protocol" }
-tk-rules = { path = "../rules" }
-tk-search-api = { path = "../search-api" }
-
-# Only the browser needs these, and only there is there more than `ask.rs`.
+# Only the browser needs any of this. Elsewhere the crate is empty.
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
 # No code of its own here: this is how SQLite gets into tk-host for the browser.
 rusqlite = { version = "0.44", default-features = false, features = ["ffi-sqlite-wasm-rs"] }
 sqlite-wasm-rs = { version = "=0.7.1", default-features = false }
+tk-host = { path = "../host" }
 
 # The workspace forbids `unsafe`. Nothing can be handed to or from JavaScript
 # without it, so this crate allows it where that happens: in `js.rs`, and for
