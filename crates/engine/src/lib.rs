@@ -1,8 +1,10 @@
 //! The chess engine of Thiên Kỳ: hand-written evaluation and alpha-beta search
-//! on the CPU. No network, no files, no weights.
+//! on the CPU. No network, no weights, and no files but its own small opening book
+//! that is compiled in.
 //!
 //! All rules come from `tk-rules`. [`Searcher`] is the search itself, [`Player`]
 //! fits it to the seam in `tk-search-api` that the Host uses.
+mod book;
 mod clock;
 mod eval;
 mod exchange;
@@ -20,6 +22,7 @@ mod table;
 mod tune;
 mod watch;
 
+pub use book::Book;
 pub use clock::{Clock, Share};
 pub use eval::{evaluate_position, EVAL_VERSION};
 pub use judge::{Judge, Slip};
