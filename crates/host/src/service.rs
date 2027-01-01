@@ -1,7 +1,8 @@
-//! The Host itself: one thread that owns every match.
+//! The Host itself: one loop that owns every match. It has a thread of its own,
+//! or whoever opened the Host runs it as a [`Pump`].
 //!
 //! Requests are stamped with Host time and queued under one lock, so the queue
-//! is in time order. The thread therefore judges each command by when it
+//! is in time order. The loop therefore judges each command by when it
 //! arrived, and a flag never overtakes a move that came in first.
 //!
 //! So there are two readings of a clock. Receipts and snapshots show it as of
@@ -22,11 +23,10 @@ use std::{
 use serde_json::json;
 use tk_protocol::{Clock, Move, Side};
 use tk_rules::{pgn, Position};
-use tk_search_api::{Report, StopToken};
 
 use crate::{
     game::{self, Cause, Change, Match},
-    search::{self, Engines, Need, Purpose},
+    search::{Cancel, Done, Engines, Found, Need, Purpose, Searches, Threads},
     store::{Seats, Store, StoreError, StudyRow},
     wire::{
         self, command_payload, Call, Command, DecodeError, ErrorCode, Mode, Request, Response,
@@ -72,8 +72,45 @@ impl Time for Monotonic {
 /// Gets the answer to one request. On a Host thread it holds up every match,
 /// and there it must not call what waits for the Host: [`Host::handle`],
 /// [`Host::set_seats`] and the deletions would wait for themselves for ever.
-/// [`Host::submit`] is fine.
+/// [`Host::submit`] is fine, and so is everything else that takes a reply.
 pub type Reply = Box<dyn FnOnce(Response) + Send>;
+
+/// Gets what became of a change of seats or a deletion: whether the match or
+/// study exists. The same holds for it as for a [`Reply`].
+pub type AdminReply = Box<dyn FnOnce(Result<bool, StoreError>) + Send>;
+
+/// Gets what the operator should know, above all why something was
+/// `unavailable`. The same holds for it as for a [`Reply`].
+pub type Log = Box<dyn Fn(&StoreError) + Send>;
+
+/// What a Host gets from the system that it runs on.
+pub struct Setup {
+    pub time: Arc<dyn Time>,
+    /// Without it, machine games and hints answer `unavailable`.
+    pub searches: Option<Arc<dyn Searches>>,
+    pub log: Log,
+}
+
+impl Setup {
+    /// The system's clock, a thread for each search, and standard error. Not
+    /// for a browser, which has none of them.
+    pub fn new(engines: Option<Arc<dyn Engines>>) -> Self {
+        Self::with_time(engines, Arc::new(Monotonic(Instant::now())))
+    }
+
+    fn with_time(engines: Option<Arc<dyn Engines>>, time: Arc<dyn Time>) -> Self {
+        Self {
+            time,
+            searches: engines.map(|e| Arc::new(Threads(e)) as Arc<dyn Searches>),
+            log: Box::new(complain),
+        }
+    }
+}
+
+/// Nobody may be reading, which `eprintln!` would answer with a panic.
+fn complain(e: &StoreError) {
+    let _ = writeln!(io::stderr(), "tk-host: {e}");
+}
 
 enum Job {
     Call {
@@ -85,9 +122,9 @@ enum Job {
         ticket: u64,
         /// The match, if the search was for the machine's move there.
         turn: Option<String>,
-        report: Option<Report<Move>>,
+        found: Option<Found>,
     },
-    Admin(Admin, Sender<Result<bool, StoreError>>),
+    Admin(Admin, AdminReply),
     Stop,
 }
 
@@ -130,9 +167,9 @@ impl Job {
                 }),
                 _ => None,
             },
-            Self::Searched { ticket, report, .. } => Some(Attempt::Machine {
+            Self::Searched { ticket, found, .. } => Some(Attempt::Machine {
                 ticket: *ticket,
-                best: report.as_ref().and_then(|r| r.best),
+                best: found.as_ref().and_then(|f| f.report.best),
             }),
             Self::Admin(Admin::Seats(_, actor, seats), _) => Some(Attempt::Seats {
                 actor: actor.clone(),
@@ -240,41 +277,34 @@ impl Inbox {
 /// the message itself.
 pub struct Host {
     inbox: Inbox,
+    /// `None` if there is a [`Pump`] instead.
     worker: Option<JoinHandle<()>>,
 }
 
-/// The work of a Host that has no thread of its own, as in a browser. Whoever
-/// holds it must call [`Pump::run`] after every request and when the time that
-/// `run` returned is over.
-pub struct Pump(Worker);
+/// The work of a Host that has no thread of its own, as in a browser. Nothing
+/// happens in the Host unless [`Pump::run`] is called.
+///
+/// To close such a Host, drop the [`Host`] and run the pump once more.
+/// Dropping the pump instead is like a crash: no further reply runs, and the
+/// clocks stay as they were last written.
+pub struct Pump(Option<Worker>);
 
 impl Pump {
-    /// Answers everything that waits and returns how long there is nothing
-    /// more to do. `None` once the [`Host`] has been dropped and all is written.
+    /// Does everything there is to do, answers included, and returns how long
+    /// there will be nothing more. Call it again when that time is over, and
+    /// before that whenever something has been handed to the Host or a search
+    /// has ended. `None` once the Host is closed: all is written and the
+    /// database is free.
     pub fn run(&mut self) -> Option<Duration> {
-        self.0.pump()
+        let wait = self.0.as_mut()?.pump();
+        if wait.is_none() {
+            self.0 = None;
+        }
+        wait
     }
 }
 
 impl Host {
-    /// A Host without a thread. [`Host::handle`], [`Host::set_seats`] and the
-    /// deletions wait for the [`Pump`], so on its thread they would never end.
-    pub fn without_thread(
-        path: &Path,
-        engines: Option<Arc<dyn Engines>>,
-        time: Arc<dyn Time>,
-    ) -> Result<(Self, Pump), StoreError> {
-        let store = Store::open(path)?;
-        let (sender, jobs) = mpsc::channel();
-        let inbox = Inbox::new(sender, time);
-        let pump = Pump(Worker::new(store, engines, inbox.clone(), jobs));
-        let host = Self {
-            inbox,
-            worker: None,
-        };
-        Ok((host, pump))
-    }
-
     /// Opens or creates the database, upgrading an older one.
     pub fn open(path: &Path, engines: Option<Arc<dyn Engines>>) -> Result<Self, StoreError> {
         Self::with_time(path, engines, Arc::new(Monotonic(Instant::now())))
@@ -285,10 +315,12 @@ impl Host {
         engines: Option<Arc<dyn Engines>>,
         time: Arc<dyn Time>,
     ) -> Result<Self, StoreError> {
-        let store = Store::open(path)?;
-        let (sender, jobs) = mpsc::channel();
-        let inbox = Inbox::new(sender, time);
-        let worker = Worker::new(store, engines, inbox.clone(), jobs);
+        Self::with(path, Setup::with_time(engines, time))
+    }
+
+    /// A Host on a thread of its own.
+    pub fn with(path: &Path, setup: Setup) -> Result<Self, StoreError> {
+        let (inbox, worker) = Worker::open(path, setup)?;
         let worker = thread::Builder::new()
             .name("tk-host".to_owned())
             .spawn(move || worker.run())
@@ -299,6 +331,18 @@ impl Host {
         })
     }
 
+    /// A Host that works only while its [`Pump`] runs. What waits for the Host
+    /// ([`Host::handle`], [`Host::set_seats`] and the deletions) would wait for
+    /// ever on the pump's own thread; use what takes a reply there.
+    pub fn without_thread(path: &Path, setup: Setup) -> Result<(Self, Pump), StoreError> {
+        let (inbox, worker) = Worker::open(path, setup)?;
+        let host = Self {
+            inbox,
+            worker: None,
+        };
+        Ok((host, Pump(Some(worker))))
+    }
+
     /// Queues a request. `reply` runs once and must be quick: on a Host thread,
     /// or on this one if the request is not queued at all, because it breaks a
     /// limit of the wire (`invalid_request`) or [`MAX_WAITING`] others wait
@@ -306,7 +350,7 @@ impl Host {
     /// Hints answer later than requests queued after them.
     pub fn submit(&self, actor: &str, call: Call, reply: Reply) {
         if !call.within_limits() {
-            return reply(refuse(ErrorCode::InvalidRequest, None).into());
+            return reply(error(ErrorCode::InvalidRequest, None));
         }
         let job = Job::Call {
             actor: actor.to_owned(),
@@ -314,7 +358,7 @@ impl Host {
             reply,
         };
         if let Err(Job::Call { reply, .. }) = self.inbox.send(job) {
-            reply(refuse(ErrorCode::Busy, None).into());
+            reply(error(ErrorCode::Busy, None));
         }
     }
 
@@ -323,10 +367,7 @@ impl Host {
         let (sender, answer) = mpsc::channel();
         let reply = Box::new(move |response| drop(sender.send(response)));
         self.submit(actor, call, reply);
-        answer.recv().unwrap_or(Response::Error {
-            code: ErrorCode::Unavailable,
-            current_rev: None,
-        })
+        answer.recv().unwrap_or(error(ErrorCode::Unavailable, None))
     }
 
     /// One JSON message in, one out. An error means that the message cannot be
@@ -345,10 +386,7 @@ impl Host {
             }
             Err(DecodeError::Invalid { request_id }) => reply(wire::encode(
                 &request_id,
-                &Response::Error {
-                    code: ErrorCode::InvalidRequest,
-                    current_rev: None,
-                },
+                &error(ErrorCode::InvalidRequest, None),
             )),
             Err(DecodeError::Transport) => return Err(DecodeError::Transport),
         }
@@ -364,27 +402,54 @@ impl Host {
         actor: &str,
         seats: Option<Seats>,
     ) -> Result<bool, StoreError> {
-        self.admin(Admin::Seats(match_id.to_owned(), actor.to_owned(), seats))
+        wait_for(|reply| self.submit_seats(match_id, actor, seats, reply))
     }
 
     /// Deletes a match with its receipts. Returns whether it existed.
     pub fn delete_match(&self, match_id: &str) -> Result<bool, StoreError> {
-        self.admin(Admin::DeleteMatch(match_id.to_owned()))
+        wait_for(|reply| self.submit_match_deletion(match_id, reply))
     }
 
     pub fn delete_study(&self, study_id: &str) -> Result<bool, StoreError> {
-        self.admin(Admin::DeleteStudy(study_id.to_owned()))
+        wait_for(|reply| self.submit_study_deletion(study_id, reply))
     }
 
-    fn admin(&self, admin: Admin) -> Result<bool, StoreError> {
-        let (sender, answer) = mpsc::channel();
-        if self.inbox.send(Job::Admin(admin, sender)).is_err() {
-            return Err(StoreError::Busy);
-        }
-        answer
-            .recv()
-            .unwrap_or_else(|_| Err(StoreError::Damaged("the Host has stopped".to_owned())))
+    /// [`Host::set_seats`] without waiting. `reply` runs as in
+    /// [`Host::submit`]; here [`StoreError::Busy`] says that too many wait.
+    pub fn submit_seats(
+        &self,
+        match_id: &str,
+        actor: &str,
+        seats: Option<Seats>,
+        reply: AdminReply,
+    ) {
+        let admin = Admin::Seats(match_id.to_owned(), actor.to_owned(), seats);
+        self.admin(admin, reply);
     }
+
+    /// [`Host::delete_match`] without waiting, like [`Host::submit_seats`].
+    pub fn submit_match_deletion(&self, match_id: &str, reply: AdminReply) {
+        self.admin(Admin::DeleteMatch(match_id.to_owned()), reply);
+    }
+
+    /// [`Host::delete_study`] without waiting, like [`Host::submit_seats`].
+    pub fn submit_study_deletion(&self, study_id: &str, reply: AdminReply) {
+        self.admin(Admin::DeleteStudy(study_id.to_owned()), reply);
+    }
+
+    fn admin(&self, admin: Admin, reply: AdminReply) {
+        if let Err(Job::Admin(_, reply)) = self.inbox.send(Job::Admin(admin, reply)) {
+            reply(Err(StoreError::Busy));
+        }
+    }
+}
+
+fn wait_for(submit: impl FnOnce(AdminReply)) -> Result<bool, StoreError> {
+    let (sender, answer) = mpsc::channel();
+    submit(Box::new(move |result| drop(sender.send(result))));
+    answer
+        .recv()
+        .unwrap_or_else(|_| Err(StoreError::Damaged("the Host has stopped".to_owned())))
 }
 
 impl Drop for Host {
@@ -403,36 +468,33 @@ impl Drop for Host {
 struct Refusal {
     code: ErrorCode,
     rev: Option<u64>,
+    /// The wire says only `unavailable`; the operator needs to know why.
+    cause: Option<StoreError>,
 }
 
 impl From<StoreError> for Refusal {
     fn from(e: StoreError) -> Self {
-        report(&e);
-        refuse(ErrorCode::Unavailable, None)
-    }
-}
-
-impl From<Refusal> for Response {
-    fn from(r: Refusal) -> Self {
-        Self::Error {
-            code: r.code,
-            current_rev: r.rev,
+        Self {
+            cause: Some(e),
+            ..refuse(ErrorCode::Unavailable, None)
         }
     }
 }
 
 fn refuse(code: ErrorCode, rev: Option<u64>) -> Refusal {
-    Refusal { code, rev }
+    Refusal {
+        code,
+        rev,
+        cause: None,
+    }
 }
 
-/// The wire says only `unavailable`; the operator needs to know why. Nobody
-/// may be reading, which `eprintln!` would answer with a panic.
-fn report(e: &StoreError) {
-    let _ = writeln!(io::stderr(), "tk-host: {e}");
+fn error(code: ErrorCode, current_rev: Option<u64>) -> Response {
+    Response::Error { code, current_rev }
 }
 
 /// A caller's code must not take the Host down with it.
-fn answer(reply: Reply, response: Response) {
+fn answer<T>(reply: Box<dyn FnOnce(T) + Send>, response: T) {
     let reply = std::panic::AssertUnwindSafe(|| reply(response));
     let _ = std::panic::catch_unwind(reply);
 }
@@ -508,12 +570,12 @@ struct Turn {
     turn_rev: u64,
     attempts: u8,
     /// `None` once the Host has given up.
-    running: Option<(u64, StopToken)>,
+    running: Option<(u64, Cancel)>,
 }
 
 struct Hint {
     ticket: u64,
-    stop: StopToken,
+    cancel: Cancel,
     actor: String,
     request_id: String,
     asked: (String, u64, Side),
@@ -546,7 +608,8 @@ enum Stage<'a> {
 
 struct Worker {
     store: Store,
-    engines: Option<Arc<dyn Engines>>,
+    searches: Option<Arc<dyn Searches>>,
+    log: Log,
     inbox: Inbox,
     jobs: Receiver<(Duration, Job)>,
     /// Jobs taken from the channel but not handled yet, oldest first.
@@ -564,7 +627,7 @@ struct Worker {
     turns: HashMap<String, Turn>,
     hints: Vec<Hint>,
     finished_hints: VecDeque<FinishedHint>,
-    /// Tickets of search threads still alive, cancelled ones included.
+    /// Tickets of searches that have not ended, cancelled ones included.
     hint_threads: Vec<u64>,
     turn_threads: Vec<u64>,
     tickets: u64,
@@ -572,15 +635,25 @@ struct Worker {
 }
 
 impl Worker {
+    fn open(path: &Path, setup: Setup) -> Result<(Inbox, Self), StoreError> {
+        let store = Store::open(path)?;
+        let (sender, jobs) = mpsc::channel();
+        let inbox = Inbox::new(sender, setup.time);
+        let worker = Self::new(store, setup.searches, setup.log, inbox.clone(), jobs);
+        Ok((inbox, worker))
+    }
+
     fn new(
         store: Store,
-        engines: Option<Arc<dyn Engines>>,
+        searches: Option<Arc<dyn Searches>>,
+        log: Log,
         inbox: Inbox,
         jobs: Receiver<(Duration, Job)>,
     ) -> Self {
         Self {
             store,
-            engines,
+            searches,
+            log,
             inbox,
             jobs,
             queue: VecDeque::new(),
@@ -609,8 +682,8 @@ impl Worker {
         }
     }
 
-    /// Does all there is to do, and returns how long there is nothing more.
-    /// `None` when the Host has stopped.
+    /// Does all there is to do and returns how long there is nothing more.
+    /// `None` once it has been told to stop.
     fn pump(&mut self) -> Option<Duration> {
         loop {
             let now = self.catch_up();
@@ -626,6 +699,11 @@ impl Worker {
             }
             self.step(came_in, job);
         }
+    }
+
+    fn report(&self, e: &StoreError) {
+        let log = std::panic::AssertUnwindSafe(|| (self.log)(e));
+        let _ = std::panic::catch_unwind(log);
     }
 
     /// With nothing in the queue: does what time alone brings, and returns how
@@ -802,9 +880,10 @@ impl Worker {
         self.touched.extend(job.concerns().map(str::to_owned));
         match job {
             Job::Call { actor, call, reply } => self.call(&actor, call, reply, came_in),
-            Job::Searched { ticket, report, .. } => self.searched(ticket, report, came_in),
-            Job::Admin(admin, done) => {
-                let _ = done.send(self.admin(admin));
+            Job::Searched { ticket, found, .. } => self.searched(ticket, found, came_in),
+            Job::Admin(admin, reply) => {
+                let result = self.admin(admin);
+                answer(reply, result);
             }
             Job::Stop => {}
         }
@@ -854,7 +933,7 @@ impl Worker {
     /// Writes the running clocks of these matches.
     fn checkpoint(&mut self, now: Duration, which: impl Fn(&str) -> bool) {
         if let Err(e) = self.try_checkpoint(now, which) {
-            report(&e);
+            self.report(&e);
             self.checkpoint_at = self.checkpoint_at.min(now + RETRY);
         }
     }
@@ -893,13 +972,13 @@ impl Worker {
         self.flag_all(came_in);
         self.checkpoint(came_in, |_| true);
         for turn in self.turns.values() {
-            if let Some((_, stop)) = &turn.running {
-                stop.cancel();
+            if let Some((_, cancel)) = &turn.running {
+                cancel();
             }
         }
         for hint in std::mem::take(&mut self.hints) {
-            hint.stop.cancel();
-            answer(hint.reply, refuse(ErrorCode::Unavailable, None).into());
+            (hint.cancel)();
+            answer(hint.reply, error(ErrorCode::Unavailable, None));
         }
     }
 
@@ -924,7 +1003,7 @@ impl Worker {
         if next.flag().is_some() {
             let body = json!({"type": "flag_fall"}).to_string();
             if let Err(e) = self.commit_as_host(next, body, Change::default()) {
-                report(&e);
+                self.report(&e);
             }
         }
     }
@@ -963,6 +1042,9 @@ impl Worker {
             claim: change.claim,
         };
         let (id, rev, turn_rev) = (next.id.clone(), next.rev, next.turn_rev);
+        if next.finished() {
+            self.forget(&id);
+        }
         self.matches.insert(id.clone(), next);
         if self.turns.get(&id).is_some_and(|t| t.turn_rev != turn_rev) {
             self.drop_turn(&id);
@@ -971,9 +1053,16 @@ impl Worker {
         Ok(response)
     }
 
+    /// Lets go of what the engine keeps for this match.
+    fn forget(&self, id: &str) {
+        if let Some(searches) = &self.searches {
+            searches.forget(id);
+        }
+    }
+
     fn drop_turn(&mut self, id: &str) {
-        if let Some((_, stop)) = self.turns.remove(id).and_then(|t| t.running) {
-            stop.cancel();
+        if let Some((_, cancel)) = self.turns.remove(id).and_then(|t| t.running) {
+            cancel();
         }
     }
 
@@ -987,7 +1076,7 @@ impl Worker {
         if let Some((next, change)) = machine_declines(m, now) {
             let body = json!({"type": "machine_declines_draw"}).to_string();
             if let Err(e) = self.commit_as_host(next, body, change) {
-                report(&e);
+                self.report(&e);
                 self.retries.insert(id.to_owned(), now + RETRY);
             }
         }
@@ -999,7 +1088,7 @@ impl Worker {
         let Some(m) = self.matches.get(id).filter(|m| m.machine_to_move()) else {
             return self.drop_turn(id);
         };
-        let Mode::Machine { level, .. } = m.settings.mode else {
+        let Some(opponent) = m.opponent() else {
             return;
         };
         let turn_rev = m.turn_rev;
@@ -1008,11 +1097,11 @@ impl Worker {
             Some(t) => t.attempts,
             None => 0,
         };
-        if self.engines.is_none() {
+        if self.searches.is_none() {
             return;
         }
         let running = if self.turn_threads.len() < MAX_TURNS {
-            self.search(id, Purpose::Machine(level))
+            self.search(id, Purpose::Machine(opponent))
         } else {
             None
         };
@@ -1032,38 +1121,38 @@ impl Worker {
         );
     }
 
-    fn search(&mut self, id: &str, purpose: Purpose) -> Option<(u64, StopToken)> {
+    /// `None` if no search can start now.
+    fn search(&mut self, id: &str, purpose: Purpose) -> Option<(u64, Cancel)> {
         let m = self.matches.get(id)?;
+        let searches = self.searches.as_ref()?;
         let increment = m.settings.time.map_or(0, |t| t.increment_ms);
         let need = Need {
             purpose,
+            match_id: id.to_owned(),
             // As the engine starts, not as of the request that led here.
             clock: m.reading(self.inbox.time.now()).map(|c| (c, increment)),
         };
-        let (engine, budget) = self.engines.as_ref()?.open(need)?;
         self.tickets += 1;
         let ticket = self.tickets;
-        let stop = StopToken::default();
-        let (game, token, inbox) = (m.game().clone(), stop.clone(), self.inbox.clone());
         let turn = matches!(purpose, Purpose::Machine(_)).then(|| id.to_owned());
-        thread::Builder::new()
-            .name("tk-search".to_owned())
-            .spawn(move || {
-                let report = search::run(engine, &game, budget, &token);
-                let _ = inbox.send(Job::Searched {
-                    ticket,
-                    turn,
-                    report,
-                });
-            })
-            .ok()?;
-        Some((ticket, stop))
+        let inbox = self.inbox.clone();
+        let done = Done::new(move |found| {
+            let _ = inbox.send(Job::Searched {
+                ticket,
+                turn,
+                found,
+            });
+        });
+        // If it does not start, `done` may still send its job. Nobody waits for
+        // that ticket, so the job does nothing.
+        let cancel = searches.start(need, m.game(), done)?;
+        Some((ticket, cancel))
     }
 
-    fn searched(&mut self, ticket: u64, found: Option<Report<Move>>, now: Duration) {
+    fn searched(&mut self, ticket: u64, found: Option<Found>, now: Duration) {
         self.hint_threads.retain(|&t| t != ticket);
         self.turn_threads.retain(|&t| t != ticket);
-        let best = found.as_ref().and_then(|r| r.best);
+        let best = found.as_ref().and_then(|f| f.report.best);
         if let Some(i) = self.hints.iter().position(|h| h.ticket == ticket) {
             // A hint outlives no revision, so the match still stands as asked.
             let hint = self.hints.swap_remove(i);
@@ -1080,7 +1169,7 @@ impl Worker {
                     rev: *rev,
                     mv,
                 },
-                None => refuse(ErrorCode::Unavailable, Some(*rev)).into(),
+                None => error(ErrorCode::Unavailable, Some(*rev)),
             };
             return self.end_hint(hint, response);
         }
@@ -1097,7 +1186,7 @@ impl Worker {
         match self.machine_moves(&id, best, found, now) {
             Ok(()) => self.advance(&id, now),
             Err(e) => {
-                report(&e);
+                self.report(&e);
                 // The search was fine, so it does not count as useless.
                 if let Some(turn) = self.turns.get_mut(&id) {
                     turn.attempts -= 1;
@@ -1111,20 +1200,23 @@ impl Worker {
         &mut self,
         id: &str,
         best: Option<Move>,
-        found: Option<Report<Move>>,
+        found: Option<Found>,
         now: Duration,
     ) -> Result<(), StoreError> {
         let (Some(m), Some(mv), Some(found)) = (self.matches.get(id), best, found) else {
             return Ok(());
         };
-        let Some((next, change)) = machine_plays(m, mv, now) else {
+        let Some((mut next, change)) = machine_plays(m, mv, now) else {
             return Ok(());
         };
+        let Found { report, used } = found;
+        next.used = used.or(next.used);
         let body = json!({
             "type": "machine_move",
-            "model_id": found.model_id,
-            "nodes": found.nodes,
-            "depth": found.depth,
+            "model_id": report.model_id,
+            "nodes": report.nodes,
+            "depth": report.depth,
+            "strength": used.map(tk_engine::Strength::points),
         });
         self.commit_as_host(next, body.to_string(), change)
     }
@@ -1134,8 +1226,8 @@ impl Worker {
         let (end, keep) = std::mem::take(&mut self.hints).into_iter().partition(which);
         self.hints = keep;
         for hint in end {
-            hint.stop.cancel();
-            self.end_hint(hint, refuse(code, rev).into());
+            (hint.cancel)();
+            self.end_hint(hint, error(code, rev));
         }
     }
 
@@ -1167,6 +1259,7 @@ impl Worker {
             Admin::DeleteMatch(id) => {
                 let known = self.store.delete_match(&id)?;
                 self.drop_turn(&id);
+                self.forget(&id);
                 self.end_hints(|h| h.asked.0 == id, ErrorCode::NotFound, None);
                 self.finished_hints.retain(|h| h.asked.0 != id);
                 self.matches.remove(&id);
@@ -1228,10 +1321,18 @@ impl Worker {
             Request::ImportPgn { pgn } => self.import(actor, &request_id, pgn),
             Request::GetStudy { study_id } => self.study(actor, &study_id),
         };
-        answer(reply, result.unwrap_or_else(Response::from));
+        let response = result.unwrap_or_else(|refusal| self.refused(refusal));
+        answer(reply, response);
         if let Some(id) = touched {
             self.advance(&id, now);
         }
+    }
+
+    fn refused(&self, refusal: Refusal) -> Response {
+        if let Some(e) = &refusal.cause {
+            self.report(e);
+        }
+        error(refusal.code, refusal.rev)
     }
 
     /// Drops matches that nothing is going on in. The database has them.
@@ -1240,11 +1341,16 @@ impl Worker {
             return;
         }
         let (turns, retries, hints) = (&self.turns, &self.retries, &self.hints);
+        let searches = &self.searches;
         self.matches.retain(|id, m| {
-            m.flag_at().is_some()
+            let keep = m.flag_at().is_some()
                 || turns.contains_key(id)
                 || retries.contains_key(id)
-                || hints.iter().any(|h| h.asked.0 == *id)
+                || hints.iter().any(|h| h.asked.0 == *id);
+            if let Some(searches) = searches.as_ref().filter(|_| !keep) {
+                searches.forget(id);
+            }
+            keep
         });
         let matches = &self.matches;
         self.stored.retain(|id, _| matches.contains_key(id));
@@ -1312,16 +1418,23 @@ impl Worker {
             let response = self.replay(&id, 0)?;
             return Ok((id, response));
         }
-        if settings.machine_side().is_some() && self.engines.is_none() {
+        if settings.machine_side().is_some() && self.searches.is_none() {
             return Err(refuse(ErrorCode::Unavailable, None));
         }
         let seats = first_seats(&settings);
         let id = self.store.new_id("m")?;
         let mut m = Match::new(id.clone(), settings, now);
+        let rating = match settings.mode {
+            Mode::Local => m.rating,
+            Mode::Machine { .. } => self.store.rating(actor)?,
+        };
+        let body = game::creation(&settings, rating);
+        // As it will be read after a restart.
+        m.rating = game::created_with(&body).unwrap_or(rating);
         let cause = Cause {
             actor: Some(actor),
             request_id: None,
-            body: json!({"type": "create"}).to_string(),
+            body,
             seats,
         };
         let first = m.event(cause, Change::default());
@@ -1386,9 +1499,9 @@ impl Worker {
             body,
             seats,
         };
-        self.commit(next, cause, change).map_err(|e| {
-            report(&e);
-            refuse(ErrorCode::Unavailable, Some(rev))
+        self.commit(next, cause, change).map_err(|e| Refusal {
+            rev: Some(rev),
+            ..e.into()
         })
     }
 
@@ -1446,11 +1559,11 @@ impl Worker {
         now: Duration,
     ) {
         match self.start_hint(actor, &request_id, &asked, now) {
-            Ok(Some((ticket, stop))) => {
+            Ok(Some((ticket, cancel))) => {
                 self.hint_threads.push(ticket);
                 self.hints.push(Hint {
                     ticket,
-                    stop,
+                    cancel,
                     actor: actor.to_owned(),
                     request_id,
                     asked,
@@ -1462,7 +1575,10 @@ impl Worker {
                 let response = earlier.expect("start_hint found it").response.clone();
                 answer(reply, response);
             }
-            Err(refusal) => answer(reply, refusal.into()),
+            Err(refusal) => {
+                let response = self.refused(refusal);
+                answer(reply, response);
+            }
         }
     }
 
@@ -1473,7 +1589,7 @@ impl Worker {
         request_id: &str,
         asked: &(String, u64, Side),
         now: Duration,
-    ) -> Result<Option<(u64, StopToken)>, Refusal> {
+    ) -> Result<Option<(u64, Cancel)>, Refusal> {
         let (id, expected_rev, side) = asked;
         let seats = self.enter(actor, id, now)?;
         let rev = Some(self.matches[id].rev);
@@ -1618,10 +1734,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use serde_json::Value;
-    use tk_search_api::{Budget, SearchEngine, SearchError};
+    use tk_engine::{Rating, Strength};
+    use tk_protocol::Outcome;
+    use tk_search_api::{Budget, Report, SearchEngine, SearchError, StopToken};
 
     use super::*;
-    use crate::{store::tests::Folder, Engine};
+    use crate::{store::tests::Folder, Engine, Thinker};
 
     /// The Host's own thread, stepped by hand. Its database can be made to
     /// refuse a write, and it can be dropped the way a crash would end it.
@@ -1660,9 +1778,12 @@ mod tests {
         }
     }
 
+    impl Thinker for Silent {}
+
     #[derive(Default)]
     struct Silence {
         last: Mutex<Option<Need>>,
+        forgotten: Mutex<Vec<String>>,
     }
 
     impl Engines for Silence {
@@ -1670,17 +1791,24 @@ mod tests {
             *self.last.lock().unwrap() = Some(need);
             Some((Box::new(Silent), Budget::Nodes(1.try_into().unwrap())))
         }
+
+        fn forget(&self, match_id: &str) {
+            self.forgotten.lock().unwrap().push(match_id.to_owned());
+        }
     }
 
-    fn report(uci: &str) -> Report<Move> {
-        Report {
-            best: uci.parse().ok(),
-            pv: Vec::new(),
-            score: None,
-            nodes: 1,
-            depth: 1,
-            stopped: false,
-            model_id: "test".to_owned(),
+    fn found(uci: &str) -> Found {
+        Found {
+            report: Report {
+                best: uci.parse().ok(),
+                pv: Vec::new(),
+                score: None,
+                nodes: 1,
+                depth: 1,
+                stopped: false,
+                model_id: "test".to_owned(),
+            },
+            used: None,
         }
     }
 
@@ -1691,8 +1819,9 @@ mod tests {
             let inbox = Inbox::new(sender, time.clone());
             let store = Store::open(&folder.db()).unwrap();
             let engines = Arc::new(Silence::default());
+            let searches = Setup::new(Some(engines.clone())).searches;
             Self {
-                worker: Worker::new(store, Some(engines.clone()), inbox, jobs),
+                worker: Worker::new(store, searches, Box::new(complain), inbox, jobs),
                 engines,
                 time,
                 requests: 0,
@@ -1780,7 +1909,7 @@ mod tests {
             self.put(Job::Searched {
                 ticket: self.worker.tickets,
                 turn: self.worker.turns.keys().next().cloned(),
-                report: Some(report(uci)),
+                found: Some(found(uci)),
             });
         }
 
@@ -1912,7 +2041,7 @@ mod tests {
         b.refuse_events(FLAG);
         b.pass(61_000);
         b.searched("e2e4");
-        let expected = refuse(ErrorCode::Unavailable, Some(0)).into();
+        let expected = error(ErrorCode::Unavailable, Some(0));
         assert_eq!(answer.try_recv(), Ok(expected));
     }
 
@@ -2109,7 +2238,8 @@ mod tests {
         assert_eq!(sample(&first.try_recv().unwrap()), (61_000, 60_000));
         // The engine learns what is really left, not what was left when the
         // move came in.
-        let (clock, _) = b.engines.last.lock().unwrap().unwrap().clock.unwrap();
+        let last = b.engines.last.lock().unwrap().clone();
+        let (clock, _) = last.unwrap().clock.unwrap();
         assert_eq!(clock.black_ms, 57_000);
         b.pass(4000);
         let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
@@ -2119,6 +2249,248 @@ mod tests {
         assert_eq!((b.stored_rev(&m), b.stored(&m)), (1, (61_000, 53_000)));
         b.serve();
         assert_eq!((b.stored_rev(&m), b.stored(&m)), (2, (0, 54_000)));
+    }
+
+    #[test]
+    fn practice_points_follow_from_finished_matches() {
+        let folder = Folder::new("practice-points");
+        let mut b = Bench::new(&folder);
+        let machine = |level| json!({"type": "machine", "human_side": "white", "level": level});
+        let opponent = |b: &Bench, m: &str| b.worker.matches[m].opponent().unwrap();
+        // Plays so many moves of each side, the machine at this strength.
+        let moves = |b: &mut Bench, m: &str, count: u64, strength: i32| {
+            let line = "a2a3 a7a6 b2b3 b7b6 c2c3 c7c6 d2d3 d7d6 e2e3 e7e6 f2f3 f7f6";
+            let line: Vec<&str> = line.split(' ').collect();
+            for (n, pair) in line.chunks(2).take(count as usize).enumerate() {
+                let own = json!({"type": "play", "uci": pair[0]});
+                let answer = b.command(m, 2 * n as u64, "white", own);
+                assert_eq!(answer["type"], "receipt", "{answer}");
+                answers(b, m, pair[1], Some(strength));
+            }
+            assert_eq!(b.worker.matches[m].used, Some(Strength::new(strength)));
+        };
+        let newcomer = Rating::default();
+        let mut expected = newcomer;
+
+        // Lost, against the mean of what the machine's moves were played with.
+        let lost = b.create(machine("auto"));
+        assert_eq!(opponent(&b, &lost).rating, newcomer);
+        moves(&mut b, &lost, 5, 500);
+        b.command(&lost, 10, "white", json!({"type": "resign"}));
+        expected = expected.after(Strength::new(500), 0);
+
+        // Won, for the machine's time ran out.
+        let won = b.create(machine("hard"));
+        assert_eq!(opponent(&b, &won).rating, expected);
+        assert!(expected.points() < newcomer.points());
+        moves(&mut b, &won, 5, 900);
+        b.command(&won, 10, "white", json!({"type": "play", "uci": "f2f3"}));
+        b.pass(100_000);
+        b.ask(json!({"type": "get_snapshot", "match_id": won}));
+        assert!(b.worker.matches[&won].finished());
+        expected = expected.after(Strength::new(900), 2);
+
+        // Too short, not finished, between two people: none of these counts.
+        let short = b.create(machine("easy"));
+        moves(&mut b, &short, 4, 100);
+        b.command(&short, 8, "white", json!({"type": "resign"}));
+        let undone = b.create(machine("easy"));
+        moves(&mut b, &undone, 6, 100);
+        for rev in 12..14 {
+            let answer = b.command(&undone, rev, "white", json!({"type": "undo"}));
+            assert_eq!(answer["type"], "receipt", "{answer}");
+        }
+        b.command(&undone, 14, "white", json!({"type": "resign"}));
+        assert!(b.worker.matches[&undone].finished());
+        let open = b.create(machine("easy"));
+        moves(&mut b, &open, 6, 100);
+        let local = b.create(json!({"type": "local"}));
+        b.command(&local, 0, "white", json!({"type": "resign"}));
+        let next = b.create(machine("sovereign"));
+        assert_eq!(opponent(&b, &next).rating, expected);
+        assert_eq!(b.worker.store.rating("somebody else").unwrap(), newcomer);
+        let forgotten = b.engines.forgotten.lock().unwrap().clone();
+        assert_eq!(
+            forgotten,
+            [&lost, &won, &short, &undone, &local].map(String::clone)
+        );
+
+        // A match keeps the points it began with, also after a restart, and goes
+        // on from the last strength.
+        let before = opponent(&b, &open);
+        assert_eq!(before.used, Some(Strength::new(100)));
+        drop(b);
+        let mut b = Bench::new(&folder);
+        for m in [&won, &open, &next] {
+            b.ask(json!({"type": "get_snapshot", "match_id": m}));
+        }
+        assert_eq!(opponent(&b, &open), before);
+        assert_ne!(opponent(&b, &next).seed, before.seed);
+        assert_eq!(opponent(&b, &next).rating, expected);
+
+        // A match that cannot be read any more does not count, but it does not
+        // keep anybody from playing either.
+        b.worker.store.sql(&format!(
+            "UPDATE matches SET settings = 'nonsense' WHERE id = '{won}'"
+        ));
+        let rating = opponent(&b, &open).rating;
+        let after = b.worker.store.rating("me").unwrap();
+        assert_eq!(after, newcomer.after(Strength::new(500), 0));
+        assert_ne!(after, rating);
+
+        // Who deletes a match takes it out of the count.
+        assert!(b.worker.admin(Admin::DeleteMatch(lost)).unwrap());
+        let again = b.create(machine("easy"));
+        assert_eq!(opponent(&b, &again).rating, newcomer);
+    }
+
+    /// The machine's search ends with this move, played at this strength.
+    fn answers(b: &mut Bench, m: &str, uci: &str, strength: Option<i32>) {
+        b.put(Job::Searched {
+            ticket: b.worker.tickets,
+            turn: Some(m.to_owned()),
+            found: Some(Found {
+                used: strength.map(Strength::new),
+                ..found(uci)
+            }),
+        });
+        b.serve_all();
+    }
+
+    #[test]
+    fn an_undone_move_does_not_count_but_is_remembered() {
+        for restart in [false, true] {
+            let folder = Folder::new(&format!("undone-strength-{restart}"));
+            let mut b = Bench::new(&folder);
+            let machine = json!({"type": "machine", "human_side": "white", "level": "auto"});
+            let m = b.create(machine);
+            let line = "a2a3 a7a6 b2b3 b7b6 c2c3 c7c6 d2d3 d7d6 e2e3 e7e6 f2f3 f7f6";
+            let line: Vec<&str> = line.split(' ').collect();
+            for (n, pair) in line.chunks(2).enumerate() {
+                b.command(&m, 2 * n as u64, "white", play(pair[0]));
+                answers(&mut b, &m, pair[1], Some(if n == 5 { 730 } else { 700 }));
+            }
+            let undo = b.command(&m, 12, "white", json!({"type": "undo"}));
+            let history = undo["snapshot"]["history"].as_array().unwrap();
+            assert_eq!(history.len(), 10);
+            if restart {
+                drop(b);
+                b = Bench::new(&folder);
+                b.requests = 1_000;
+                b.ask(json!({"type": "get_snapshot", "match_id": m}));
+            }
+            // What Auto has learnt about the player stays, restart or not.
+            let used = b.worker.matches[&m].opponent().unwrap().used;
+            assert_eq!(used, Some(Strength::new(730)), "restart: {restart}");
+            let end = b.command(&m, 13, "white", json!({"type": "resign"}));
+            assert_eq!(end["type"], "receipt", "{end}");
+            // For the player only the five moves count that they really met.
+            assert_eq!(
+                b.worker.store.rating("me").unwrap(),
+                Rating::default().after(Strength::new(700), 0),
+                "restart: {restart}"
+            );
+        }
+    }
+
+    /// Undoes of one turn and of many, new moves after them, pauses, draw offers
+    /// and restarts, against a list of the moves on the board that this test keeps
+    /// by itself.
+    #[test]
+    fn only_moves_left_on_the_board_count() {
+        let folder = Folder::new("standing-moves");
+        let mut b = Bench::new(&folder);
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut roll = move |sides: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % sides as u64) as usize
+        };
+        let mut expected = Rating::default();
+        let (mut counted, mut taken_back) = (0, 0);
+        for game in 0..60 {
+            // Many commits, and nothing here depends on the disk.
+            b.worker.store.sql("PRAGMA synchronous = OFF");
+            let human = ["white", "black"][game % 2];
+            let machine = json!({"type": "machine", "human_side": human, "level": "auto"});
+            let m = b.create(machine);
+            // For each move on the board what the machine played it with.
+            let mut board: Vec<Option<i32>> = Vec::new();
+            let machine_moves = |b: &mut Bench, board: &mut Vec<Option<i32>>, roll: usize| {
+                if !b.worker.matches[&m].machine_to_move() {
+                    return;
+                }
+                let moves = b.worker.matches[&m].game().legal_moves();
+                // Once in a while an engine that does not say.
+                let strength = (!roll.is_multiple_of(17)).then_some((roll % 2_000) as i32);
+                answers(b, &m, &moves[roll % moves.len()].to_string(), strength);
+                board.push(strength);
+            };
+            machine_moves(&mut b, &mut board, roll(1 << 20));
+            for _ in 0..12 + roll(30) {
+                let at = &b.worker.matches[&m];
+                if at.finished() {
+                    break;
+                }
+                let (rev, moves) = (at.rev, at.game().legal_moves());
+                match roll(12) {
+                    0..=2 => {
+                        for _ in 0..1 + roll(4) {
+                            let rev = b.worker.matches[&m].rev;
+                            let answer = b.command(&m, rev, human, json!({"type": "undo"}));
+                            if answer["type"] == "receipt" {
+                                let left = answer["snapshot"]["history"].as_array().unwrap();
+                                assert!(left.len() < board.len());
+                                taken_back += board.len() - left.len();
+                                board.truncate(left.len());
+                            }
+                        }
+                    }
+                    3 => {
+                        b.command(&m, rev, human, json!({"type": "pause"}));
+                        b.command(&m, rev + 1, human, json!({"type": "resume"}));
+                    }
+                    4 => {
+                        b.command(&m, rev, human, json!({"type": "offer_draw"}));
+                    }
+                    5 => {
+                        drop(b);
+                        b = Bench::new(&folder);
+                        b.worker.store.sql("PRAGMA synchronous = OFF");
+                        b.requests = 1_000_000 * (game as u32 + 1) + 1_000 * rev as u32;
+                        b.ask(json!({"type": "get_snapshot", "match_id": m}));
+                    }
+                    _ => {
+                        let mv = moves[roll(moves.len())].to_string();
+                        let answer = b.command(&m, rev, human, play(&mv));
+                        assert_eq!(answer["type"], "receipt", "{answer}");
+                        board.push(None);
+                        machine_moves(&mut b, &mut board, roll(1 << 20));
+                    }
+                }
+                let at = &b.worker.matches[&m];
+                assert_eq!(at.game().moves().len(), board.len());
+            }
+            let at = &b.worker.matches[&m];
+            if !at.finished() {
+                let rev = at.rev;
+                b.command(&m, rev, human, json!({"type": "resign"}));
+            }
+            let half = match b.worker.matches[&m].game().outcome().unwrap() {
+                Outcome::Draw { .. } => 1,
+                Outcome::Win { winner, .. } if wire::side(winner) == human => 2,
+                Outcome::Win { .. } => 0,
+            };
+            let met: Vec<f64> = board.iter().flatten().map(|&s| f64::from(s)).collect();
+            if board.len() >= 10 && !met.is_empty() {
+                let mean = met.iter().sum::<f64>() / met.len() as f64;
+                expected = expected.after(Strength::new(mean.round() as i32), half);
+                counted += 1;
+            }
+            assert_eq!(b.worker.store.rating("me").unwrap(), expected, "{game}");
+        }
+        assert!(counted > 20 && taken_back > 200, "{counted}, {taken_back}");
     }
 
     /// Time stops being the mover's to lose when their command comes in.
@@ -2200,7 +2572,7 @@ mod tests {
         b.pass(10_000);
         b.worker.step(
             queued,
-            Job::Admin(Admin::DeleteStudy("none".to_owned()), mpsc::channel().0),
+            Job::Admin(Admin::DeleteStudy("none".to_owned()), Box::new(drop)),
         );
         assert_eq!(left(&b, &m), 60_000 - 49_000);
     }
@@ -2288,7 +2660,7 @@ mod tests {
         b.put(Job::Searched {
             ticket,
             turn: Some(id),
-            report: Some(report("e2e4")),
+            found: Some(found("e2e4")),
         });
         b.pass(1000);
         b.serve();
@@ -2554,7 +2926,7 @@ mod tests {
         }
         let nobody = || {
             let seats = Admin::Seats(m.clone(), "nobody".to_owned(), None);
-            Job::Admin(seats, mpsc::channel().0)
+            Job::Admin(seats, Box::new(drop))
         };
         for _ in 0..MAX_ADMIN_WAITING {
             b.put(nobody());
@@ -2574,7 +2946,7 @@ mod tests {
         b.put(Job::Searched {
             ticket: 0,
             turn: Some(m.clone()),
-            report: None,
+            found: None,
         });
         b.pass(20_000);
         b.serve();
@@ -2598,7 +2970,7 @@ mod tests {
             b.pass(5000);
             let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
             let seats = Admin::Seats(m.clone(), "guest".to_owned(), then);
-            b.put(Job::Admin(seats, mpsc::channel().0));
+            b.put(Job::Admin(seats, Box::new(drop)));
             let answer = b.queue_as("guest", command_body(&m, 0, "white", play("e2e4")));
             b.pass(20_000);
             b.serve();
@@ -2611,7 +2983,7 @@ mod tests {
         let m = b.create(json!({"type": "local"}));
         b.pass(5000);
         let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
-        let gone = Job::Admin(Admin::DeleteMatch(m.clone()), mpsc::channel().0);
+        let gone = Job::Admin(Admin::DeleteMatch(m.clone()), Box::new(drop));
         b.put(gone);
         let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
         b.pass(20_000);
@@ -2708,7 +3080,7 @@ mod tests {
                 let actor = ["me", "me", "me", "guest"][roll(4)];
                 if faulty && roll(12) == 0 {
                     let gone = Admin::DeleteMatch(id.clone());
-                    b.put(Job::Admin(gone, mpsc::channel().0));
+                    b.put(Job::Admin(gone, Box::new(drop)));
                     continue;
                 }
                 if roll(8) == 0 {
@@ -2719,7 +3091,7 @@ mod tests {
                         Some(Seats::only(Side::Black)),
                     ][roll(4)];
                     let seats = Admin::Seats(id.clone(), actor.to_owned(), seats);
-                    b.put(Job::Admin(seats, mpsc::channel().0));
+                    b.put(Job::Admin(seats, Box::new(drop)));
                     continue;
                 }
                 if roll(6) == 0 {
@@ -2732,9 +3104,12 @@ mod tests {
                     b.put(Job::Searched {
                         ticket,
                         turn: Some(id.clone()),
-                        report: Some(Report {
-                            best,
-                            ..report("e2e4")
+                        found: Some(Found {
+                            report: Report {
+                                best,
+                                ..found("e2e4").report
+                            },
+                            used: None,
                         }),
                     });
                     continue;
@@ -2851,7 +3226,7 @@ mod tests {
         b.put(Job::Searched {
             ticket: cancelled,
             turn: Some(m.clone()),
-            report: Some(report("e7e5")),
+            found: Some(found("e7e5")),
         });
         b.pass(20_000);
         b.serve();
@@ -2927,7 +3302,8 @@ mod tests {
         b.pass(5000);
         let _ = b.queue(json!({"type": "get_study", "study_id": "none"}));
         let (done, failed) = mpsc::channel();
-        b.put(Job::Admin(admin(&m), done));
+        let done = move |result| drop(done.send(result));
+        b.put(Job::Admin(admin(&m), Box::new(done)));
         let mv = b.queue(command_body(&m, 0, "white", play("e2e4")));
         b.pass(20_000);
         b.serve();
@@ -3090,6 +3466,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_operator_hears_of_every_failure_once() {
+        let folder = Folder::new("log");
+        let mut b = Bench::new(&folder).without_checkpoints();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let log = heard.clone();
+        b.worker.log = Box::new(move |e| {
+            log.lock().unwrap().push(e.to_string());
+            panic!("on purpose: a bad log must not take the Host down");
+        });
+        let heard = || std::mem::take(&mut *heard.lock().unwrap());
+        let m = b.create(json!({"type": "local"}));
+        let other = b.create(json!({"type": "local"}));
+        // A refusal is nothing to tell the operator.
+        assert_eq!(
+            b.command(&m, 7, "white", play("e2e4"))["code"],
+            "stale_revision"
+        );
+        assert!(heard().is_empty());
+
+        let full = ["database: disk full"];
+        b.refuse_events("NEW.reason IS NULL");
+        let answer = b.command(&m, 0, "white", play("e2e4"));
+        assert_eq!(
+            (&answer["code"], &answer["current_rev"]),
+            (&json!("unavailable"), &json!(0))
+        );
+        assert_eq!(heard(), full);
+        let answer = b.ask(settings(json!({"type": "local"}), "casual_v1"));
+        assert_eq!(answer["code"], "unavailable");
+        assert_eq!(heard(), full);
+        b.accept_events();
+
+        b.refuse_events(FLAG);
+        b.pass(61_000);
+        let now = b.worker.catch_up();
+        b.worker.flag(&m, now);
+        assert_eq!(heard(), full);
+        b.accept_events();
+
+        // A match that cannot be read, for a hint and for everything else.
+        b.worker.matches.remove(&other);
+        b.worker
+            .store
+            .sql("UPDATE events SET reason = 'nonsense' WHERE rev = 0");
+        let hint = json!({"type": "hint", "match_id": other, "expected_rev": 0,
+                          "as_side": "white"});
+        for message in [hint, json!({"type": "get_snapshot", "match_id": other})] {
+            assert_eq!(b.ask(message)["code"], "unavailable");
+            assert_eq!(heard().len(), 1);
+        }
+    }
+
     /// The correction may fail too. Then it is tried again a second later, not
     /// at the next checkpoint, and without waiting for another command.
     #[test]
@@ -3147,7 +3576,7 @@ mod tests {
             let _ = b.queue(look);
             let _ = b.queue(untimed);
             let seats = Admin::Seats(m.clone(), "me".to_owned(), None);
-            b.put(Job::Admin(seats, mpsc::channel().0));
+            b.put(Job::Admin(seats, Box::new(drop)));
             let _ = b.queue(command_body(&m, 0, "white", play("e2e4")));
             b.pass(20_000);
             b.serve();
@@ -3296,9 +3725,12 @@ mod tests {
                         let job = Job::Searched {
                             ticket: *ticket,
                             turn: Some(ids[1].clone()),
-                            report: Some(Report {
-                                best,
-                                ..report("e2e4")
+                            found: Some(Found {
+                                report: Report {
+                                    best,
+                                    ..found("e2e4").report
+                                },
+                                used: None,
                             }),
                         };
                         b.put(job);

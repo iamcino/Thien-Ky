@@ -43,7 +43,7 @@ const trial = {
     if (!(again.snapshot.clock.sample_seq > before.clock.sample_seq)) throw Error('sample_seq went back');
     await again.command('white', {type: 'undo'});
     same(again.snapshot.history.length, 1, 'undo');
-    same((await again.requestHint()).code, 'unavailable', 'no engine yet');
+    same((await again.requestHint()).type, 'hint', 'a hint from the engine');
     await again.command('black', {type: 'resign'});
     same(again.snapshot.outcome.reason, 'resignation', 'resign');
     const pgn = await ask(host, 'export_pgn', {match_id: id, expected_rev: again.snapshot.rev});
@@ -51,6 +51,35 @@ const trial = {
     same([study.type, (await ask(host, 'get_study', {study_id: study.study_id ?? study.study?.study_id})).type], ['imported_study', 'study'], 'study');
     await host.close();
     return {notes: host.notes};
+  },
+  // The real engine behind the Host's search seam, in its own Worker.
+  async machine() {
+    const host = await open(), seen = {}, answers = [];
+    for (const level of ['easy', 'medium', 'hard', 'auto', 'sovereign']) for (const human of ['white', 'black']) {
+      const c = new MatchClient(host.exchange);
+      await c.create({...settings(20000), mode: {type: 'machine', human_side: human, level}});
+      for (let n = 0; n < 4 && !c.snapshot.outcome; n++) {
+        for (const end = performance.now() + 15000; c.snapshot.side_to_move !== human && !c.snapshot.outcome;) {
+          if (performance.now() > end) throw Error(`${level} ${human}: no move`);
+          const t = performance.now(); await c.poll(); answers.push(performance.now() - t); await sleep(10);
+        }
+        if (c.snapshot.outcome) break;
+        const legal = c.snapshot.legal_moves, r = await c.command(human, {type: 'play', uci: legal[(n * 7 + 3) % legal.length]});
+        if (r.type !== 'receipt') throw Error(JSON.stringify(r));
+      }
+      seen[`${level} ${human}`] = c.snapshot.history.length;
+      if (!c.snapshot.outcome) await c.command(human, {type: 'resign'});
+    }
+    // An undo ends a search that would go on for seconds.
+    const c = new MatchClient(host.exchange);
+    await c.create({...settings(600000), mode: {type: 'machine', human_side: 'white', level: 'sovereign'}});
+    await c.command('white', {type: 'play', uci: 'e2e4'}); await sleep(200);
+    await c.command('white', {type: 'undo'});
+    await sleep(300); await c.poll();
+    same([c.snapshot.rev, c.snapshot.history.length], [2, 0], 'undone while it was thinking');
+    await host.close();
+    same(host.notes, [], 'nothing to complain about');
+    return {seen, slowest_answer_ms: +Math.max(...answers).toFixed(1)};
   },
   // The Host ends a game by itself when time is up, without any message.
   async flag() {

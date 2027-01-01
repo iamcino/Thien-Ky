@@ -104,6 +104,12 @@ impl Rig {
         self.host = Some(Host::with_time(&path, self.engines.clone(), self.time.clone()).unwrap());
     }
 
+    /// Closes the Host for good. The files stay as long as the folder is kept.
+    pub fn close(self) -> Folder {
+        drop(self.host);
+        self.folder
+    }
+
     pub fn path(&self) -> &Path {
         &self.folder.0
     }

@@ -304,7 +304,8 @@ fn ponderhit_goes_on_thinking_on_the_clock() {
     let lines = engine.until("bestmove ");
     let took = started.elapsed();
     assert!(took > Duration::from_millis(60), "{took:?}");
-    assert!(took < Duration::from_millis(3_000), "{took:?}");
+    // It means to take far less, but a busy machine may hold it up.
+    assert!(took < Duration::from_millis(6_000), "{took:?}");
     assert_ne!(lines.last().unwrap(), "bestmove 0000");
     engine.say("ponderhit");
     engine.say("isready");

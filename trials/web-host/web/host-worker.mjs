@@ -4,7 +4,9 @@
 const FILES = ['thien-ky.sqlite', 'thien-ky.sqlite-wal', 'thien-ky.sqlite-journal'];
 const FOLDER = 'thien-ky-host';
 
-let host, handles, there, timer;
+let host, handles, there, timer, wasm;
+// One Worker for the engine; ending it is how a search is cancelled.
+let engine = null, thinking = 0;
 const memory = (at, len) => new Uint8Array(host.memory.buffer, at, len);
 const text = (at, len) => new TextDecoder().decode(memory(at, len));
 const attempt = (action) => { try { action(); return 0; } catch (e) { note(e); return 1; } };
@@ -17,6 +19,13 @@ const imports = {
     random: (at, len) => crypto.getRandomValues(memory(at, len)),
     answer: (at, len) => postMessage({type: 'answer', text: text(at, len)}),
     complain: (at, len) => note(text(at, len)),
+    search: (id, at, len) => {
+      engine ??= startEngine();
+      thinking++;
+      engine.postMessage({type: 'think', id, ask: text(at, len)});
+    },
+    cancel: () => { engine?.terminate(); engine = null; thinking = 0; },
+    found: () => { throw Error('not here'); },
   },
   files: {
     // An empty file counts as missing: OPFS cannot create or delete one without
@@ -58,7 +67,23 @@ function why(e) {
   return 'storage_blocked'; // SecurityError, or a browser without OPFS
 }
 
+function startEngine() {
+  const worker = new Worker(new URL('./engine-worker.mjs', import.meta.url), {type: 'module'});
+  worker.postMessage({type: 'open', module: wasm});
+  worker.onmessage = guarded(({data}) => {
+    if (data.type === 'note') return note(data.text);
+    if (worker !== engine || !host) return;
+    thinking--;
+    const bytes = new TextEncoder().encode(data.found), at = host.room(bytes.length);
+    memory(at, bytes.length).set(bytes);
+    host.searched(data.id, at, bytes.length);
+    pump();
+  });
+  return worker;
+}
+
 async function open(module) {
+  wasm = module;
   try { handles = await openFiles(); }
   catch (e) { note(e); return postMessage({type: 'refused', why: why(e)}); }
   there = handles.map((handle) => handle.getSize() > 0);
@@ -95,6 +120,7 @@ onmessage = ({data}) => {
     guarded(() => host.close())();
     clearTimeout(timer);
     for (const handle of handles) handle.close();
+    engine?.terminate(); engine = null;
     host = null;
     postMessage({type: 'closed'});
   }

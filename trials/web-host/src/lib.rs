@@ -3,10 +3,11 @@
 //! The Host is shared source, not a copy. This file only carries messages in
 //! and out and gives SQLite its files, see `files.rs`.
 mod files;
+mod searches;
 
 use std::{cell::RefCell, path::Path, sync::Arc, time::Duration};
 
-use tk_host::{Host, Pump, Time};
+use tk_host::{Host, Pump, Setup, Time};
 
 /// Whoever may use this browser profile holds both seats of a local match.
 const ACTOR: &str = "local";
@@ -16,6 +17,9 @@ mod js {
     extern "C" {
         /// `performance.now()`.
         pub fn now_ms() -> f64;
+        pub fn search(id: f64, text: *const u8, len: usize);
+        pub fn cancel(id: f64);
+        pub fn found(text: *const u8, len: usize);
         pub fn answer(text: *const u8, len: usize);
         pub fn complain(text: *const u8, len: usize);
         /// `crypto.getRandomValues()`.
@@ -84,7 +88,12 @@ pub extern "C" fn open() -> u32 {
         complain(&e);
         return 0;
     }
-    match Host::without_thread(Path::new(files::DATABASE), None, Arc::new(Performance)) {
+    let setup = Setup {
+        time: Arc::new(Performance),
+        searches: Some(Arc::new(searches::Elsewhere)),
+        log: Box::new(|e| complain(&format!("log: {e}"))),
+    };
+    match Host::without_thread(Path::new(files::DATABASE), setup) {
         Ok((host, pump)) => {
             HOST.set(Some(host));
             PUMP.set(Some(pump));

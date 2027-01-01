@@ -6,8 +6,6 @@ on:
 permissions:
   contents: read
   actions: read
-env:
-  MATCH_CLIENT: 3db75aea7403463ada9c068c5cf909df5b81a631
 jobs:
   linux:
     name: Chrome and Firefox
@@ -25,14 +23,15 @@ jobs:
           cargo +1.101.0 build --locked --release -p tk-engine --example web --target wasm32-unknown-unknown
           cp target-web/wasm32-unknown-unknown/release/tk_web_host_trial.wasm built/host.wasm
           cp target/wasm32-unknown-unknown/release/examples/web.wasm built/engine.wasm
-          git fetch --depth 1 origin "$MATCH_CLIENT"
-          git show "$MATCH_CLIENT:clients/web/match-client.mjs" > built/match-client.mjs
+          cp clients/web/match-client.mjs built/
           ls -l built
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: web-host-trial
           path: built/
           retention-days: 3
+      - name: Node, with files in place of OPFS
+        run: node trials/web-host/run-node.mjs built/host.wasm
       - name: Chrome
         if: always()
         run: |

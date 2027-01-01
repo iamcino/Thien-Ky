@@ -14,7 +14,7 @@ const visit = (run, data) => {
   if (data) url.searchParams.set('data', JSON.stringify(data));
   spawn(open, [...flags, url.href], {stdio: 'ignore', detached: true}).unref();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error(`no report from ${run}`)), 60000);
+    const timer = setTimeout(() => reject(Error(`no report from ${run}`)), 120000);
     arrived = (report) => { clearTimeout(timer); console.log(JSON.stringify(report).slice(0, 1500)); resolve(report); };
   });
 };
@@ -22,7 +22,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stop = async () => { try { execSync(kill, {stdio: 'ignore'}); } catch {} await sleep(2000); };
 let code = 0;
 try {
-  const alone = await visit('flow,flag,speed,engine');
+  const alone = await visit('flow,flag,speed,engine,machine');
   await stop();
   const left = (await visit('leave')).leave;
   const second = await visit('hold');

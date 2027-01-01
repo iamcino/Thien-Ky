@@ -22,6 +22,7 @@ const command = (match_id, rev, uci) => ({version: 1, type: 'command', request_i
 const checks = {
   async flow(profile) { const b = await browser(profile), p = await b.tab(); await on(p, 'flow'); await b.context.close(); },
   async flag(profile) { const b = await browser(profile), p = await b.tab(); await on(p, 'flag'); await b.context.close(); },
+  async machine(profile) { const b = await browser(profile), p = await b.tab(); const s = await on(p, 'machine'); await b.context.close(); return s; },
   async speed(profile) { const b = await browser(profile), p = await b.tab(); const s = await on(p, 'speed'); await b.context.close(); return s; },
   async engine(profile) { const b = await browser(profile), p = await b.tab(); const s = await on(p, 'engine'); await b.context.close(); return s; },
   async two_tabs(profile) {

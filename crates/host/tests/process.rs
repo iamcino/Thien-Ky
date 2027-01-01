@@ -122,8 +122,6 @@ fn skips_what_it_cannot_answer_and_closes_cleanly() {
     program.write(&"x".repeat(5_000_000));
     program.write(r#"{"version":3,"type":"nothing","request_id":"bad"}"#);
     assert_eq!(program.read()["code"], "invalid_request");
-    let machine = message("m", create(machine("white", "auto"), plain(), Value::Null));
-    assert_eq!(program.call(&machine)["code"], "unavailable");
 
     // Input may end right after the last request.
     for n in 0..20 {
@@ -218,5 +216,92 @@ fn a_client_that_stops_reading_does_not_stop_the_host() {
         (&s["rev"], &s["outcome"]["reason"]),
         (&json!(1), &json!("timeout"))
     );
+    program.kill();
+}
+
+/// Real clocks, short enough that the machine would lose on time if it did not
+/// look at them.
+#[test]
+fn the_machine_plays_every_level_on_a_real_clock() {
+    std::thread::scope(|scope| {
+        for level in ["easy", "medium", "hard", "auto", "sovereign"] {
+            for (human, first) in [("white", 0), ("black", 1)] {
+                scope.spawn(move || {
+                    let folder = Folder::new();
+                    let mut program = Program::start(&folder.db());
+                    let time = json!({"initial_ms": 15_000, "increment_ms": 0});
+                    let body = create(machine(human, level), plain(), time);
+                    let m = id(&program.call(&message("c", body)));
+                    let moves = quiet_game(24);
+                    let mut asked = 0;
+                    let mut reach = |program: &mut Program, plies: usize| loop {
+                        asked += 1;
+                        let read = json!({"type": "get_snapshot", "match_id": m});
+                        let s = program.call(&message(&format!("g{asked}"), read));
+                        let s = s["snapshot"].clone();
+                        let over = s["outcome"].is_object();
+                        assert_ne!(s["outcome"]["reason"], "timeout", "{level} {human}");
+                        if over || s["history"].as_array().unwrap().len() >= plies {
+                            return s;
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    };
+                    let mut s = reach(&mut program, first);
+                    for n in 0..12 {
+                        // Playing like this, one is mated soon.
+                        if s["outcome"].is_object() {
+                            break;
+                        }
+                        // Any legal move will do; the list tells which are.
+                        let legal: Vec<&str> = s["legal_moves"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|mv| mv.as_str().unwrap())
+                            .collect();
+                        let uci = moves
+                            .split(' ')
+                            .find(|uci| legal.contains(uci))
+                            .unwrap_or(legal[0]);
+                        let command = command_body(&m, rev(&s), human, play(uci));
+                        let answer = program.call(&message(&format!("p{n}"), command));
+                        assert_eq!(answer["type"], "receipt", "{answer}");
+                        s = reach(&mut program, first + 2 * (n + 1));
+                    }
+                    program.kill();
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn a_host_killed_while_the_machine_thinks_lets_it_move_once() {
+    let folder = Folder::new();
+    let mut program = Program::start(&folder.db());
+    let body = create(machine("white", "sovereign"), plain(), minutes(1, 0));
+    let m = id(&program.call(&message("c", body)));
+    let command = message("p", command_body(&m, 0, "white", play("e2e4")));
+    let receipt = program.call(&command);
+    std::thread::sleep(Duration::from_millis(200));
+    program.kill();
+
+    let mut program = Program::start(&folder.db());
+    let mut asked = 0;
+    let mut look = |program: &mut Program| {
+        asked += 1;
+        let read = json!({"type": "get_snapshot", "match_id": m});
+        program.call(&message(&format!("g{asked}"), read))["snapshot"].clone()
+    };
+    let mut s = look(&mut program);
+    assert_eq!((rev(&s), &s["side_to_move"]), (1, &json!("black")));
+    while rev(&s) == 1 {
+        std::thread::sleep(Duration::from_millis(5));
+        s = look(&mut program);
+    }
+    assert_eq!(program.call(&command), receipt);
+    std::thread::sleep(Duration::from_millis(200));
+    let s = look(&mut program);
+    assert_eq!((rev(&s), &s["side_to_move"]), (2, &json!("white")));
     program.kill();
 }
