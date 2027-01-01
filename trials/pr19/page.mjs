@@ -28,9 +28,14 @@ const tests = {
     const tx = open.result.transaction('s', 'readwrite', {durability: 'strict'});
     return {durability: String(tx.durability), secure: isSecureContext, locks: !!navigator.locks};
   },
-  async smoke() {
+  fixed: () => tests.smoke('/trials/pr19/fixed/journal-smoke.html'),
+  async busy_fixed() {
+    const {openLocalBrowserSession} = await import('./fixed/browser-session.mjs');
+    return tests.busy(openLocalBrowserSession);
+  },
+  async smoke(src = '/clients/web/journal-smoke.html') {
     const frame = document.createElement('iframe');
-    frame.src = '/clients/web/journal-smoke.html'; document.body.append(frame);
+    frame.src = src; document.body.append(frame);
     for (let n = 0; n < 1000; n++) {
       const text = frame.contentDocument?.querySelector('#result')?.textContent ?? '';
       if (/^(PASS|FAIL)/.test(text)) return text;
@@ -53,14 +58,14 @@ const tests = {
     return seen;
   },
   // The page is left while the session writes its journal. Only the event is made up.
-  async busy() {
-    const session = await openLocalBrowserSession(ACTOR, openReal);
+  async busy(open = openLocalBrowserSession) {
+    const session = await open(ACTOR, openReal);
     await session.client.create(settings);
     const within = (what) => Promise.race([what.then((x) => x?.type ?? 'done', (e) => `${e.name}: ${e.message}`), sleep(5000).then(() => 'nothing within 5 s')]);
     const command = session.client.command('white', {type: 'play', uci: 'e2e4'});
     dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
     const [move, close] = await Promise.all([within(command), within(session.close())]);
-    const next = await within(openLocalBrowserSession(ACTOR, openReal).then(async (s) => { await s.close(); }));
+    const next = await within(open(ACTOR, openReal).then(async (s) => { await s.close(); }));
     return {move, close, next};
   },
   async top() { location.href = '/trials/pr19/marked-smoke.html'; await sleep(60_000); },
