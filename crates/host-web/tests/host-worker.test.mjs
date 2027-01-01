@@ -91,7 +91,6 @@ test('every call gets its own answer', async () => {
   const pgn = `[Event "Thiên Kỳ ♞"]\n\n1. e4 {đẹp} e5 *\n`;
   const study = await h.ask('import_pgn', {pgn});
   assert.equal(study.type, 'imported_study', JSON.stringify(study));
-  assert.equal((await h.ask('hint', {match_id: m, expected_rev: 1, as_side: 'black'})).code, 'unavailable', 'no engine yet');
   assert.deepEqual(h.notes, []);
   h.close();
 });

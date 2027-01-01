@@ -15,6 +15,10 @@ mod host {
         pub fn random(to: *mut u8, len: usize);
         pub fn answer(call: u32, from: *const u8, len: usize);
         pub fn complain(from: *const u8, len: usize);
+        pub fn search(id: u32, key: *const u8, key_len: usize, from: *const u8, len: usize) -> i32;
+        pub fn cancel(id: u32);
+        pub fn forget(key: *const u8, key_len: usize);
+        pub fn found(from: *const u8, len: usize);
     }
 }
 
@@ -45,6 +49,26 @@ pub fn answer(call: u32, text: &str) {
 /// Something for the console.
 pub fn complain(text: &str) {
     unsafe { host::complain(text.as_ptr(), text.len()) }
+}
+
+/// Hands a search to the engine's Worker for `key`. `false` if none is free.
+pub fn search(id: u32, key: &str, ask: &str) -> bool {
+    unsafe { host::search(id, key.as_ptr(), key.len(), ask.as_ptr(), ask.len()) == 1 }
+}
+
+/// Ends this search at once.
+pub fn cancel(id: u32) {
+    unsafe { host::cancel(id) }
+}
+
+/// The engine's Worker for `key` is of no use any more.
+pub fn forget(key: &str) {
+    unsafe { host::forget(key.as_ptr(), key.len()) }
+}
+
+/// In the engine's Worker: the result of the search it was asked for.
+pub fn found(text: &str) {
+    unsafe { host::found(text.as_ptr(), text.len()) }
 }
 
 /// Why a file could not be written.
