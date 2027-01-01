@@ -136,6 +136,24 @@ const tests = {
     report.created = (await s.client.create(settings)).type; await s.close();
     return {...report, steps, other_page: sessionStorage.arrived};
   },
+  // Which part of it matters: `v` names what is left out.
+  async away_less() {
+    if (sessionStorage.arrived) return {back: 'loaded anew'};
+    const less = new Set((query.get('v') ?? '').split('.'));
+    let client, host;
+    if (less.has('session')) {
+      host = await openReal(ACTOR);
+      if (!less.has('create')) await host.exchange({...request, request_id: crypto.randomUUID()});
+      if (!less.has('close')) addEventListener('pagehide', () => host.close());
+    } else {
+      const old = await openLocalBrowserSession(ACTOR, () => openReal(ACTOR));
+      if (!less.has('create')) await old.client.create(settings);
+    }
+    const back = new Promise((resolve) => addEventListener('pageshow', (e) => { if (e.persisted) resolve(); }));
+    await sleep(500); location.href = `/trials/pr19/page.html?keep&run=${less.has('other') ? 'plain' : 'arrive'}&turn=${turn}`;
+    await back; return {back: 'kept alive'};
+  },
+  async plain() { step('plain'); sessionStorage.arrived = '1'; setTimeout(() => history.back(), 1000); await sleep(60_000); },
   // Parts of it: the session with a Worker of no account, and the Host alone.
   async away_raw() { return tests.away_with(async () => {
     const worker = new Worker('raw-worker.mjs', {type: 'module'}), ask = (what) => new Promise((done) => { worker.onmessage = done; worker.postMessage(what); });
