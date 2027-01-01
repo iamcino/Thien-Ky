@@ -1,0 +1,28 @@
+[package]
+name = "tk-host-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# The tests are in `tests/`, and JavaScript runs them.
+test = false
+doctest = false
+
+# Only the browser needs any of this. Elsewhere the crate is empty.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+# No code of its own here: this is how SQLite gets into tk-host for the browser.
+rusqlite = { version = "0.44", default-features = false, features = ["ffi-sqlite-wasm-rs"] }
+sqlite-wasm-rs = { version = "=0.7.1", default-features = false }
+tk-host = { path = "../host" }
+
+# The workspace forbids `unsafe`. Nothing can be handed to or from JavaScript
+# without it, so this crate allows it where that happens: in `js.rs`, and for
+# the names of exported functions.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"

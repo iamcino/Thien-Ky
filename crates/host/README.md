@@ -20,7 +20,7 @@ Nơi không có luồng, như trình duyệt: `Host::without_thread(path, setup)
 - Gọi `pump.run()` sau mỗi request, mỗi search xong, và khi hết số thời gian mà lần gọi trước trả về. Mọi câu trả lời chạy bên trong `run()`. Không gọi thì Host đứng yên, kể cả đồng hồ; lệnh vẫn được xét theo lúc nó đến.
 - Chỉ dùng các hàm trả lời bằng callback: `submit`, `submit_wire`, `submit_seats`, `submit_match_deletion`, `submit_study_deletion`. `handle`, `set_seats` và hai hàm xóa đứng chờ kết quả, nên gọi ở đây sẽ chờ mãi.
 - `Searches::start` giao thế cờ cho nơi khác nghĩ và trả về cách hủy. Kết quả đưa lại qua `Done::found`; `Done` bị bỏ thì tính là search hỏng, nên một search bị mất không làm ván đứng.
-- Đóng: bỏ `Host` rồi gọi `run()` thêm một lần, nó trả `None` khi đã ghi xong và nhả file.
+- Đóng: bỏ `Host` rồi gọi `run()` thêm một lần, nó trả `None` khi đã ghi xong và nhả file. Sắp bị tắt mà không kịp đóng thì gọi `pump.save_clocks()` để ghi đồng hồ ngay, rồi vẫn gọi `run()` như thường.
 
 Ngoài tiến trình: `tk-host --db FILE`, mỗi dòng một message JSON qua stdin/stdout. Ai mở tiến trình là chủ duy nhất. Dòng không trả lời được trên wire thì báo ở stderr. Client không đọc stdout thì Host vẫn chạy đồng hồ, chỉ thôi nhận thêm request khi có 256 câu trả lời chưa được đọc; vì thế ở đây không ai nhận `busy` do hàng đợi đầy. Request kiểu Rust chịu đúng các giới hạn của wire, sai thì trả `invalid_request`. Mỗi file DB chỉ một Host mở được; đường dẫn rỗng hoặc `:memory:` bị từ chối vì không giữ được gì.
 
