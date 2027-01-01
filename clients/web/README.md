@@ -54,10 +54,7 @@ MatchClient (match-client.mjs)
   trước lần exchange đầu tiên có thể bỏ lệnh không cần clear.
   Sau exchange, lỗi clear giữ lại ID để replay an toàn. Lúc khởi động gọi
   `restorePending()` trước mở/tạo ván, nếu có command khôi phục thì có thể
-  poll rồi retry; create chưa có match_id thì retry trực tiếp. Test journal
-  dùng RAM hoặc file tạm; **chưa chọn/triển khai IndexedDB và single-writer
-  lock**, không tuyên bố durable browser DB hoặc chống nhiều tab. Không cất
-  credential/identity trong payload.
+  poll rồi retry; create chưa có match_id thì retry trực tiếp. Test journal dùng RAM/file tạm và browser adapter mới (xem mục dưới). Không cất credential/identity trong payload.
 - `LatestWorker` là primitive internal (không thêm wire field): Stop hủy
   instance ngay bằng terminate, không đợi search đồng bộ trả lời/cancel
   message. Stop/Retry cùng rev vẫn có search_id khác nhau. Bỏ event từ
@@ -89,12 +86,64 @@ python -m http.server 8769 --bind 127.0.0.1
   bỏ receipt sau khi commit, lưu journal, tắt Host/presenter, mở lại, poll
   và replay cùng ID (history không nhân đôi); thêm ván 60 giây mất receipt,
   chờ 3 giây rồi retry trước poll, không cấp lại clock cũ; e7e5, review, pause/resume,
-  reopen clock sample, undo, resign. Machine/hint unavailable đúng với
-  main hiện tại (B chưa nối engine). Không phải Web Host thật hay luật thay thế.
+  reopen clock sample, undo, resign. Từ PR #17, native Host CLI đã nối engine; machine/hint phải trả receipt/hint khi có engine (test cũng chấp nhận unavailable cho checkout cũ không nối engine). Không phải Web Host thật hay luật thay thế.
 - Chromium 158.0.8127.0 thật trên localhost: Worker bận đồng bộ, Stop/Retry
   trả kết quả của lần mới; UI event loop vẫn tick, clock browser monotonic.
   Không dùng search engine giả làm bằng chứng engine. Browser page là smoke
   test only, không demo/game/deploy.
 - Linux/Windows Foundation CI thêm client tests và chạy chính native Host.
-  Chưa nghiệm thu Web WASM Host/engine thật, UI V16 kết nối, IndexedDB,
+  Chưa nghiệm thu Web WASM Host/engine thật, UI V16 kết nối,
   mobile/native GPU hoặc FPS; chưa đóng A1-17/A3.
+
+
+## A3 browser outbox / Nhật ký lệnh Web (01/01/2027)
+
+`openBrowserJournal(actorKey)` acquires the origin-wide exclusive Web Lock
+`thien-ky-local-host-writer-v1` with ifAvailable; a second tab gets an explicit
+busy error. The actor key is a stable, non-secret identifier supplied by the
+local Host adapter, not a user credential or authority. A foreign actor cannot
+open/read/clear a pending record. The adapter must acquire **before** opening
+local Host, pass `lease.journal` to MatchClient, call `restorePending()` before
+open/create and keep the same actor across reload. On unresolved replay, retain
+the exact ID/payload; after a successful receipt, fresh poll enables input.
+Do not allow a new match or background Host worker to bypass the lease.
+`openLocalBrowserSession(actorKey, openHost)` wraps this lifecycle: acquire before
+Host factory, restore pending before returning the client, reject new exchanges
+on shutdown, close adapter before releasing lease. A failed adapter shutdown
+retains the lock; retry close or shut down the tab. The injected B adapter must
+validate wire v1, bind actor, guarantee finite timeouts and terminate/settle
+pending exchanges on close. No browser Host implementation is implied.
+
+- Single record, IndexedDB transaction `durability:'strict'`; successful
+  save/clear resolves only after transaction completion, atomic failure aborts.
+  Save same JSON payload is idempotent; a different payload (even same ID) is
+  rejected. Clear requires matching ID, absent record is a no-op. No credentials.
+- Multiple tabs: lock is origin-wide, not a time-based lease; browser releases
+  it when the owning page dies. Reload recovers persisted outbox. Browser must
+  support secure context, Web Locks, IndexedDB and strict durability;
+  fail closed if unavailable, not localStorage or memory fallback.
+- Shutdown: stop scheduling/polling, await all in-flight exchanges or terminate
+  the Host worker and reject pending calls, **then** await `lease.close()`.
+  Close drains ongoing IndexedDB transactions; it does not itself stop Host
+  or ensure exchange lifecycle. A tab without the lease must not open a
+  competing local Host. Host must still provide authoritative persistence and
+  idempotent receipt replay; this module is not Host storage/auth.
+- Quota/blocked storage, browser eviction/private-mode policy, physical power
+  loss, non-Chromium devices and real browser Host integration remain separate
+  gates. No cross-device or online coordination. Prefer same-origin HTTPS
+  (localhost for development).
+
+```sh
+python -m http.server 8772 --bind 127.0.0.1
+# isolated browser profile; http://127.0.0.1:8772/clients/web/journal-smoke.html
+# Test-only Playwright (pinned lockfile, no runtime npm dependency):
+npm ci --prefix clients/web --ignore-scripts
+clients/web/node_modules/.bin/playwright install chromium
+node clients/web/journal-tab-probe.mjs http://127.0.0.1:8772
+# TK_PLAYWRIGHT / TK_CHROMIUM_PACKAGE can point to installed tooling.
+```
+
+Foundation CI adds a Linux Chromium job for this same entry point.
+Browser smoke uses a real IDB transaction and Web Lock, not an in-memory
+mock. Two-page probe checks exclusion, abrupt tab close without explicit
+release, and reload recovery of exact request. Test-only fixture; no gameplay.
