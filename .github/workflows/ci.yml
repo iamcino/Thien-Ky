@@ -90,3 +90,29 @@ jobs:
         run: cargo +1.101.0 build --locked --release -p tk-engine --example web --target wasm32-unknown-unknown
       - name: Execute real WebAssembly in Node
         run: node crates/engine/examples/web.mjs target/wasm32-unknown-unknown/release/examples/web.wasm
+  browser-journal:
+    name: Browser journal (${{ matrix.browser }})
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    needs: [guard-fixtures]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned test-only browser runner
+        run: npm ci --prefix clients/web --ignore-scripts --no-audit --no-fund
+      - name: Install browser for Playwright
+        run: clients/web/node_modules/.bin/playwright install --with-deps ${{ matrix.browser }}
+      - name: Real IndexedDB, Web Locks, multi-tab and reload
+        env:
+          TK_BROWSER: ${{ matrix.browser }}
+        run: |
+          python3 -m http.server 8772 --bind 127.0.0.1 > /tmp/tk-http.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8772/clients/web/journal-smoke.html > /dev/null
+          node clients/web/journal-tab-probe.mjs http://127.0.0.1:8772
