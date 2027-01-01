@@ -41,7 +41,7 @@ class BrowserHost {
   /// One wire v1 request, one answer. Rejects if nobody can know what became of
   /// it: send the very same request again. After a crash that starts the Host
   /// anew, from what it had stored.
-  async exchange(request) {
+  exchange = async (request) => {
     const text = JSON.stringify(request);
     if (this.#closing) throw Error('the Host is closed');
     await (this.#ready ?? this.#start());
@@ -53,7 +53,7 @@ class BrowserHost {
       this.#waiting.set(call, {resolve: settle(resolve), reject: settle(reject)});
       this.#worker.postMessage({type: 'message', call, text});
     });
-  }
+  };
 
   /// Ends in good order: what has been sent is done and the clocks are written
   /// up to now. Takes a second at most and never fails; after it no Worker runs
