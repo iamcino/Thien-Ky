@@ -6,6 +6,7 @@ const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
 const ACTOR = 'tab-actor';
 const settings = {mode: {type: 'local'}, policy: {ruleset: 'casual_v1', allow_undo: true, allow_pause: true, allow_hint: true}, time_control: null};
 const request = {version: 1, type: 'create_match', request_id: 'tab-1', settings};
+const steps = JSON.parse(sessionStorage.steps ?? '[]'), step = (text) => { steps.push(text); sessionStorage.steps = JSON.stringify(steps); };
 const check = (ok, why) => { if (!ok) throw Error(why); };
 const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
 const attempt = () => openBrowserJournal(ACTOR).then((lease) => ({lease}), (e) => ({error: e.message}));
@@ -56,20 +57,26 @@ const tests = {
   },
   // Leaves for another page of the site and comes back with the back button.
   async away() {
-    if (sessionStorage.arrived) return {back: 'loaded anew', other_page: JSON.parse(sessionStorage.arrived)};
-    const {lease} = await patiently();
-    const back = new Promise((resolve) => addEventListener('pageshow', (e) => { if (e.persisted) resolve(); }));
+    if (sessionStorage.arrived) return {back: 'loaded anew', steps, other_page: JSON.parse(sessionStorage.arrived)};
+    const {lease} = await patiently(); step('lease');
+    const back = new Promise((resolve) => addEventListener('pageshow', (e) => { step(`pageshow ${e.persisted}`); if (e.persisted) resolve(); }));
+    addEventListener('pagehide', (e) => step(`pagehide ${e.persisted}`));
     await sleep(500); // some browsers keep no page that leaves at once
     location.href = `/trials/pr19/page.html?keep&run=arrive&turn=${turn}`;
     await back;
-    const works = await lease.journal.load().then(() => 'works', (e) => e.message);
-    const again = await attempt(); await again.lease?.close();
-    await lease.close();
-    return {back: 'kept alive', journal: works, second_lease: again.error ?? 'FAIL given', other_page: JSON.parse(sessionStorage.arrived)};
+    const report = {back: 'kept alive', steps};
+    const within = (what) => Promise.race([what.then((x) => x ?? 'works', (e) => `${e.name}: ${e.message}`), sleep(3000).then(() => 'nothing within 3 s')]);
+    report.journal_load = await within(lease.journal.load());
+    report.journal_save = await within(lease.journal.save(request));
+    report.second_lease = await within(attempt().then((got) => got.error ?? 'given'));
+    report.close = await within(lease.close());
+    report.after_close = await within(attempt().then((got) => got.error ?? 'given'));
+    report.other_page = sessionStorage.arrived;
+    return report;
   },
   async arrive() {
     const seen = await patiently().then(async ({lease, refused, ms}) => { await lease.close(); return {refused, ms}; }, (e) => e.message);
-    sessionStorage.arrived = JSON.stringify(seen);
+    sessionStorage.arrived = JSON.stringify(seen); step('arrived');
     setTimeout(() => history.back(), 300); await sleep(60_000);
   },
   // The real Host behind openLocalBrowserSession, and a reload in the middle of
@@ -136,7 +143,7 @@ const tests = {
 const query = new URLSearchParams(location.search), turn = query.get('turn');
 if (await (await fetch(`/turn/${turn}`)).text() === 'yes') {
   const report = {browser: navigator.userAgent.replace(/.*(Firefox|Version|Chrome)/, '$1')};
-  for (const name of query.get('run').split(',')) { try { report[name] = await tests[name](); } catch (e) { report[name] = `FAIL ${e.stack ?? e}`; } }
+  for (const name of query.get('run').split(',')) { try { report[name] = await tests[name](); } catch (e) { report[name] = `FAIL ${e.name}: ${e.message} ${e.stack} after ${steps.join(', ')}`; } }
   document.getElementById('result').textContent = JSON.stringify(report);
   await fetch('/report', {method: 'POST', body: JSON.stringify(report)});
 }

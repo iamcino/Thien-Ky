@@ -9,6 +9,23 @@ permissions:
 env:
   TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
 jobs:
+  back:
+    name: Back button
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, kill: 'pkill -9 Safari; pkill -9 -f com.apple.[W]ebKit', open: open -a Safari}
+          - {os: ubuntu-latest, kill: 'pkill -9 firefox', open: firefox --new-tab}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    env:
+      ONLY: away
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -a' || '' }} node trials/pr19/visits.mjs '${{ matrix.kill }}' ${{ matrix.open }}
   linux:
     name: Node, Chrome and Firefox
     runs-on: ubuntu-latest
