@@ -167,7 +167,7 @@ const tests = {
     if (f.includes('lock')) await new Promise((got) => { navigator.locks.request('min', () => { got(); return new Promise(() => {}); }); });
     if (f.includes('host')) {
       const host = await openReal(ACTOR);
-      if (f.includes('create')) await host.exchange({...request, request_id: crypto.randomUUID()});
+      if (f.includes('create')) localStorage.match = (await host.exchange({...request, request_id: crypto.randomUUID()})).snapshot.match_id;
       if (f.includes('close')) addEventListener('pagehide', () => { host.close(); });
     }
     if (f.includes('worker')) {
@@ -182,6 +182,10 @@ const tests = {
     const back = new Promise((resolve) => addEventListener('pageshow', (e) => { if (e.persisted) resolve(); }));
     await sleep(500); location.href = `/trials/pr19/page.html?keep&run=min_next&turn=${turn}`;
     await back; return {back: 'kept alive', lock: sessionStorage.arrived};
+  },
+  async kept() {
+    const host = await openReal(ACTOR), got = await host.exchange({version: 1, type: 'get_snapshot', request_id: crypto.randomUUID(), match_id: localStorage.match});
+    await host.close(); return got.snapshot?.match_id === localStorage.match ? 'the match is there' : `FAIL ${JSON.stringify(got)}`;
   },
   async min_next() {
     const at = performance.now();

@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>One lock, one Worker writing a file</title>
+<script type="module">
+// Chrome 159.0.8154.58 ends the tab here; 159.0.8154.112 does not.
+// Page 1 holds a lock and has a Worker; as it is left the Worker writes to a
+// file of the private file system for 300 ms. Page 2 asks for the same lock.
+const q = new URLSearchParams(location.search), tell = (what) => fetch('/report', {method: 'POST', body: JSON.stringify({one: what})});
+if (!q.has('second')) {
+  navigator.locks.request('one', () => new Promise(() => {}));
+  const worker = new Worker(URL.createObjectURL(new Blob([`
+    const file = await (await navigator.storage.getDirectory()).getFileHandle('one', {create: true});
+    const handle = await file.createSyncAccessHandle(), data = new Uint8Array(4096);
+    onmessage = () => { for (const end = performance.now() + 300; performance.now() < end;) handle.write(data, {at: 0}); };
+    postMessage('ready');`], {type: 'text/javascript'})), {type: 'module'});
+  worker.onmessage = () => {
+    addEventListener('pagehide', () => worker.postMessage('write'));
+    setTimeout(() => { location.href = `one.html?second&${q}`; }, 500);
+  };
+} else {
+  navigator.locks.request('one', () => setTimeout(() => tell('still here after a second'), 1000));
+}
+</script>
