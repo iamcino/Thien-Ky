@@ -85,7 +85,7 @@ Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Má
 - **Cờ thế:** contract riêng theo quyết định ngày 30/12/2026.
 - **Đo với người thật:** tỉ lệ người chơi được ở mỗi mức mới đo bằng máy giả lập người, xem README của engine.
 - **Máy hỏng:** wire v1 chưa có trường báo máy không tìm được nước sau ba lần thử; ván khi đó đứng ở lượt máy. Nước máy đến không kèm báo hiệu, UI phải đọc lại trạng thái.
-- **Host trên Web** ở [`tk-host-web`](../host-web/README.md). Nâng version DB dùng `std::fs`, trình duyệt không có; phải xong trước schema v2.
+- **Host trên Web:** phần trong crate này đã có (`Pump`, `Searches`, callback, `log`), còn thiếu crate WASM với lớp file và Worker. Ở đó phải đưa đồng hồ cho engine bằng `tk_engine::use_clock`, nếu không search có hạn giờ trả `Unavailable`. Nâng version DB dùng `std::fs`, trình duyệt không có; phải xong trước schema v2.
 - **Thử thật:** ngủ/thức máy (đồng hồ hệ thống có thể tính hoặc không tính lúc ngủ tùy hệ điều hành), mất điện, đĩa đầy trên phần cứng thật.
 
 ## Thư viện ngoài

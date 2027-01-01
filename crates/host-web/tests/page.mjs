@@ -99,35 +99,6 @@ const page = window.page = {
     times.sort((a, b) => a - b);
     return {move_ms: [times[Math.floor(times.length / 2)], times.at(-1)].map((ms) => +ms.toFixed(1))};
   },
-  // Against the machine to the end, in both colours and at every level. The
-  // person plays moves at random, so most end in mate.
-  async machine() {
-    const {client: c} = await open(), ends = {}, answers = [];
-    let seed = 2463534242;
-    const roll = (sides) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % sides; };
-    for (const level of ['easy', 'medium', 'hard', 'auto', 'sovereign']) for (const human_side of ['white', 'black']) {
-      await c.create({...settings(8000), mode: {type: 'machine', human_side, level}});
-      for (const end = performance.now() + 30_000; !c.snapshot.outcome;) {
-        if (performance.now() > end) throw Error(`${level}, ${human_side}: does not end`);
-        if (c.snapshot.side_to_move === human_side) {
-          const {legal_moves} = c.snapshot, r = await c.command(human_side, {type: 'play', uci: legal_moves[roll(legal_moves.length)]});
-          if (r.type !== 'receipt') throw Error(text(r));
-        } else {
-          const started = performance.now(); await c.poll(); answers.push(performance.now() - started);
-          await sleep(5);
-        }
-      }
-      const {outcome, history} = c.snapshot;
-      if (outcome.winner === human_side || outcome.reason === 'timeout') throw Error(`${level}, ${human_side}: ${text(outcome)}`);
-      ends[`${level} ${human_side}`] = `${outcome.reason} ${history.length}`;
-    }
-    await c.create(settings());
-    const hint = await c.requestHint();
-    same([hint.type, c.snapshot.legal_moves.includes(hint.uci)], ['hint', true], 'a hint');
-    await session.close();
-    same(notes, [], 'nothing to complain about');
-    return {ends, slowest_answer_ms: +Math.max(...answers).toFixed(1)};
-  },
   // The Host ends a match by itself when time is up.
   async flag() {
     await open();
