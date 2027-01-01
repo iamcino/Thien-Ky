@@ -208,6 +208,11 @@ fn a_match_goes_on_where_the_file_knows_more() {
     desk.snapshot(&m);
     desk.time.pass(7000);
     assert_eq!(left(&desk.snapshot(&m)).0, 293_000);
+    // Far more samples of the clock than the other Host has handed out.
+    for _ in 0..5000 {
+        desk.snapshot(&m);
+    }
+    let last = desk.snapshot(&m)["clock"]["sample_seq"].as_u64();
 
     phone.time.pass(20_000);
     phone.play(&m, "g1f3");
@@ -216,6 +221,7 @@ fn a_match_goes_on_where_the_file_knows_more() {
     let late = save(&phone).text;
     let loaded = load(&desk, &late);
     assert_eq!(loaded.matches.continued, [m.as_str()]);
+    assert!(desk.snapshot(&m)["clock"]["sample_seq"].as_u64() > last);
     assert_eq!(seen(&desk, &m), seen(&phone, &m));
     // All but how many clock samples were handed out, and that only grows.
     let count = |text: &str| {
