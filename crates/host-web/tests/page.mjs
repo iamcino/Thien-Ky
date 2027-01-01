@@ -82,6 +82,29 @@ const page = window.page = {
     await stranger.close();
     same(answer.code, 'not_found', 'the key of the session is who plays');
   },
+  // However a download goes wrong, opening ends, says why and frees the lock.
+  async trouble() {
+    const ended = (opening) => opening.then(async (got) => { await got.close(); return 'open'; }, refusal);
+    const wasm = (name) => browserHost(`/trouble/${name}/tk_host_web.wasm`);
+    const worker = async (name) => (await import(`/trouble/${name}/browser-host.mjs`)).browserHost('/tk_host_web.wasm')('player-1');
+    const started = performance.now(), stalled = open(wasm('no_answer'));
+    await sleep(300);
+    same(await ended(open()), 'local_host_busy', 'while it still downloads');
+    const names = ['stands_still', 'breaks_off', 'cut_short', 'missing', 'other_page'];
+    const all = [ended(stalled), ...names.map((name) => ended(wasm(name)('player-1'))), ended(worker('no_worker')), ended(worker('lost_worker')), ended(wasm('slow')('player-1'))];
+    same(await Promise.all(all), [...Array(8).fill('download_failed'), 'open'], 'each has its reason');
+    const seconds = Math.round((performance.now() - started) / 1000);
+    same(await ended(wasm('untyped')('player-1')), 'open', 'the server need not know the type');
+    for (const openHost of [wasm('no_answer'), wasm('stands_still'), () => worker('no_worker')]) {
+      const opening = ended(open(openHost));
+      await sleep(300);
+      const at = performance.now();
+      dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+      same([await opening, performance.now() - at < 1000], ['left', true], 'leaving the page ends it');
+      same(await ended(open()), 'open', 'and the next one is free to open');
+    }
+    return {seconds};
+  },
   // One local match from the first move to mate, each move on the disk.
   async whole_match() {
     const c = (await open()).client;

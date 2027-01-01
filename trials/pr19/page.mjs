@@ -117,6 +117,25 @@ const tests = {
     const close = await Promise.race([old.close().then(() => 'done', (e) => e.message), sleep(5000).then(() => 'FAIL nothing within 5 s')]);
     return {back: 'kept alive', steps, close, move, told: old.signal.aborted, next: await tests.goes_on()};
   },
+  // Really leaves while the Host is still coming, and really comes back.
+  async away_loading() {
+    const {browserHost: fresh} = await import('../../crates/host-web/web/browser-host.mjs');
+    const report = {};
+    if (!sessionStorage.arrived) {
+      let ended = 'pending';
+      openLocalBrowserSession(ACTOR, fresh('/trouble/stands_still/tk_host_web.wasm')).then(() => { ended = 'open'; }, (e) => { ended = e.why ?? e.code ?? String(e); });
+      const back = new Promise((resolve) => addEventListener('pageshow', (e) => { step(`pageshow ${e.persisted}`); if (e.persisted) resolve(); }));
+      addEventListener('pagehide', (e) => step(`pagehide ${e.persisted}`));
+      await sleep(1000);
+      location.href = `/trials/pr19/page.html?keep&run=arrive&turn=${turn}`;
+      await back; await sleep(300);
+      Object.assign(report, {back: 'kept alive', ended});
+    } else report.back = 'loaded anew';
+    const at = performance.now(), s = await openLocalBrowserSession(ACTOR, openReal);
+    report.opened_again_ms = Math.round(performance.now() - at);
+    report.created = (await s.client.create(settings)).type; await s.close();
+    return {...report, steps, other_page: sessionStorage.arrived};
+  },
   async goes_on() {
     const s = await openLocalBrowserSession(ACTOR, openReal), pending = s.client.pending?.type ?? null;
     if (pending) await s.client.retry();
