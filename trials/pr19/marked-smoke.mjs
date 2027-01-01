@@ -1,9 +1,13 @@
 // Real browser storage test. Use isolated localhost origin/profile, no game.
+const tell=()=>fetch('/report',{method:'POST',body:JSON.stringify({top:document.querySelector('#result').textContent})});
+if(top===self)setTimeout(tell,15000);
+addEventListener('unhandledrejection',(e)=>{document.querySelector('#result').textContent+=` UNHANDLED ${e.reason}`;});
 import {openBrowserJournal} from '../../clients/web/browser-journal.mjs';
 import {MatchClient} from '../../clients/web/match-client.mjs';
 import {openLocalBrowserSession} from '../../clients/web/browser-session.mjs';
 const check=(ok,why)=>{if(!ok)throw Error(why)};
-const rejects=async(fn,part)=>{try{await fn()}catch(e){check(e.message.includes(part),e.message);return;}throw Error('expected '+part)};
+const note=(t)=>{document.querySelector('#result').textContent+=' > '+t;};
+const rejects=async(fn,part)=>{let p;try{p=fn();note('called');await p}catch(e){note(`caught ${e.name}: ${e.message}`);check(e.message.includes(part),e.message);return;}note('no error');throw Error('expected '+part)};
 const actor='journal-smoke-actor';
 // Wait for asynchronous lock-rejection delivery, not an arbitrary fixed delay.
 const waitLoss=async lease=>{
@@ -167,5 +171,5 @@ try {
   mark(166);check(await startupResult==='local_session_lost'&&startupCloses===1,'hidden startup survived');
   mark(167);const final=await openBrowserJournal(actor);await final.close();
   document.querySelector('#result').textContent='PASS: strict IndexedDB, exclusive lock, exact replay, actor isolation, clear guard, denied-save recovery, Host lifecycle, actual lock revocation, pagehide abort, stale session and startup retirement';
-} catch(e){document.querySelector('#result').textContent='FAIL: '+e.stack;throw e}
+} catch(e){document.querySelector('#result').textContent+=' FAIL: '+e.message+e.stack;throw e}
 finally{await second?.close();await first?.close()}

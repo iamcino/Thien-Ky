@@ -38,11 +38,12 @@ const tests = {
     }
     return 'FAIL no result';
   },
+  async top() { location.href = '/trials/pr19/marked-smoke.html'; await sleep(60_000); },
   async marked() {
     const frame = document.createElement('iframe');
     frame.src = '/trials/pr19/marked-smoke.html'; document.body.append(frame);
     let text = '';
-    for (let n = 0; n < 500 && !/^(PASS|FAIL)/.test(text); n++) { text = frame.contentDocument?.querySelector('#result')?.textContent ?? ''; await sleep(20); }
+    for (let n = 0; n < 500 && !/PASS|FAIL/.test(text); n++) { text = frame.contentDocument?.querySelector('#result')?.textContent ?? ''; await sleep(20); }
     return text;
   },
   // Is the one who held a lock told that it was stolen?
