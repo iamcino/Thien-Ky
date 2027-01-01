@@ -21,6 +21,9 @@ test('each match keeps its Worker, and cancelling ends it', () => {
   }, (...result) => results.push(result));
   const answer = (n, data) => made[n].onmessage({data});
   assert.equal(engines.search(1, 'a', 'a1'), true);
+  assert.deepEqual(made[0].asks, [], 'not before it is there');
+  answer(0, 'ready');
+  assert.deepEqual(made[0].asks, ['a1']);
   assert.equal(engines.search(2, 'a', 'a2'), false, 'one at a time');
   answer(0, 'found a1');
   assert.equal(engines.search(3, 'a', 'a3'), true);
@@ -32,7 +35,7 @@ test('each match keeps its Worker, and cancelling ends it', () => {
   assert.deepEqual(results, [[1, 'found a1']]);
 
   // Three at most. An idle one makes room, the one not used for longest.
-  for (const [id, key] of [[4, 'b'], [5, 'c'], [6, 'd']]) assert.ok(engines.search(id, key, key));
+  for (const [id, key] of [[4, 'b'], [5, 'c'], [6, 'd']]) { assert.ok(engines.search(id, key, key)); answer(id - 3, 'ready'); }
   assert.equal(engines.search(7, 'e', 'e'), false, 'all busy');
   answer(3, 'found d'); answer(2, 'found c');
   assert.ok(engines.search(8, 'd', 'd again'));
@@ -50,6 +53,8 @@ test('each match keeps its Worker, and cancelling ends it', () => {
   assert.equal(made.length, 6);
   engines.forget('b');
   assert.ok(made[5].ended);
+  answer(5, 'ready');
+  assert.deepEqual(made[5].asks, [], 'too late to ask it');
   engines.close();
   assert.ok(made.every((worker) => worker.ended));
 });
@@ -72,6 +77,34 @@ test('a Worker that never comes is given up', (t) => {
   engines.close();
   t.mock.timers.tick(60_000);
   assert.equal(results.length, 1);
+});
+
+test('the time a Worker takes to come is counted, on one clock only', async (t) => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const late = [], worker = {postMessage: (data) => late.push(data.late_ms), terminate() {}};
+  const engines = new Engines(() => worker, () => {});
+  engines.search(1, 'a', 'ask'); now += 700; worker.onmessage({data: 'ready'});
+  now += 5000; worker.onmessage({data: 'found'});
+  engines.search(2, 'a', 'ask');
+  assert.deepEqual(late, [700, 0]);
+  engines.close();
+});
+
+// Each Worker reads the time of day for itself when it starts. Set the clock of
+// the computer in between, and one is an hour ahead of the other.
+test('a Worker with another time of day thinks as long as any', async (t) => {
+  t.after(() => { EngineWorker.ahead_ms = 0; });
+  const spent = async (ahead_ms) => {
+    EngineWorker.ahead_ms = ahead_ms;
+    const h = await HostWorker.open(new Disk()), {snapshot: s} = await h.create(60_000, machine('white', 'sovereign'));
+    const {rev} = (await act(h, s, 'white', {type: 'play', uci: 'e2e4'})).snapshot;
+    const after = await until(async () => { const now = await h.read(s.match_id); return now.rev > rev && now; });
+    h.close(); return 60_000 - after.clock.black_ms;
+  };
+  const [same, ahead, behind] = [await spent(0), await spent(3_600_000), await spent(-3_600_000)];
+  console.log(`thinks for ${same} ms, an hour ahead ${ahead}, an hour behind ${behind}`);
+  assert.ok(Math.min(ahead, behind) > same / 2, `${same}, ${ahead}, ${behind} ms`);
 });
 
 // Both colours and all levels, to the end of the match. The person plays moves

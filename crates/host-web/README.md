@@ -60,7 +60,7 @@ Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` l
 - **Mỗi ván với máy một Worker**, vì engine nhớ ván đang chơi; hint dùng chung một Worker. Nhiều nhất ba Worker, cái rảnh lâu nhất nhường chỗ. Cả ba đang bận thì máy thử lại sau một giây, hint trả `unavailable`. Mỗi Worker dùng chừng 35 MB khi đã nghĩ.
 - **Hủy là tắt Worker**, không cần chờ và không cần `SharedArrayBuffer`. Undo lúc máy đang nghĩ thì máy bắt đầu lại từ sức đã lưu trong ván, và phải làm quen lại với lối chơi của đối thủ. Undo lúc tới lượt người thì không mất gì.
 - **Worker engine chết** thì Host tìm lại, ba lần cho một lượt như bản native.
-- Thời gian mở Worker được trừ vào giờ của bên đang đi trước khi engine chia giờ.
+- Thời gian mở Worker được trừ vào giờ của bên đang đi trước khi engine chia giờ. Worker của Host đo khoảng đó bằng đồng hồ của chính nó, vì hai Worker có thể hiểu giờ khác nhau.
 
 ## Giữ ván an toàn
 - Host chỉ trả receipt sau khi SQLite đã `flush` file (WAL, `synchronous = FULL`), như bản native.

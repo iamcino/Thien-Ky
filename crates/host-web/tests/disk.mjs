@@ -63,10 +63,10 @@ let instances = 0;
 
 /// The engine's Worker as a thread of Node. Only what `engines.mjs` uses.
 export class EngineWorker {
-  static all = [];
+  static all = []; static ahead_ms = 0;
   constructor(url) {
     this.ended = false; this.asked = 0;
-    this.thread = new Thread(new URL('./engine-thread.mjs', import.meta.url), {workerData: String(url)});
+    this.thread = new Thread(new URL('./engine-thread.mjs', import.meta.url), {workerData: {url: String(url), ahead_ms: EngineWorker.ahead_ms}});
     this.thread.on('message', (data) => { if (!this.ended) this.onmessage({data}); });
     this.thread.on('error', () => { if (!this.ended) this.onerror({}); });
     EngineWorker.all.push(this);
