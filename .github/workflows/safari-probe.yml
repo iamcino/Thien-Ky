@@ -11,8 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [headless, window]
-        ways: ['session', 'host_left_open', 'host_closed_first,journal']
+        copy: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -23,5 +22,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download 53092065743 --repo "$GITHUB_REPOSITORY" --name tk-host-web --dir built && cp trials/plain/*.mjs crates/host-web/web/
       - env:
+          SEED: 1
           TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
-        run: timeout 420 xvfb-run -a node trials/pr19/leave.mjs google-chrome 60 ${{ matrix.ways }} ${{ matrix.kind == 'headless' && '--headless=new' || '' }}
+        run: timeout 540 xvfb-run -a node trials/pr19/leave.mjs google-chrome 25 session,raw,raw+opfs,raw+opfs+lock+idb,raw+opfs+lock+idb+beforeunload,raw+opfs+lock+idb+beforeunload+pagehide,raw+opfs+lock+idb+beforeunload+pagehide+terminate,raw+opfs+terminate_only
