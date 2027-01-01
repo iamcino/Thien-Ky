@@ -9,7 +9,7 @@ const stop = async () => { try { execSync(kill, {stdio: 'ignore'}); } catch {} a
 const visit = (run) => {
   spawn(open, [...flags, `${server.origin}/trials/pr19/page.html?keep&run=${run}&turn=${++turn}`], {stdio: 'ignore', detached: true}).unref();
   return new Promise((resolve) => {
-    const timer = setTimeout(() => { console.log(`FAIL no report from ${run}`); code = 1; resolve(); }, 90_000);
+    const timer = setTimeout(() => { console.log(`FAIL no report from ${run}`); code = 1; resolve(); }, 60_000);
     arrived = (report) => { clearTimeout(timer); const text = JSON.stringify(report); console.log(run, text); if (text.includes('FAIL')) code = 1; resolve(); };
   });
 };

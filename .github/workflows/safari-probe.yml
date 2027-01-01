@@ -13,7 +13,7 @@ jobs:
       matrix:
         host: [engine, plain]
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -24,6 +24,8 @@ jobs:
       - if: matrix.host == 'plain'
         run: mv trials/plain/*.mjs crates/host-web/web/
       - env:
-          ONLY: away_real away_saving away_real away_saving
+          ONLY: away_real away_saving away_real away_saving away_real away_saving away_real away_saving away_real away_saving
           TK_HOST_WEB_WASM: ${{ github.workspace }}/built/tk_host_web.wasm
-        run: xvfb-run -a node trials/pr19/visits.mjs 'pkill -9 chrome' google-chrome --user-data-dir=/tmp/chrome-19 --no-first-run --no-default-browser-check
+        run: |
+          for n in 1 2 3 4 5 6; do (timeout 400 sh -c 'while :; do :; done' &) ; done
+          xvfb-run -a node trials/pr19/visits.mjs 'pkill -9 chrome' google-chrome --user-data-dir=/tmp/chrome-19 --no-first-run --no-default-browser-check
