@@ -2,6 +2,8 @@
 // browser's private file system (OPFS). Only a dedicated Worker may open those
 // for synchronous use, and each only once at a time. `browser-host.mjs` starts
 // it; nothing else should.
+import {Engines} from './engines.mjs';
+
 const FOLDER = 'thien-ky-host';
 // Must agree with `files.rs`, where a file's number is its place.
 const FILES = ['thien-ky.sqlite', 'thien-ky.sqlite-wal', 'thien-ky.sqlite-journal'];
@@ -10,7 +12,7 @@ const REFUSED = [null, 'database', 'too_new', 'storage_full'];
 // A Worker that has just been ended may hold its files for a moment longer.
 const PATIENCE = 2000;
 
-let host = null, handles = [], there = [], timer;
+let host = null, handles = [], there = [], timer, program, engines = null;
 const note = (e) => postMessage({type: 'note', text: String(e)});
 const memory = (at, len) => new Uint8Array(host.memory.buffer, at, len);
 const text = (at, len) => new TextDecoder().decode(memory(at, len));
@@ -24,6 +26,10 @@ const imports = {
     random: (at, len) => { crypto.getRandomValues(memory(at, len)); },
     answer: (call, at, len) => postMessage({type: 'answer', call, text: text(at, len)}),
     complain: (at, len) => note(text(at, len)),
+    search: (id, key, keyLen, at, len) => engines.search(id, text(key, keyLen), text(at, len)) ? 1 : 0,
+    cancel: (id) => engines.cancel(id),
+    forget: (key, len) => engines.forget(text(key, len)),
+    found: () => { throw Error('only the engine does this'); },
   },
   files: {
     // OPFS cannot create or delete a file without a promise. So all of them
@@ -68,6 +74,15 @@ async function openFile(file) {
   }
 }
 
+// A Worker may start others. They end with it.
+function startEngine() {
+  const worker = new Worker(new URL('./engine-worker.mjs', import.meta.url), {type: 'module'});
+  worker.postMessage({type: 'open', module: program});
+  return worker;
+}
+
+const found = guarded((id, text) => { give(text); host.searched(id); pump(); });
+
 function closeFiles() {
   for (const handle of handles) attempt(() => handle.close());
   handles = [];
@@ -80,6 +95,8 @@ function why(e) {
 }
 
 async function open(module) {
+  program = module;
+  engines = new Engines(startEngine, found);
   const refuse = (reason) => { host = null; closeFiles(); postMessage({type: 'refused', why: reason}); };
   try { await openFiles(); } catch (e) { note(e); return refuse(why(e)); }
   const {exports} = await WebAssembly.instantiate(module, imports);
@@ -106,16 +123,21 @@ function guarded(action) {
 function dead(e) {
   clearTimeout(timer);
   host = null;
+  engines?.close();
   closeFiles();
   note(e);
   postMessage({type: 'dead'});
 }
 
+/// Puts a text where the next call into the Host looks for it.
+function give(text) {
+  const bytes = new TextEncoder().encode(text), at = host.room(bytes.length);
+  memory(at, bytes.length).set(bytes);
+}
+
 const actions = {
   message({call, text}) {
-    const bytes = new TextEncoder().encode(text);
-    const at = host.room(bytes.length);
-    memory(at, bytes.length).set(bytes);
+    give(text);
     if (!host.message(call)) postMessage({type: 'rejected', call});
     pump();
   },
@@ -123,6 +145,7 @@ const actions = {
     clearTimeout(timer);
     host.close();
     host = null;
+    engines.close();
     closeFiles();
     postMessage({type: 'closed'});
   },

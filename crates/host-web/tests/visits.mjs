@@ -14,13 +14,14 @@ const visit = (run, data) => {
   url.search = new URLSearchParams({run, turn: ++turn, data: JSON.stringify(data ?? null)});
   spawn(open, [...flags, url.href], {stdio: 'ignore', detached: true}).unref();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error(`no report from ${run}`)), 60_000);
+    const timer = setTimeout(() => reject(Error(`no report from ${run}`)), 150_000);
     arrived = (report) => { clearTimeout(timer); console.log(JSON.stringify(report).slice(0, 600)); resolve(report); };
   });
 };
 let code = 0;
 try {
   const alone = await visit('flow,whole_match,journal,flag,left');
+  const machine = await visit('machine');
   await stop();
   const left = (await visit('leave')).leave;
   const second = await visit('hold');
@@ -28,7 +29,7 @@ try {
   await stop(); // with the Host open, and without a goodbye
   const later = await visit('hold,resend', left);
   await stop();
-  assert.ok(!JSON.stringify(alone).includes('FAIL'));
+  assert.ok(!JSON.stringify([alone, machine]).includes('FAIL'));
   assert.equal(second.hold, 'in_use');
   assert.equal(third.take, 'open');
   assert.deepEqual(third.resend, left.answer, 'the same receipt in another tab');

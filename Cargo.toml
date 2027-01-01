@@ -24,3 +24,7 @@ inherits = "release"
 opt-level = "s"
 lto = true
 codegen-units = 1
+# The engine is worth its size.
+[profile.web.package]
+tk-rules = { opt-level = 3 }
+tk-engine = { opt-level = 3 }
