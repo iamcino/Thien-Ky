@@ -20,6 +20,7 @@ export const serve = (onreport, isTurn) => new Promise((ready) => {
       let text = ''; for await (const part of request) text += part;
       out.end(); return onreport(JSON.parse(text));
     }
+    if (path.startsWith('/step/')) { console.log(new Date().toISOString().slice(17, 23), decodeURIComponent(path.slice(6))); return out.end(); }
     if (path.startsWith('/turn/')) return out.end(isTurn(path.slice(6)) ? 'yes' : 'no');
     try {
       const kind = kinds[extname(path)];

@@ -6,7 +6,7 @@ const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
 const ACTOR = 'tab-actor';
 const settings = {mode: {type: 'local'}, policy: {ruleset: 'casual_v1', allow_undo: true, allow_pause: true, allow_hint: true}, time_control: null};
 const request = {version: 1, type: 'create_match', request_id: 'tab-1', settings};
-const steps = JSON.parse(sessionStorage.steps ?? '[]'), step = (text) => { steps.push(text); sessionStorage.steps = JSON.stringify(steps); };
+const steps = JSON.parse(sessionStorage.steps ?? '[]'), step = (text) => { steps.push(text); sessionStorage.steps = JSON.stringify(steps);  fetch(`/step/${encodeURIComponent(text)}`, {keepalive: true}).catch(() => {}); };
 const check = (ok, why) => { if (!ok) throw Error(why); };
 const openReal = browserHost('/tk_host_web.wasm');
 const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
@@ -239,9 +239,10 @@ const tests = {
     return report;
   },
   async arrive() {
+    step('arriving');
     const seen = await patiently().then(async ({lease, refused, ms}) => { await lease.close(); return {refused, ms}; }, (e) => e.message);
     sessionStorage.arrived = JSON.stringify(seen); step('arrived');
-    setTimeout(() => history.back(), 300); await sleep(60_000);
+    setTimeout(() => { step(`back from ${history.length}`); history.back(); }, 300); await sleep(60_000);
   },
   // The real Host behind openLocalBrowserSession, and a reload in the middle of
   // a command, 16 times: as it is sent, when its answer has just come, or any time.
@@ -305,6 +306,7 @@ const tests = {
   },
 };
 const query = new URLSearchParams(location.search), turn = query.get('turn');
+step(`loaded ${query.get('run')}`);
 if (await (await fetch(`/turn/${turn}`)).text() === 'yes') {
   const report = {browser: navigator.userAgent.replace(/.*(Firefox|Version|Chrome)/, '$1')};
   for (const name of query.get('run').split(',')) { try { report[name] = await tests[name](); } catch (e) { report[name] = `FAIL ${e.name}: ${e.message} ${e.stack} after ${steps.join(', ')}`; } }
