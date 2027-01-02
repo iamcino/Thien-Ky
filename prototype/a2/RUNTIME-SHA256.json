@@ -1,7 +1,119 @@
 {
   "app.js": {
-    "bytes": 38979,
-    "sha256": "ea725177ff5590e92d7134646613cb07ee062f4793b44463f9d5e99ca0fa6ee0"
+    "bytes": 40734,
+    "sha256": "4b9486ba4e204aefeb53b1d3add44e42a3d2fd705fd6488ce1fad0324268aed6"
+  },
+  "artisan-assets.js": {
+    "bytes": 51102,
+    "sha256": "c1268ca26e57e1f829918c2ad096d96d0e8b58271e5a6e2da383ac2e70d5971e"
+  },
+  "artisan/sprites/tilt30/artisan-black-B.webp": {
+    "bytes": 20122,
+    "sha256": "79e5d0b6c0abf71a4569e8297592b27cda3b9a8cbd912ef75c860715095e34f6"
+  },
+  "artisan/sprites/tilt30/artisan-black-K.webp": {
+    "bytes": 23476,
+    "sha256": "05a668c5f244acd89b25338d22d8188132ac818e4c5fab97cd7e37888b799ed0"
+  },
+  "artisan/sprites/tilt30/artisan-black-N.webp": {
+    "bytes": 21076,
+    "sha256": "9730c9062ee7899604ff8588cfad94bcb7717798e7fa523932528e71bc52a2dd"
+  },
+  "artisan/sprites/tilt30/artisan-black-P.webp": {
+    "bytes": 18494,
+    "sha256": "bdb4cc95d048d7a83158c5ac9b28deb57607c44a83dce66486591a1e92a8424c"
+  },
+  "artisan/sprites/tilt30/artisan-black-Q.webp": {
+    "bytes": 25416,
+    "sha256": "22cb4853df77c7aac9e5282f76c027a40f38a258480106c20669ea65a2228e11"
+  },
+  "artisan/sprites/tilt30/artisan-black-R.webp": {
+    "bytes": 22724,
+    "sha256": "3c1eba33c062db04bc30ca97d20a612d56c0a65ccce1b3e389be171b25fcbf21"
+  },
+  "artisan/sprites/tilt30/artisan-white-B.webp": {
+    "bytes": 19682,
+    "sha256": "73f1425b5dcbef6b685cd25426ab9b77ca713b6d27000618182dd1a6939946d8"
+  },
+  "artisan/sprites/tilt30/artisan-white-K.webp": {
+    "bytes": 23204,
+    "sha256": "f8f341adb47c6148cf21a35c46bdb9451a3a960c57ad53221cf833522571da55"
+  },
+  "artisan/sprites/tilt30/artisan-white-N.webp": {
+    "bytes": 20336,
+    "sha256": "79622f4fee9dd785f8bda2bc83018809ba7181cf2d5c166a2aa44835f89b7780"
+  },
+  "artisan/sprites/tilt30/artisan-white-P.webp": {
+    "bytes": 17510,
+    "sha256": "a5b4781a66c355b6d4f63d363e7952e11592a6343d5edaaba84425751df77e70"
+  },
+  "artisan/sprites/tilt30/artisan-white-Q.webp": {
+    "bytes": 24994,
+    "sha256": "1755ee4826bc82b2c4700c1db9628ff662ea40cda593c5cbfa4e731cf4330106"
+  },
+  "artisan/sprites/tilt30/artisan-white-R.webp": {
+    "bytes": 21864,
+    "sha256": "3640e43b6346d3d666d152e45cb3b14db0d88c735310a441722a914a361937e6"
+  },
+  "artisan/sprites/tilt40/artisan-black-B.webp": {
+    "bytes": 20742,
+    "sha256": "041982f1c2268b7f653e94bf4043741c635b60e6f15d53c5c9a467f83c6c2b73"
+  },
+  "artisan/sprites/tilt40/artisan-black-K.webp": {
+    "bytes": 25586,
+    "sha256": "e574d7d17e4ad395fd1bb1b4a58d59b85808ca7edf7fd99a1e9caba8e8556503"
+  },
+  "artisan/sprites/tilt40/artisan-black-N.webp": {
+    "bytes": 21852,
+    "sha256": "f8151a7b3e66346aa2265482f2c3093fd4d8b43bf86b7017bcea722d844092ee"
+  },
+  "artisan/sprites/tilt40/artisan-black-P.webp": {
+    "bytes": 19012,
+    "sha256": "a73be9ab8e13324d21c563c73a3ec7d7970d0e3e772174b18bb1af810a61945a"
+  },
+  "artisan/sprites/tilt40/artisan-black-Q.webp": {
+    "bytes": 27422,
+    "sha256": "14ae915e56ad805b7cec767a1f26b77a535548f7f8f0de960e95a96b49be0c6a"
+  },
+  "artisan/sprites/tilt40/artisan-black-R.webp": {
+    "bytes": 22836,
+    "sha256": "8f01121902ddaa3d7c2eed75d3062602118a304fa71401874e6ba53f972b2406"
+  },
+  "artisan/sprites/tilt40/artisan-white-B.webp": {
+    "bytes": 21004,
+    "sha256": "60dc364014ba8ef8b1d89a65233258a544fc6dad6eab8fa4c1a312c0634c5522"
+  },
+  "artisan/sprites/tilt40/artisan-white-K.webp": {
+    "bytes": 25030,
+    "sha256": "1b7e7c7fe32e4da9e03323bed3e545476a9552ffe609e941c09000b2b10a3118"
+  },
+  "artisan/sprites/tilt40/artisan-white-N.webp": {
+    "bytes": 21808,
+    "sha256": "7b23be9b2c07f5b1fb590dfeb7356f6d9121c8acbd20af759d712bd508806c37"
+  },
+  "artisan/sprites/tilt40/artisan-white-P.webp": {
+    "bytes": 18636,
+    "sha256": "831ce0af329738b4ca7c92b447fa1a8c362fea6f3892fa4ceccffa11cfe0d813"
+  },
+  "artisan/sprites/tilt40/artisan-white-Q.webp": {
+    "bytes": 26340,
+    "sha256": "7ecf2fa79e3134033b12cffcd685f5cb90bb74b6a3e8d7231be70c931ccc11c6"
+  },
+  "artisan/sprites/tilt40/artisan-white-R.webp": {
+    "bytes": 23122,
+    "sha256": "b78949a82ee3934b32671d4f9270986da8d6f1373828bd75c31b3c4c51cfb4b5"
+  },
+  "assets/materials/artisan-dark.jpg": {
+    "bytes": 29233,
+    "sha256": "4c7581438ecfdb7c5d36693028b358d0bb04d0623e1fce5b02accab753a1f2af"
+  },
+  "assets/materials/artisan-frame.jpg": {
+    "bytes": 42488,
+    "sha256": "0a031e6cc8fb09f7c81a14d99a3cdcf6319fd92b74108c52d4b577bb242f5098"
+  },
+  "assets/materials/artisan-light.jpg": {
+    "bytes": 34408,
+    "sha256": "d58b86bf6c8d740d909ed869a805ff0ed27fa515ed9851664ee021b202ca8016"
   },
   "assets/materials/marble-dark.jpg": {
     "bytes": 39677,
@@ -48,16 +160,16 @@
     "sha256": "ae2ddac85a9ab1a99c39169254edbdaeec3bd1e115dc5fc2d6d0f74f9063d96b"
   },
   "index.html": {
-    "bytes": 12541,
-    "sha256": "5cd07f5b68ec86b7aae26257656660f9497e4085d9ad9fa343d7c6deb33824ba"
+    "bytes": 12582,
+    "sha256": "a829e4d738f0e2204b523bcca6d2609f6ef7baad71ca3f165deacc47213b9c8a"
   },
   "materials.js": {
-    "bytes": 8106,
-    "sha256": "f98f1fe2d21f5e8f111d967573d2067130faa70c836569c23cf2e097c2c185e0"
+    "bytes": 8337,
+    "sha256": "6781e07b9d637f3262b92056c2e03944c2410cc86e35403c7770780bc30a393f"
   },
   "preferences.js": {
-    "bytes": 1369,
-    "sha256": "f031f8af92523a18fd3054fae14ce1961c65b0726bab2ffa647a9287250a597a"
+    "bytes": 1392,
+    "sha256": "d92a2c68dda0fd19d042553c5c931576fdc4a71be34fe7756db00e4a455700e4"
   },
   "projection.js": {
     "bytes": 1002,
@@ -452,7 +564,7 @@
     "sha256": "14174c72cfa2483a04c90f6a3faab9b1c2c3efd99220b25f3b908882c9a53311"
   },
   "style.css": {
-    "bytes": 48270,
-    "sha256": "cc27e3632fe585bcfd30d26a2721cd39d42665b043fa2373bddf5f68d63aa304"
+    "bytes": 51202,
+    "sha256": "b0c1c6b4d9b5a8896bfdd2d37832d447c868e5bdc6d581334bde6a1266c2b480"
   }
 }

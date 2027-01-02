@@ -33,11 +33,11 @@ try {
  await page.locator("#resetAppearance").click();
  assert.equal(await page.locator("html").getAttribute("lang"),"en");
  assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
- assert.equal(await page.locator("#boardWrap").getAttribute("data-board"),"wood");assert.equal(await page.locator("#boardWrap").getAttribute("data-piece"),"boxwood");
+ assert.equal(await page.locator("#boardWrap").getAttribute("data-board"),"artisan");assert.equal(await page.locator("#boardWrap").getAttribute("data-piece"),"artisan");
  assert.equal(await page.locator("#tilt").inputValue(),"30");assert.equal(await page.locator("#scene").inputValue(),"promotion");assert.equal(await page.locator("#fileLabels").textContent(),"hgfedcba");
  console.log("PASS reset appearance retains language and current fixture/orientation");
  await page.evaluate(k=>localStorage.setItem(k,'{"version":1,"lang":"en","board":"__proto__","tilt":99,"contrast":"yes","theme":"bogus","clock":10}'),key);await page.reload({waitUntil:"load"});
- assert.equal(await page.locator("#boardWrap").getAttribute("data-board"),"wood");assert.equal(await page.locator("#tilt").inputValue(),"30");
+ assert.equal(await page.locator("#boardWrap").getAttribute("data-board"),"artisan");assert.equal(await page.locator("#tilt").inputValue(),"30");
  assert.equal(await page.locator("html").getAttribute("lang"),"en");assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
  assert.equal(errs.length,0,errs.join("\n"));await page.close();
  const blocked=await browser.newPage({viewport:{width:1000,height:720}});await blocked.addInitScript(()=>Object.defineProperty(window,"localStorage",{get(){throw new Error("denied")}}));await blocked.goto(url,{waitUntil:"load"});await blocked.locator("#theme").click();assert.equal(await blocked.locator("html").getAttribute("data-theme"),"light");assert((await blocked.locator("#prefsStatus").textContent()).includes("phiên"));await blocked.close();

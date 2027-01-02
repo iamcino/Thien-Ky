@@ -19,6 +19,7 @@ Object.assign(VI,{keyboardGuide:"Bàn phím: phím mũi tên di chuyển; Home/E
 Object.assign(EN,{keyboardGuide:"Keyboard: arrows navigate; Home/End jump to row start/end; Ctrl+Home/End jump to board corners; Enter or Space selects; Esc cancels."});
 Object.assign(VI,{appearance:"Giao diện",appearanceNote:"Thay đổi áp dụng ngay, không thay đổi ván mẫu.",shell:"Hiển thị",themeLabel:"Chủ đề",languageLabel:"Ngôn ngữ",themeDark:"Tối",themeLight:"Sáng",themeSwitch:"Đổi chủ đề",languageSwitch:"Đổi ngôn ngữ",fixtureSelect:"Chọn cảnh mẫu",settingsDesc:"Chất liệu, góc nhìn, chủ đề và ngôn ngữ"});
 Object.assign(EN,{appearance:"Appearance",appearanceNote:"Changes apply immediately without changing the sample game.",shell:"Display",themeLabel:"Theme",languageLabel:"Language",themeDark:"Dark",themeLight:"Light",themeSwitch:"Change theme",languageSwitch:"Change language",fixtureSelect:"Choose sample scene",settingsDesc:"Materials, view, theme and language"});
+Object.assign(VI,{artisan:"Nghệ nhân · Artisan"});Object.assign(EN,{artisan:"Artisan"});
 const $=id=>document.getElementById(id);
 const prefDefaults=()=>TKPrefs.defaults(!!window.matchMedia?.("(prefers-contrast: more)")?.matches);
 let prefStorage=null;try{prefStorage=window.localStorage}catch{}
@@ -36,14 +37,16 @@ function applyTheme(){
 function syncTilt(){for(const o of $("tilt").querySelectorAll("option")){o.selected=Number(o.value)===state.tilt;if(o.selected)o.setAttribute("selected","");else o.removeAttribute("selected")}}
 
 const {files,ranks,fens:fixture,boards,pieces,fixtureUci,darkSquare}=TK;
-function spriteUrl(tilt,material,side,kind){return "sprites/tilt"+tilt+"/"+material+"-"+side+"-"+kind+".webp";}
+const artisanNarrow=window.matchMedia?.("(max-width: 640px)");
+const mobileArtisan=(tilt,material)=>material==="artisan"&&tilt===40&&!!artisanNarrow?.matches;
+function spriteUrl(tilt,material,side,kind){return (material==="artisan"?"artisan/":"")+"sprites/tilt"+tilt+"/"+material+"-"+side+"-"+kind+".webp";}
 function pieceSvg(symbol){const side=symbol===symbol.toUpperCase()?"white":"black";return '<img class="piece" data-piece="'+symbol.toUpperCase()+'" aria-hidden="true" alt="" draggable="false" src="'+spriteUrl(state.tilt,state.piece,side,symbol.toUpperCase())+'">';}
 function positions(){return TK.positions(state.scene);}
 function gridAxes(){return TK.gridAxes(state.orientation);}
 const materialCache=new Map();
 function texture(kind,tone){const key=kind+":"+tone;if(!materialCache.has(key))materialCache.set(key,TK.textureUrl(kind,tone));return materialCache.get(key)}
 function setMaterials(){
- for(const [id,items,key] of [["boards",["wood","marble","slate"],"board"],["pieces",["boxwood","porcelain","metal","stone"],"piece"]]){
+ for(const [id,items,key] of [["boards",Object.keys(boards),"board"],["pieces",Object.keys(pieces),"piece"]]){
   const parent=$(id);parent.replaceChildren();
   for(const name of items){const b=document.createElement("button");b.type="button";b.className="material";b.dataset.value=name;b.setAttribute("aria-pressed",String(state[key]===name));
    b.innerHTML=`<span class="swatch ${name}" aria-hidden="true"></span><span></span>`;
@@ -61,7 +64,10 @@ function setMaterials(){
 }
 
 const baseFractions={K:.53,Q:.48,R:.39,B:.43,N:.45,P:.315};
-const motionProfiles={boxwood:{duration:330,lift:5,glide:"cubic-bezier(.25,.75,.3,1)",bounce:1.5},porcelain:{duration:380,lift:4,glide:"cubic-bezier(.22,.72,.25,1)",bounce:.8},metal:{duration:400,lift:3,glide:"cubic-bezier(.2,.62,.22,1)",bounce:.5},stone:{duration:440,lift:2.5,glide:"cubic-bezier(.22,.55,.22,1)",bounce:.25}};
+const spriteWidth=kind=>state.piece==="artisan"?TKArtisan.width*(mobileArtisan(state.tilt,state.piece)?1:TKArtisan.viewScale[state.tilt]):TKSpriteSizes[state.tilt][kind];
+const baseFraction=kind=>state.piece==="artisan"?TKArtisan.baseFraction:baseFractions[kind];
+const hitMask=(side,kind)=>(state.piece==="artisan"?TKArtisan.masks:TKHitMasks)[state.tilt+"-"+side+"-"+kind];
+const motionProfiles={artisan:{duration:390,lift:3.5,glide:"cubic-bezier(.22,.65,.25,1)",bounce:.5},boxwood:{duration:330,lift:5,glide:"cubic-bezier(.25,.75,.3,1)",bounce:1.5},porcelain:{duration:380,lift:4,glide:"cubic-bezier(.22,.72,.25,1)",bounce:.8},metal:{duration:400,lift:3,glide:"cubic-bezier(.2,.62,.22,1)",bounce:.5},stone:{duration:440,lift:2.5,glide:"cubic-bezier(.22,.55,.22,1)",bounce:.25}};
 let boardGeneration=0,activeMotion=null;
 // Persistent nodes for the current scene/apparent geometry. Only a structural
 // render replaces them; selection, keyboard focus and commands patch in place.
@@ -84,11 +90,17 @@ function syncSelection(focus=false){
 function renderBoard(focus=false){
  cancelMotion();++boardGeneration;
  const [x,y]=gridAxes(),p=positions(),f=fixture[state.scene];
- $("rankLabels").innerHTML=y.map((r,i)=>{const edge=TKProjection.project(0,i+.5);return '<span style="top:'+edge.y*100+'%;left:calc('+edge.x*100+'% + 6px)">'+r+'</span>';}).join("");$("fileLabels").innerHTML=x.map(c=>"<span>"+c+"</span>").join("");
+ $("rankLabels").innerHTML=y.map((r,i)=>{const edge=TKProjection.project(0,i+.5);return '<span style="top:'+edge.y*100+'%;left:calc('+edge.x*100+'% - var(--rank-offset))">'+r+'</span>';}).join("");$("fileLabels").innerHTML=x.map(c=>"<span>"+c+"</span>").join("");
  const b=$("board");boardCells.clear();b.replaceChildren();b.style.setProperty("--plane-ratio",String(TKProjection.RATIO(state.tilt)));
  const shadows=document.createElement("div");shadows.className="projected-shadows";shadows.setAttribute("aria-hidden","true");
  const layer=document.createElement("div");layer.className="projected-pieces";layer.setAttribute("aria-hidden","true");
  const hits=document.createElement("div");hits.className="piece-hits";hits.setAttribute("aria-hidden","true");
+ // At mobile/deep tilt, retain the exact original sculpt and scale it
+ // uniformly. A narrow center-priority region ensures that a tall piece's
+ // overhang cannot steal a tap aimed at the neighboring physical square.
+ // Outside that region the silhouette layer continues to own piece hits.
+ const deepTouch=mobileArtisan(state.tilt,state.piece),centers=deepTouch?document.createElement("div"):null;
+ if(centers){centers.className="square-center-hits";centers.setAttribute("aria-hidden","true");}
  for(const r of y){const ri=y.indexOf(r),row=document.createElement("div");row.className="board-row";row.setAttribute("role","row");for(const c of x){const ci=x.indexOf(c),pos=c+r,symbol=p[pos],btn=document.createElement("button");btn.type="button";btn.className="square"+(darkSquare(pos)?" dark":"");
   const q=TKProjection.cell(ci,ri);btn.style.left=q.left*100+"%";btn.style.top=q.top*100+"%";btn.style.width=(q.right-q.left)*100+"%";btn.style.height=(q.bottom-q.top)*100+"%";btn.style.clipPath="polygon("+q.polygon+")";btn.style.setProperty("--center-x",(q.center.x-q.left)/(q.right-q.left)*100+"%");btn.style.setProperty("--center-y",(q.center.y-q.top)/(q.bottom-q.top)*100+"%");btn.style.setProperty("--tile-x",ci*100/7+"%");btn.style.setProperty("--tile-y",ri*100/7+"%");
   btn.dataset.square=pos;btn.style.zIndex=String(y.indexOf(r)+1);btn.setAttribute("role","gridcell");const label=pos+", "+(symbol?tr(symbol===symbol.toUpperCase()?"white":"black")+" "+tr(symbol.toUpperCase()):tr("emptySquare"));btn.setAttribute("aria-label",label+(state.selected===f.from&&f.to.includes(pos)?", "+tr("available"):""));btn.setAttribute("aria-selected",String(state.selected===pos));btn.tabIndex=state.active===pos?0:-1;
@@ -98,28 +110,35 @@ function renderBoard(focus=false){
    const side=symbol===symbol.toUpperCase()?"white":"black",kind=symbol.toUpperCase(),img=document.createElement("img");
    img.className="projected-piece"+(state.selected===pos?" selected":"");img.dataset.pos=pos;img.dataset.side=side;img.alt="";img.draggable=false;
    body=img;img.src=spriteUrl(state.tilt,state.piece,side,kind);
-   img.style.left=q.center.x*100+"%";img.style.top=q.center.y*100+"%";img.style.width=q.center.scale/8*TKSpriteSizes[state.tilt][kind]+"%";
+   img.style.left=q.center.x*100+"%";img.style.top=q.center.y*100+"%";img.style.width=q.center.scale/8*spriteWidth(kind)+"%";
    img.style.zIndex=String(ri+1);layer.append(img);
    hit=document.createElement("span");hit.className="piece-hit"+(state.selected===pos?" selected":"");
    hit.dataset.pos=pos;hit.style.left=img.style.left;hit.style.top=img.style.top;hit.style.width=img.style.width;
-   hit.style.zIndex=String(ri+1);hit.style.clipPath=TKHitMasks[state.tilt+"-"+side+"-"+kind];hits.append(hit);
+   hit.style.zIndex=String(ri+1);hit.style.clipPath=hitMask(side,kind);hits.append(hit);
    const shade=document.createElement("span");shade.className="projected-shadow"+(state.selected===pos?" selected":"");shade.dataset.pos=pos;
    shade.style.left=img.style.left;shade.style.top=img.style.top;
-   const base=q.center.scale/8*TKSpriteSizes[state.tilt][kind]*baseFractions[kind];
+   const base=q.center.scale/8*spriteWidth(kind)*baseFraction(kind);
    shade.style.width=base*1.72+"%";
    shade.style.height=base*.88/TKProjection.RATIO(state.tilt)*Math.cos(state.tilt*Math.PI/180)+"%";
    shadow=shade;shadows.append(shade);
   }if(state.selected===f.from&&f.to.includes(pos))btn.classList.add("target");
   btn.onclick=()=>{state.active=pos;choose(pos);};btn.onkeydown=e=>navigate(e,c,r);btn.draggable=pos===f.from;
   btn.ondragstart=e=>{e.dataTransfer.setData("text/plain",pos);e.dataTransfer.effectAllowed="move";state.selected=pos;state.active=pos;state.candidate=null;syncSelection();updateSelection();};btn.ondragend=()=>{if(!state.candidate&&!$("promotion").open){syncSelection(true);updateSelection()}};btn.ondragover=e=>{if(f.to.includes(pos))e.preventDefault();};btn.ondrop=e=>{e.preventDefault();if(e.dataTransfer.getData("text/plain")===f.from){state.selected=f.from;state.active=pos;choose(pos);}};
-  if(hit){
-   hit.onclick=btn.onclick;hit.draggable=btn.draggable;hit.ondragstart=btn.ondragstart;hit.ondragend=btn.ondragend;
-   hit.ondragover=btn.ondragover;hit.ondrop=btn.ondrop;
-   hit.onpointerenter=()=>btn.classList.add("piece-hover");hit.onpointerleave=()=>btn.classList.remove("piece-hover");
+  const wirePointer=el=>{
+   el.onclick=btn.onclick;el.draggable=btn.draggable;el.ondragstart=btn.ondragstart;el.ondragend=btn.ondragend;
+   el.ondragover=btn.ondragover;el.ondrop=btn.ondrop;
+   el.onpointerenter=()=>btn.classList.add("piece-hover");el.onpointerleave=()=>btn.classList.remove("piece-hover");
+  };
+  if(hit)wirePointer(hit);
+  if(centers){
+   const center=document.createElement("span");center.className="square-center-hit";center.dataset.pos=pos;
+   center.style.left=q.center.x*100+"%";center.style.top=q.center.y*100+"%";
+   center.style.width=(q.right-q.left)*32+"%";center.style.height=(q.bottom-q.top)*32+"%";
+   wirePointer(center);centers.append(center);
   }
   boardCells.set(pos,{button:btn,body,hit,shadow,label});row.append(btn);
  }b.append(row);}
- b.append(shadows,layer,hits);
+ b.append(shadows,layer,hits);if(centers)b.append(centers);
  const top=state.orientation==="white"?"black":"white",bottom=state.orientation;
  for(const [prefix,side] of [["top",top],["bottom",bottom]]){
    $(prefix+"Name").textContent=tr(side)+(state.mode==="machine"?" · "+tr(side===state.side?"you":"ai"):"");
@@ -215,9 +234,9 @@ function animateFixture(uci){
     const kind=f.move.promote,side=f.move.piece===f.move.piece.toUpperCase()?"white":"black";
     const promoted=clone(f.body,"projected-piece flight promotion-flight",f.move.from,f.move.to);
     promoted.dataset.motionKind=kind;promoted.src=spriteUrl(state.tilt,state.piece,side,kind);
-    const size=f.dest.scale/8*TKSpriteSizes[state.tilt][kind];
+    const size=f.dest.scale/8*spriteWidth(kind);
     mark(promoted,f.dx,f.dy,size+"%");
-    const base=size*baseFractions[kind],newShade=clone(f.shadow,"projected-shadow flight-shadow promotion-shadow",f.move.from,f.move.to);
+    const base=size*baseFraction(kind),newShade=clone(f.shadow,"projected-shadow flight-shadow promotion-shadow",f.move.from,f.move.to);
     mark(newShade,f.dx,f.dy,base*1.72+"%",base*.88/TKProjection.RATIO(state.tilt)*Math.cos(state.tilt*Math.PI/180)+"%");
     cross.push(run(f.body,[{opacity:1},{opacity:0}],{duration:150}),run(f.shadow,[{opacity:1},{opacity:0}],{duration:150}),run(promoted,[{opacity:0},{opacity:1}],{duration:150}),run(newShade,[{opacity:0},{opacity:1}],{duration:150}));
     // Only the promotion overlay participates in the held final pose.
@@ -288,6 +307,7 @@ $("pickMove").onclick=()=>{state.selected=fixture[state.scene].from;state.active
 $("cancelPromotion").onclick=()=>$("promotion").close();$("info").onclick=()=>$("ruleDialog").showModal();$("closeRules").onclick=()=>$("ruleDialog").close();
 const motionMedia=window.matchMedia?.("(prefers-reduced-motion: reduce)");
 motionMedia?.addEventListener?.("change",e=>{if(e.matches)cancelMotion()});
+artisanNarrow?.addEventListener?.("change",()=>{if(state.piece==="artisan"&&state.tilt===40){const focused=document.activeElement?.closest?.(".square")!=null;renderBoard(focused);}});
 const smallView=window.matchMedia?.("(max-width: 640px), (min-width: 641px) and (max-height: 600px)");
 const isSmall=()=>!!smallView?.matches;
 function openAppearance(){

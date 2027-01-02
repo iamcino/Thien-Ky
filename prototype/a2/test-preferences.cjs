@@ -1,8 +1,9 @@
 "use strict";
 const assert=require("node:assert/strict"),P=require("./preferences.js");
 const d=P.defaults(true);
-assert.deepEqual(d,{version:1,lang:"vi",theme:"dark",board:"wood",piece:"boxwood",tilt:30,contrast:true});
+assert.deepEqual(d,{version:1,lang:"vi",theme:"dark",board:"artisan",piece:"artisan",tilt:30,contrast:true});
 for(const bad of [null,"", "bad", "[]", '{"version":2,"lang":"en"}',"x".repeat(1025)])assert.deepEqual(P.decode(bad,d),d);
+assert.deepEqual(P.normalize({version:1,board:"wood",piece:"boxwood"},d),{...d,board:"wood",piece:"boxwood"});
 const v={version:1,lang:"en",theme:"light",board:"slate",piece:"metal",tilt:40,contrast:false,match:{},clock:1,request_id:"secret"};
 const want={version:1,lang:"en",theme:"light",board:"slate",piece:"metal",tilt:40,contrast:false};
 assert.deepEqual(P.normalize(v,d),want);
