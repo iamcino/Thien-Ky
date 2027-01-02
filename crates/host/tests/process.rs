@@ -281,7 +281,8 @@ fn a_host_killed_while_the_machine_thinks_lets_it_move_once() {
     let mut program = Program::start(&folder.db());
     let body = create(machine("white", "sovereign"), plain(), minutes(1, 0));
     let m = id(&program.call(&message("c", body)));
-    let command = message("p", command_body(&m, 0, "white", play("e2e4")));
+    // Not in the opening book of the engine, or the machine would not have to think.
+    let command = message("p", command_body(&m, 0, "white", play("h2h4")));
     let receipt = program.call(&command);
     std::thread::sleep(Duration::from_millis(200));
     program.kill();

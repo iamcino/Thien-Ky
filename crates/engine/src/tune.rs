@@ -108,6 +108,8 @@ tune! {
     elements = 0;
     /// Which voters are heard, one bit each.
     voters = 127;
+    /// Play from the opening book, see `book.rs`. 0 is off.
+    book = 0;
     /// Belongs to the game, so that no two games change pace alike.
     luck = 0;
 }
@@ -126,6 +128,7 @@ impl Tune {
             bold: 60,
             desperate: 120,
             elements: 1,
+            book: 1,
             ..self
         }
     }

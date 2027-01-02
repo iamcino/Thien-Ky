@@ -19,7 +19,7 @@ use crate::{
     mate_distance,
     search::{mix, Finish, Limits, Options, Report, Searcher},
     watch::Watch,
-    Line, Style,
+    Book, Line, Style,
 };
 
 /// How strong the machine plays, in practice points. [`Strength::FULL`] holds
@@ -82,6 +82,9 @@ const KEPT: i32 = 60;
 const CHECK: u64 = 4_000;
 /// Nodes of one glance at most.
 const GLANCE: u64 = 20_000;
+/// Nodes for the score of a move from the book at most. Enough to read the last
+/// move of the other side as well.
+const RECALL: u64 = 100_000;
 /// From this many nodes on the search gets deep enough for style.
 const STYLED: u64 = 16_000;
 
@@ -141,13 +144,33 @@ impl Rival {
         stop: &StopToken,
         on_depth: impl FnMut(&Report),
     ) -> Finish {
+        let luck = Luck::new(seed, line);
+        // A search without an end is somebody looking into the position, who wants
+        // to know more than what the book says.
+        let ends = limits.nodes < u64::MAX || limits.time.is_some();
+        let booked = (options.tune.book > 0 && ends)
+            .then(|| Book::bundled().pick(line, only, luck.number(5)))
+            .flatten();
         let Some(manner) = strength.manner() else {
-            return self.think(line, only, limits, options, stop, on_depth);
+            return match booked {
+                Some(mv) => self.recall(line, mv, limits, options, stop, on_depth),
+                None => self.think(line, only, limits, options, stop, on_depth),
+            };
         };
         let mut options = options;
         if manner.nodes < STYLED {
             // Style needs a deep search first and would only take nodes from it.
             options.tune.style = 0;
+        }
+        // Who does not know the openings well also leaves the book more often.
+        let glances = luck.part(0, 1_000) < manner.lapse;
+        if let Some(mv) = booked.filter(|_| !glances) {
+            let limits = Limits {
+                nodes: limits.nodes.min(manner.nodes),
+                threads: 1,
+                ..limits
+            };
+            return self.recall(line, mv, limits, options, stop, on_depth);
         }
         let started = Watch::start();
         let mut spent = 0;
@@ -171,8 +194,6 @@ impl Rival {
         };
         let first = *mv;
         spent += report.nodes;
-        let luck = Luck::new(seed, line);
-        let glances = luck.part(0, 1_000) < manner.lapse;
         if mate_distance(report.value).is_some() || !glances && manner.nodes >= CHECK {
             return finish;
         }
@@ -279,6 +300,23 @@ impl Rival {
             .0
     }
 
+    /// A move from the book, searched only as far as its score is needed.
+    fn recall(
+        &mut self,
+        line: &Line,
+        mv: Move,
+        limits: Limits,
+        options: Options,
+        stop: &StopToken,
+        on_depth: impl FnMut(&Report),
+    ) -> Finish {
+        let limits = Limits {
+            nodes: limits.nodes.min(RECALL),
+            ..whole(limits)
+        };
+        self.think(line, Some(&[mv]), limits, options, stop, on_depth)
+    }
+
     /// The move that comes to mind first, and the nodes it took.
     fn glance(
         &mut self,
@@ -357,10 +395,13 @@ impl Luck {
 
     /// The number called `which`, from 0 to below `most`.
     fn part(self, which: u64, most: u32) -> u32 {
-        (mix(self
+        (self.number(which) % u64::from(most.max(1))) as u32
+    }
+
+    fn number(self, which: u64) -> u64 {
+        mix(self
             .0
             .wrapping_add(which.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
-            % u64::from(most.max(1))) as u32
     }
 }
 
