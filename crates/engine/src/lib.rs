@@ -1,6 +1,6 @@
 //! The chess engine of Thiên Kỳ: hand-written evaluation and alpha-beta search
-//! on the CPU. No network, no weights, and no files but its own small opening book
-//! that is compiled in.
+//! on the CPU. No network, no weights, and no files but a small opening book and a
+//! list of puzzles that are compiled in.
 //!
 //! All rules come from `tk-rules`. [`Searcher`] is the search itself, [`Player`]
 //! fits it to the seam in `tk-search-api` that the Host uses.
@@ -12,6 +12,7 @@ mod judge;
 mod level;
 mod line;
 mod player;
+pub mod puzzle;
 mod review;
 mod scoring;
 mod search;
