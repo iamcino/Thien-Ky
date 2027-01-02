@@ -141,9 +141,9 @@ test('all matches come as one file and go back in', async () => {
   assert.equal(workers[0].last.type, 'save_matches');
   // Far longer than any request may take.
   await pass(200_000);
-  await reply({text: '{}\nĐẹp\n', matches: 3, studies: 1, left_out: 2});
+  await reply({text: '{}\nĐẹp\n', matches: 3, studies: 1, puzzles: 4, left_out: 2});
   const {file, ...counts} = saving.value;
-  assert.deepEqual(counts, {matches: 3, studies: 1, leftOut: 2});
+  assert.deepEqual(counts, {matches: 3, studies: 1, puzzles: 4, leftOut: 2});
   assert.match(file.name, /^thien-ky-\d{4}-\d\d-\d\d\.jsonl$/);
   assert.equal(await file.text(), '{}\nĐẹp\n');
 

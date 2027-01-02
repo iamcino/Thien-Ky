@@ -41,6 +41,7 @@ fn known(text: &str) -> Loaded {
     Loaded {
         matches: sorted("match"),
         studies: sorted("study"),
+        puzzles: sorted("puzzle"),
         unreadable: 0,
     }
 }
@@ -49,14 +50,16 @@ fn added(text: &str) -> Loaded {
     let Loaded {
         mut matches,
         mut studies,
+        mut puzzles,
         ..
     } = known(text);
-    for sorted in [&mut matches, &mut studies] {
+    for sorted in [&mut matches, &mut studies, &mut puzzles] {
         sorted.added = std::mem::take(&mut sorted.known);
     }
     Loaded {
         matches,
         studies,
+        puzzles,
         unreadable: 0,
     }
 }
@@ -313,9 +316,12 @@ fn only_files_of_saved_matches_are_read() {
         let result = rig.host().load(ME, text.to_owned());
         assert!(matches!(result, Err(StoreError::NotSaved)), "{text}");
     }
-    let newer = first("2").replace("studies", "puzzles");
+    let newer = first("3").replace("studies", "endgames");
     let result = rig.host().load(ME, newer);
     assert!(matches!(result, Err(StoreError::SavedByNewer)));
+    // The second version has puzzles, and says so.
+    let result = rig.host().load(ME, first("2"));
+    assert!(matches!(result, Err(StoreError::NotSaved)));
     assert_eq!(load(&rig, &first("1")), Loaded::default());
     assert_eq!(save(&rig).text, before);
 }

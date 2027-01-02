@@ -68,6 +68,7 @@ pub struct Rig {
     pub time: Arc<ManualTime>,
     engines: Option<Arc<dyn Engines>>,
     schema: Schema,
+    puzzles: Schema,
     next_id: AtomicU64,
     pub folder: Folder,
 }
@@ -86,6 +87,7 @@ impl Rig {
             time,
             engines,
             schema: Schema::wire(),
+            puzzles: Schema::puzzles(),
             next_id: AtomicU64::new(0),
             folder,
         }
@@ -120,7 +122,8 @@ impl Rig {
 
     /// Queues a message; the answer arrives on the channel.
     pub fn send(&self, actor: &str, message: &Value) -> mpsc::Receiver<Value> {
-        assert!(self.schema.request(message), "bad request {message}");
+        let known = self.schema.request(message) || self.puzzles.request(message);
+        assert!(known, "bad request {message}");
         let (sender, answer) = mpsc::channel();
         self.host()
             .submit_wire(actor, message.to_string().as_bytes(), move |text| {
@@ -134,7 +137,8 @@ impl Rig {
         let answer = answer
             .recv_timeout(Duration::from_secs(20))
             .expect("an answer");
-        assert!(self.schema.response(&answer), "bad response {answer}");
+        let known = self.schema.response(&answer) || self.puzzles.response(&answer);
+        assert!(known, "bad response {answer}");
         answer
     }
 

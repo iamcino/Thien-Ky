@@ -816,7 +816,7 @@ pub(crate) fn int(n: u64) -> i64 {
     i64::try_from(n).expect("the wire limits numbers to 2^53")
 }
 
-fn uint(r: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
+pub(crate) fn uint(r: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
     opt_uint(r, column)?.ok_or(rusqlite::Error::IntegralValueOutOfRange(column, 0))
 }
 
@@ -826,7 +826,11 @@ fn opt_uint(r: &Row<'_>, column: usize) -> rusqlite::Result<Option<u64>> {
         .transpose()
 }
 
-fn parsed<T>(r: &Row<'_>, column: usize, parse: impl Fn(&str) -> Option<T>) -> rusqlite::Result<T> {
+pub(crate) fn parsed<T>(
+    r: &Row<'_>,
+    column: usize,
+    parse: impl Fn(&str) -> Option<T>,
+) -> rusqlite::Result<T> {
     let text: String = r.get(column)?;
     parse(&text).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -860,6 +864,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         game::{self, Cause, Change},
+        puzzle::Puzzles,
         wire::{Command, Mode, Policy, TimeControl},
     };
 
@@ -1042,7 +1047,7 @@ pub(crate) mod tests {
     fn loading_fails_as_a_whole() {
         let folder = Folder::new("load");
         let (store, m) = filled(&folder.db());
-        let good = store.save("me").unwrap();
+        let good = store.save("me", &Puzzles::bundled()).unwrap();
         let first = good.text.lines().nth(1).unwrap();
         let other = first
             .replace("m-1", "m-2")
@@ -1054,18 +1059,18 @@ pub(crate) mod tests {
             "CREATE TEMP TRIGGER stop BEFORE INSERT ON main.events WHEN new.match_id = 'm-2'
              AND new.rev = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
         );
-        assert!(there.load_saved("me", &text).is_err());
-        assert_eq!(there.save("me").unwrap().matches, 0);
+        assert!(there.load_saved("me", &text, &Puzzles::bundled()).is_err());
+        assert_eq!(there.save("me", &Puzzles::bundled()).unwrap().matches, 0);
         there.sql("DROP TRIGGER stop");
-        let loaded = there.load_saved("me", &text).unwrap();
+        let loaded = there.load_saved("me", &text, &Puzzles::bundled()).unwrap();
         assert_eq!(loaded.matches.added, ["m-1", "m-2"]);
         assert_eq!(read(&there).game(), m.game());
 
         // One that is damaged here is neither saved nor written over.
         there.sql("UPDATE events SET move = 'e7e6e' WHERE match_id = 'm-1' AND rev = 2");
-        let saved = there.save("me").unwrap();
+        let saved = there.save("me", &Puzzles::bundled()).unwrap();
         assert_eq!((saved.matches, saved.left_out), (1, 1));
-        let loaded = there.load_saved("me", &text).unwrap();
+        let loaded = there.load_saved("me", &text, &Puzzles::bundled()).unwrap();
         assert_eq!(loaded.matches.different, ["m-1"]);
         assert_eq!(loaded.matches.known, ["m-2"]);
     }

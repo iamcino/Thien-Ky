@@ -261,6 +261,38 @@ const page = window.page = {
     await session.close();
     return {matches: back.matches, bytes: back.file.size};
   },
+  // A puzzle from the list to the mate, each move after a hint, and all of it into a
+  // file and out again. The client of the site has no puzzles yet, so this asks the
+  // Host itself.
+  async puzzles() {
+    await open();
+    const sent = [], send = async (type, body) => {
+      const request = {version: 1, type, request_id: crypto.randomUUID(), ...body}, answer = await host.exchange(request);
+      if (answer.type === 'error') throw Error(`${type}: ${text(answer)}`);
+      sent.push([request, answer]); return answer;
+    };
+    const list = (solved) => ask('list_puzzles', {difficulty: 'hard', solved, page_size: 50, cursor: null});
+    const {items: [{puzzle}], total_points} = await list('unsolved');
+    let {snapshot: s} = await send('select_puzzle', {puzzle_id: puzzle.puzzle_id});
+    const at = () => ({match_id: s.match_id, expected_rev: s.rev, as_side: puzzle.solver_side}), times = [];
+    while (s.status === 'active') {
+      const {hint, snapshot} = await send('puzzle_hint', {...at(), level: 'move'}); s = snapshot;
+      const started = performance.now();
+      ({snapshot: s} = await send('command', {...at(), command: {type: 'play', uci: hint.uci}}));
+      times.push(performance.now() - started);
+    }
+    same([s.status, s.attempt_points, s.history.length], ['solved', 180, 2 * puzzle.mate_in - 1], 'solved with help');
+    const {line} = await send('puzzle_solution', at());
+    same(line.length, 2 * puzzle.mate_in - 1, 'the solution');
+    await session.close(); await open();
+    for (const [request, answer] of sent) same(await host.exchange(request), answer, 'the same receipt');
+    const {items, total_points: points} = await list('solved');
+    same([items.at(-1).progress.match_id.slice(0, 4), points], ['puz-', total_points + 180], 'the list knows');
+    const {file} = await host.saveMatches(), other = await unstored('player-3');
+    same((await other.loadMatches(file)).puzzles.added.includes(s.match_id), true, 'there');
+    await other.close(); await session.close();
+    return {mate_in: puzzle.mate_in, slowest_move_ms: +Math.max(...times).toFixed(1)};
+  },
   // What the older site has stored is there after the upgrade, in the browser's
   // own files.
   async upgraded() {
