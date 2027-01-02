@@ -95,6 +95,13 @@ test('a file that somebody has changed cannot spoil anything', async () => {
         event.body = JSON.stringify({...JSON.parse(event.body), strength});
       }));
     }
+    for (const points of ['invalid', 1e9]) {
+      await refused(h, change(played, ([event]) => {
+        const body = JSON.parse(event.body);
+        body.rating.points = points;
+        event.body = JSON.stringify(body);
+      }));
+    }
     assert.equal((await h.create(null, machine)).type, 'receipt');
     assert.equal((await h.loadMatches(played)).matches.added.length, 1);
   });
