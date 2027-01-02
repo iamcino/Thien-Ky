@@ -1,0 +1,2057 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/iamcino/Thien-Ky/contracts/puzzle-v1/wire.schema.json",
+  "title": "Thi\u00ean K\u1ef3 puzzle-v1 extension (proposal; separate from base wire v1)",
+  "description": "Strict shape only. Host owns proof, auth, history, scoring and durability; no production puzzle content.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    }
+  ],
+  "$defs": {
+    "puzzle_id": {
+      "type": "string",
+      "pattern": "^pz-[A-Za-z0-9][A-Za-z0-9._~-]{0,124}$(?![\\s\\S])"
+    },
+    "attempt_id": {
+      "type": "string",
+      "pattern": "^puz-[A-Za-z0-9][A-Za-z0-9._~-]{0,123}$(?![\\s\\S])"
+    },
+    "cursor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9._~-]+$(?![\\s\\S])"
+    },
+    "difficulty": {
+      "enum": [
+        "easy",
+        "medium",
+        "hard"
+      ]
+    },
+    "source": {
+      "enum": [
+        "tk_engine",
+        "lichess"
+      ]
+    },
+    "mate_in": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 5
+    },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "puzzle_id": {
+          "$ref": "#/$defs/puzzle_id"
+        },
+        "fen": {
+          "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/fen"
+        },
+        "solver_side": {
+          "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/side"
+        },
+        "mate_in": {
+          "$ref": "#/$defs/mate_in"
+        },
+        "difficulty": {
+          "$ref": "#/$defs/difficulty"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          },
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "puzzle_id",
+        "fen",
+        "solver_side",
+        "mate_in",
+        "difficulty",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "status": {
+      "enum": [
+        "active",
+        "failed",
+        "solved",
+        "revealed"
+      ]
+    },
+    "progress": {
+      "type": "object",
+      "properties": {
+        "match_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/attempt_id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "solved": {
+          "type": "boolean"
+        },
+        "best_points": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300
+        },
+        "revealed_ever": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "match_id",
+        "attempts",
+        "solved",
+        "best_points",
+        "revealed_ever"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "attempts": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "match_id": {
+                "type": "null"
+              },
+              "solved": {
+                "const": false
+              },
+              "best_points": {
+                "const": 0
+              },
+              "revealed_ever": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempts": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "match_id": {
+                "$ref": "#/$defs/attempt_id"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "solved": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "catalog_item": {
+      "type": "object",
+      "properties": {
+        "puzzle": {
+          "$ref": "#/$defs/metadata"
+        },
+        "progress": {
+          "$ref": "#/$defs/progress"
+        }
+      },
+      "required": [
+        "puzzle",
+        "progress"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "progress": {
+                "properties": {
+                  "best_points": {
+                    "enum": [
+                      0,
+                      60,
+                      85,
+                      100
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "progress": {
+                "properties": {
+                  "best_points": {
+                    "enum": [
+                      0,
+                      120,
+                      170,
+                      200
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "progress": {
+                "properties": {
+                  "best_points": {
+                    "enum": [
+                      0,
+                      180,
+                      255,
+                      300
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "assistance": {
+      "enum": [
+        "none",
+        "piece",
+        "move",
+        "solution"
+      ]
+    },
+    "score_cap": {
+      "enum": [
+        0,
+        60,
+        85,
+        100
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "properties": {
+        "match_id": {
+          "$ref": "#/$defs/attempt_id"
+        },
+        "rev": {
+          "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/revision"
+        },
+        "puzzle": {
+          "$ref": "#/$defs/metadata"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "fen": {
+          "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/fen"
+        },
+        "side_to_move": {
+          "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/side"
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/move_record"
+          },
+          "minItems": 0,
+          "maxItems": 9
+        },
+        "legal_moves": {
+          "type": "array",
+          "items": {
+            "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/uci"
+          },
+          "minItems": 0,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "controlled_sides": {
+          "type": "array",
+          "items": {
+            "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/side"
+          },
+          "minItems": 0,
+          "maxItems": 1,
+          "uniqueItems": true
+        },
+        "clock": {
+          "type": "null"
+        },
+        "remaining_mate": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "assistance": {
+          "$ref": "#/$defs/assistance"
+        },
+        "revealed_ever": {
+          "type": "boolean"
+        },
+        "score_cap_percent": {
+          "$ref": "#/$defs/score_cap"
+        },
+        "attempt_points": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300
+        },
+        "best_points": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300
+        },
+        "solved_before": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "match_id",
+        "rev",
+        "puzzle",
+        "attempt",
+        "status",
+        "fen",
+        "side_to_move",
+        "history",
+        "legal_moves",
+        "controlled_sides",
+        "clock",
+        "remaining_mate",
+        "assistance",
+        "revealed_ever",
+        "score_cap_percent",
+        "attempt_points",
+        "best_points",
+        "solved_before"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "active"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "legal_moves": {
+                "minItems": 1
+              },
+              "controlled_sides": {
+                "minItems": 1
+              },
+              "remaining_mate": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              "attempt_points": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "not": {
+                  "const": "active"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "legal_moves": {
+                "maxItems": 0
+              },
+              "controlled_sides": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "remaining_mate": {
+                "const": 0
+              },
+              "solved_before": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 0
+              },
+              "remaining_mate": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "revealed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "assistance": {
+                "const": "solution"
+              },
+              "revealed_ever": {
+                "const": true
+              },
+              "score_cap_percent": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "assistance": {
+                "const": "solution"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "revealed_ever": {
+                "const": true
+              },
+              "score_cap_percent": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "solved_before": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 9007199254740991
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "enum": [
+                  0,
+                  60
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "assistance": {
+                "const": "move"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "enum": [
+                  0,
+                  60
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "assistance": {
+                "const": "piece"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "enum": [
+                  0,
+                  60,
+                  85
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 100
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "attempt": {
+                "const": 1
+              },
+              "assistance": {
+                "const": "none"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 85
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "attempt": {
+                "const": 1
+              },
+              "assistance": {
+                "const": "piece"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "revealed_ever": {
+                    "const": true
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "const": "solved"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "enum": [
+                  0,
+                  60,
+                  85,
+                  100
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "easy"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 0
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "easy"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 60
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 60
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "easy"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 85
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 85
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "easy"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 100
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "enum": [
+                  0,
+                  120,
+                  170,
+                  200
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "medium"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 0
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "medium"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 60
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 120
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "medium"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 85
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 170
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "medium"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 100
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 200
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "enum": [
+                  0,
+                  180,
+                  255,
+                  300
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "hard"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 0
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "hard"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 60
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 180
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "hard"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 85
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 255
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "puzzle": {
+                    "properties": {
+                      "difficulty": {
+                        "const": "hard"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "solved"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "score_cap_percent": {
+                    "const": 100
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "attempt_points": {
+                "const": 300
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "active"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "assistance": {
+                "not": {
+                  "const": "solution"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "hint": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "const": "piece"
+            },
+            "from": {
+              "type": "string",
+              "pattern": "^[a-h][1-8]$(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "level",
+            "from"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "const": "move"
+            },
+            "uci": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/uci"
+            }
+          },
+          "required": [
+            "level",
+            "uci"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "source_ref": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/source"
+        },
+        "upstream_id": {
+          "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+        }
+      },
+      "required": [
+        "kind",
+        "upstream_id"
+      ],
+      "additionalProperties": false
+    },
+    "request": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "list_puzzles"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "difficulty": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/difficulty"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "solved": {
+              "enum": [
+                "all",
+                "solved",
+                "unsolved"
+              ]
+            },
+            "page_size": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/cursor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "difficulty",
+            "solved",
+            "page_size",
+            "cursor"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "select_puzzle"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "puzzle_id": {
+              "$ref": "#/$defs/puzzle_id"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "puzzle_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "get_snapshot"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "match_id": {
+              "$ref": "#/$defs/attempt_id"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "match_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "command"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "match_id": {
+              "$ref": "#/$defs/attempt_id"
+            },
+            "expected_rev": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/revision"
+            },
+            "as_side": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/side"
+            },
+            "command": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "play"
+                },
+                "uci": {
+                  "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/uci"
+                }
+              },
+              "required": [
+                "type",
+                "uci"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "match_id",
+            "expected_rev",
+            "as_side",
+            "command"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "puzzle_hint"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "match_id": {
+              "$ref": "#/$defs/attempt_id"
+            },
+            "expected_rev": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/revision"
+            },
+            "as_side": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/side"
+            },
+            "level": {
+              "enum": [
+                "piece",
+                "move"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "match_id",
+            "expected_rev",
+            "as_side",
+            "level"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "puzzle_solution"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "match_id": {
+              "$ref": "#/$defs/attempt_id"
+            },
+            "expected_rev": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/revision"
+            },
+            "as_side": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/side"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "match_id",
+            "expected_rev",
+            "as_side"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "puzzle_retry"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "match_id": {
+              "$ref": "#/$defs/attempt_id"
+            },
+            "expected_rev": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/revision"
+            },
+            "as_side": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/side"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "match_id",
+            "expected_rev",
+            "as_side"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "response": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "puzzle_page"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "catalog_version": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "progress_rev": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/revision"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/catalog_item"
+              },
+              "minItems": 0,
+              "maxItems": 50
+            },
+            "next_cursor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/cursor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "total_matching": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "solved_count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "total_points": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "catalog_version",
+            "progress_rev",
+            "items",
+            "next_cursor",
+            "total_matching",
+            "solved_count",
+            "total_points"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "puzzle_snapshot"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/snapshot"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "snapshot"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "puzzle_receipt"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "result": {
+              "enum": [
+                "selected",
+                "correct",
+                "wrong",
+                "solved",
+                "retried"
+              ]
+            },
+            "snapshot": {
+              "$ref": "#/$defs/snapshot"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "result",
+            "snapshot"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "result": {
+                    "const": "correct"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "status": {
+                        "const": "active"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "result": {
+                    "const": "wrong"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "status": {
+                        "const": "failed"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "result": {
+                    "const": "solved"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "status": {
+                        "const": "solved"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "result": {
+                    "const": "retried"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "status": {
+                        "const": "active"
+                      },
+                      "attempt": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 9007199254740991
+                      },
+                      "history": {
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "puzzle_hint"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "snapshot": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/snapshot"
+                },
+                {
+                  "properties": {
+                    "status": {
+                      "const": "active"
+                    }
+                  }
+                }
+              ]
+            },
+            "hint": {
+              "$ref": "#/$defs/hint"
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "snapshot",
+            "hint"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "hint": {
+                    "properties": {
+                      "level": {
+                        "const": "piece"
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "assistance": {
+                        "enum": [
+                          "piece",
+                          "move"
+                        ]
+                      },
+                      "score_cap_percent": {
+                        "enum": [
+                          0,
+                          60,
+                          85
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "hint": {
+                    "properties": {
+                      "level": {
+                        "const": "move"
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "assistance": {
+                        "const": "move"
+                      },
+                      "score_cap_percent": {
+                        "enum": [
+                          0,
+                          60
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "type": {
+              "const": "puzzle_solution"
+            },
+            "request_id": {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            "snapshot": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/snapshot"
+                },
+                {
+                  "properties": {
+                    "revealed_ever": {
+                      "const": true
+                    },
+                    "status": {
+                      "enum": [
+                        "solved",
+                        "revealed"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "line": {
+              "type": "array",
+              "items": {
+                "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/move_record"
+              },
+              "minItems": 3,
+              "maxItems": 9
+            },
+            "source_refs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/source_ref"
+              },
+              "minItems": 1,
+              "maxItems": 2,
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "version",
+            "type",
+            "request_id",
+            "snapshot",
+            "line",
+            "source_refs"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "puzzle": {
+                        "properties": {
+                          "mate_in": {
+                            "const": 2
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "line": {
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "puzzle": {
+                        "properties": {
+                          "mate_in": {
+                            "const": 3
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "line": {
+                    "minItems": 5,
+                    "maxItems": 5
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "puzzle": {
+                        "properties": {
+                          "mate_in": {
+                            "const": 4
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "line": {
+                    "minItems": 7,
+                    "maxItems": 7
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "snapshot": {
+                    "properties": {
+                      "puzzle": {
+                        "properties": {
+                          "mate_in": {
+                            "const": 5
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "line": {
+                    "minItems": 9,
+                    "maxItems": 9
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/response"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "error"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

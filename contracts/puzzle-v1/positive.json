@@ -1,0 +1,699 @@
+{
+  "list_all": {
+    "version": 1,
+    "type": "list_puzzles",
+    "request_id": "list-1",
+    "difficulty": null,
+    "solved": "all",
+    "page_size": 30,
+    "cursor": null
+  },
+  "list_hard_unsolved_page2": {
+    "version": 1,
+    "type": "list_puzzles",
+    "request_id": "list-2",
+    "difficulty": "hard",
+    "solved": "unsolved",
+    "page_size": 50,
+    "cursor": "page-2-opaque"
+  },
+  "select": {
+    "version": 1,
+    "type": "select_puzzle",
+    "request_id": "sel-1",
+    "puzzle_id": "pz-fixture-m2"
+  },
+  "get": {
+    "version": 1,
+    "type": "get_snapshot",
+    "request_id": "read-1",
+    "match_id": "puz-fixture-opaque"
+  },
+  "play": {
+    "version": 1,
+    "type": "command",
+    "request_id": "play-1",
+    "match_id": "puz-fixture-opaque",
+    "expected_rev": 0,
+    "as_side": "white",
+    "command": {
+      "type": "play",
+      "uci": "a2e6"
+    }
+  },
+  "play_promotion": {
+    "version": 1,
+    "type": "command",
+    "request_id": "play-promo",
+    "match_id": "puz-fixture-opaque",
+    "expected_rev": 4,
+    "as_side": "black",
+    "command": {
+      "type": "play",
+      "uci": "f2f1q"
+    }
+  },
+  "hint_piece_request": {
+    "version": 1,
+    "type": "puzzle_hint",
+    "request_id": "hint-1",
+    "match_id": "puz-fixture-opaque",
+    "expected_rev": 0,
+    "as_side": "white",
+    "level": "piece"
+  },
+  "hint_move_request": {
+    "version": 1,
+    "type": "puzzle_hint",
+    "request_id": "hint-2",
+    "match_id": "puz-fixture-opaque",
+    "expected_rev": 1,
+    "as_side": "white",
+    "level": "move"
+  },
+  "solution_request": {
+    "version": 1,
+    "type": "puzzle_solution",
+    "request_id": "sol-1",
+    "match_id": "puz-fixture-opaque",
+    "expected_rev": 0,
+    "as_side": "white"
+  },
+  "retry_request": {
+    "version": 1,
+    "type": "puzzle_retry",
+    "request_id": "retry-1",
+    "match_id": "puz-fixture-opaque",
+    "expected_rev": 1,
+    "as_side": "white"
+  },
+  "page": {
+    "version": 1,
+    "type": "puzzle_page",
+    "request_id": "list-1",
+    "catalog_version": "catalog-v1",
+    "progress_rev": 0,
+    "items": [
+      {
+        "puzzle": {
+          "puzzle_id": "pz-fixture-m2",
+          "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+          "solver_side": "white",
+          "mate_in": 2,
+          "difficulty": "easy",
+          "sources": [
+            "lichess"
+          ]
+        },
+        "progress": {
+          "match_id": null,
+          "attempts": 0,
+          "solved": false,
+          "best_points": 0,
+          "revealed_ever": false
+        }
+      },
+      {
+        "puzzle": {
+          "puzzle_id": "pz-fixture-black",
+          "fen": "5k2/b5pp/b1pp1B2/4p3/1p2P3/3P4/1PPKNqPP/Q5NR b - - 1 18",
+          "solver_side": "black",
+          "mate_in": 4,
+          "difficulty": "hard",
+          "sources": [
+            "tk_engine",
+            "lichess"
+          ]
+        },
+        "progress": {
+          "match_id": null,
+          "attempts": 0,
+          "solved": false,
+          "best_points": 0,
+          "revealed_ever": false
+        }
+      }
+    ],
+    "next_cursor": "page-2-opaque",
+    "total_matching": 300,
+    "solved_count": 0,
+    "total_points": 0
+  },
+  "empty_page": {
+    "version": 1,
+    "type": "puzzle_page",
+    "request_id": "list-empty",
+    "catalog_version": "catalog-v1",
+    "progress_rev": 1,
+    "items": [],
+    "next_cursor": null,
+    "total_matching": 0,
+    "solved_count": 0,
+    "total_points": 0
+  },
+  "selected": {
+    "version": 1,
+    "type": "puzzle_receipt",
+    "request_id": "sel-1",
+    "result": "selected",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 0,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "active",
+      "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+      "side_to_move": "white",
+      "history": [],
+      "legal_moves": [
+        "a2e6",
+        "a3b4",
+        "f7f8"
+      ],
+      "controlled_sides": [
+        "white"
+      ],
+      "clock": null,
+      "remaining_mate": 2,
+      "assistance": "none",
+      "revealed_ever": false,
+      "score_cap_percent": 100,
+      "attempt_points": 0,
+      "best_points": 0,
+      "solved_before": false
+    }
+  },
+  "snapshot": {
+    "version": 1,
+    "type": "puzzle_snapshot",
+    "request_id": "read-1",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 0,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "active",
+      "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+      "side_to_move": "white",
+      "history": [],
+      "legal_moves": [
+        "a2e6",
+        "a3b4",
+        "f7f8"
+      ],
+      "controlled_sides": [
+        "white"
+      ],
+      "clock": null,
+      "remaining_mate": 2,
+      "assistance": "none",
+      "revealed_ever": false,
+      "score_cap_percent": 100,
+      "attempt_points": 0,
+      "best_points": 0,
+      "solved_before": false
+    }
+  },
+  "black_snapshot": {
+    "version": 1,
+    "type": "puzzle_snapshot",
+    "request_id": "read-black",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 0,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-black",
+        "fen": "5k2/b5pp/b1pp1B2/4p3/1p2P3/3P4/1PPKNqPP/Q5NR b - - 1 18",
+        "solver_side": "black",
+        "mate_in": 4,
+        "difficulty": "hard",
+        "sources": [
+          "tk_engine",
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "active",
+      "fen": "5k2/b5pp/b1pp1B2/4p3/1p2P3/3P4/1PPKNqPP/Q5NR b - - 1 18",
+      "side_to_move": "black",
+      "history": [],
+      "legal_moves": [
+        "f2f1q",
+        "a1b1"
+      ],
+      "controlled_sides": [
+        "black"
+      ],
+      "clock": null,
+      "remaining_mate": 4,
+      "assistance": "none",
+      "revealed_ever": false,
+      "score_cap_percent": 100,
+      "attempt_points": 0,
+      "best_points": 0,
+      "solved_before": false
+    }
+  },
+  "correct": {
+    "version": 1,
+    "type": "puzzle_receipt",
+    "request_id": "play-1",
+    "result": "correct",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 1,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "active",
+      "fen": "q2k2nr/1pp1nQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 w - - 3 19",
+      "side_to_move": "white",
+      "history": [
+        {
+          "ply": 1,
+          "uci": "a2e6",
+          "san": "Be6+",
+          "fen_after": "q5nr/1ppknQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 2 18"
+        },
+        {
+          "ply": 2,
+          "uci": "d7d8",
+          "san": "Kd8",
+          "fen_after": "q2k2nr/1pp1nQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 w - - 3 19"
+        }
+      ],
+      "legal_moves": [
+        "f7f8",
+        "f7g7"
+      ],
+      "controlled_sides": [
+        "white"
+      ],
+      "clock": null,
+      "remaining_mate": 1,
+      "assistance": "none",
+      "revealed_ever": false,
+      "score_cap_percent": 100,
+      "attempt_points": 0,
+      "best_points": 0,
+      "solved_before": false
+    }
+  },
+  "wrong": {
+    "version": 1,
+    "type": "puzzle_receipt",
+    "request_id": "wrong-1",
+    "result": "wrong",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 1,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "failed",
+      "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+      "side_to_move": "white",
+      "history": [],
+      "legal_moves": [],
+      "controlled_sides": [],
+      "clock": null,
+      "remaining_mate": 2,
+      "assistance": "none",
+      "revealed_ever": false,
+      "score_cap_percent": 100,
+      "attempt_points": 0,
+      "best_points": 0,
+      "solved_before": false
+    }
+  },
+  "solved": {
+    "version": 1,
+    "type": "puzzle_receipt",
+    "request_id": "play-2",
+    "result": "solved",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 2,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "solved",
+      "fen": "q2k1Qnr/1pp1n1pp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 4 19",
+      "side_to_move": "black",
+      "history": [
+        {
+          "ply": 1,
+          "uci": "a2e6",
+          "san": "Be6+",
+          "fen_after": "q5nr/1ppknQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 2 18"
+        },
+        {
+          "ply": 2,
+          "uci": "d7d8",
+          "san": "Kd8",
+          "fen_after": "q2k2nr/1pp1nQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 w - - 3 19"
+        },
+        {
+          "ply": 3,
+          "uci": "f7f8",
+          "san": "Qf8#",
+          "fen_after": "q2k1Qnr/1pp1n1pp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 4 19"
+        }
+      ],
+      "legal_moves": [],
+      "controlled_sides": [],
+      "clock": null,
+      "remaining_mate": 0,
+      "assistance": "none",
+      "revealed_ever": false,
+      "score_cap_percent": 100,
+      "attempt_points": 100,
+      "best_points": 100,
+      "solved_before": true
+    }
+  },
+  "retried": {
+    "version": 1,
+    "type": "puzzle_receipt",
+    "request_id": "retry-1",
+    "result": "retried",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 2,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 2,
+      "status": "active",
+      "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+      "side_to_move": "white",
+      "history": [],
+      "legal_moves": [
+        "a2e6",
+        "a3b4",
+        "f7f8"
+      ],
+      "controlled_sides": [
+        "white"
+      ],
+      "clock": null,
+      "remaining_mate": 2,
+      "assistance": "none",
+      "revealed_ever": false,
+      "score_cap_percent": 60,
+      "attempt_points": 0,
+      "best_points": 0,
+      "solved_before": false
+    }
+  },
+  "piece_hint": {
+    "version": 1,
+    "type": "puzzle_hint",
+    "request_id": "hint-1",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 1,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "active",
+      "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+      "side_to_move": "white",
+      "history": [],
+      "legal_moves": [
+        "a2e6",
+        "a3b4",
+        "f7f8"
+      ],
+      "controlled_sides": [
+        "white"
+      ],
+      "clock": null,
+      "remaining_mate": 2,
+      "assistance": "piece",
+      "revealed_ever": false,
+      "score_cap_percent": 85,
+      "attempt_points": 0,
+      "best_points": 0,
+      "solved_before": false
+    },
+    "hint": {
+      "level": "piece",
+      "from": "a2"
+    }
+  },
+  "move_hint": {
+    "version": 1,
+    "type": "puzzle_hint",
+    "request_id": "hint-2",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 2,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "active",
+      "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+      "side_to_move": "white",
+      "history": [],
+      "legal_moves": [
+        "a2e6",
+        "a3b4",
+        "f7f8"
+      ],
+      "controlled_sides": [
+        "white"
+      ],
+      "clock": null,
+      "remaining_mate": 2,
+      "assistance": "move",
+      "revealed_ever": false,
+      "score_cap_percent": 60,
+      "attempt_points": 0,
+      "best_points": 0,
+      "solved_before": false
+    },
+    "hint": {
+      "level": "move",
+      "uci": "a2e6"
+    }
+  },
+  "revealed": {
+    "version": 1,
+    "type": "puzzle_solution",
+    "request_id": "sol-1",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 2,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "revealed",
+      "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+      "side_to_move": "white",
+      "history": [],
+      "legal_moves": [],
+      "controlled_sides": [],
+      "clock": null,
+      "remaining_mate": 2,
+      "assistance": "solution",
+      "revealed_ever": true,
+      "score_cap_percent": 0,
+      "attempt_points": 0,
+      "best_points": 0,
+      "solved_before": false
+    },
+    "line": [
+      {
+        "ply": 1,
+        "uci": "a2e6",
+        "san": "Be6+",
+        "fen_after": "q5nr/1ppknQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 2 18"
+      },
+      {
+        "ply": 2,
+        "uci": "d7d8",
+        "san": "Kd8",
+        "fen_after": "q2k2nr/1pp1nQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 w - - 3 19"
+      },
+      {
+        "ply": 3,
+        "uci": "f7f8",
+        "san": "Qf8#",
+        "fen_after": "q2k1Qnr/1pp1n1pp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 4 19"
+      }
+    ],
+    "source_refs": [
+      {
+        "kind": "lichess",
+        "upstream_id": "00sHx"
+      }
+    ]
+  },
+  "solved_reveal_preserves_score": {
+    "version": 1,
+    "type": "puzzle_solution",
+    "request_id": "sol-2",
+    "snapshot": {
+      "match_id": "puz-fixture-opaque",
+      "rev": 3,
+      "puzzle": {
+        "puzzle_id": "pz-fixture-m2",
+        "fen": "q5nr/1ppknQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 w - - 1 18",
+        "solver_side": "white",
+        "mate_in": 2,
+        "difficulty": "easy",
+        "sources": [
+          "lichess"
+        ]
+      },
+      "attempt": 1,
+      "status": "solved",
+      "fen": "q2k1Qnr/1pp1n1pp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 4 19",
+      "side_to_move": "black",
+      "history": [
+        {
+          "ply": 1,
+          "uci": "a2e6",
+          "san": "Be6+",
+          "fen_after": "q5nr/1ppknQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 2 18"
+        },
+        {
+          "ply": 2,
+          "uci": "d7d8",
+          "san": "Kd8",
+          "fen_after": "q2k2nr/1pp1nQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 w - - 3 19"
+        },
+        {
+          "ply": 3,
+          "uci": "f7f8",
+          "san": "Qf8#",
+          "fen_after": "q2k1Qnr/1pp1n1pp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 4 19"
+        }
+      ],
+      "legal_moves": [],
+      "controlled_sides": [],
+      "clock": null,
+      "remaining_mate": 0,
+      "assistance": "none",
+      "revealed_ever": true,
+      "score_cap_percent": 100,
+      "attempt_points": 100,
+      "best_points": 100,
+      "solved_before": true
+    },
+    "line": [
+      {
+        "ply": 1,
+        "uci": "a2e6",
+        "san": "Be6+",
+        "fen_after": "q5nr/1ppknQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 2 18"
+      },
+      {
+        "ply": 2,
+        "uci": "d7d8",
+        "san": "Kd8",
+        "fen_after": "q2k2nr/1pp1nQpp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 w - - 3 19"
+      },
+      {
+        "ply": 3,
+        "uci": "f7f8",
+        "san": "Qf8#",
+        "fen_after": "q2k1Qnr/1pp1n1pp/3pB3/1P2p3/4P3/B1PP1b2/6PP/5K2 b - - 4 19"
+      }
+    ],
+    "source_refs": [
+      {
+        "kind": "lichess",
+        "upstream_id": "00sHx"
+      }
+    ]
+  },
+  "stale": {
+    "version": 1,
+    "type": "error",
+    "request_id": "stale-1",
+    "code": "stale_revision",
+    "current_rev": 2
+  },
+  "not_found": {
+    "version": 1,
+    "type": "error",
+    "request_id": "nf-1",
+    "code": "not_found",
+    "current_rev": null
+  }
+}
