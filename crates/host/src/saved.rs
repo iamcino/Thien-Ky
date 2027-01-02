@@ -8,13 +8,14 @@ use std::{collections::HashSet, time::Duration};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
-use tk_protocol::{Clock, Outcome, Side};
+use tk_engine::Rating;
+use tk_protocol::{Clock, Move, Outcome, Side};
 
 use crate::{
-    game::Match,
-    service::{first_seats, study_row},
+    game::{self, Cause, Change, Match},
+    service::{first_seats, judge, machine_declines, machine_plays, study_row},
     store::{self, int, Event, MatchRow, Seats, Store, StoreError, StudyRow},
-    wire::{self, ClaimResult, ClockSample, Fields, MAX_SAFE},
+    wire::{self, ClaimResult, ClockSample, Fields, Settings, MAX_SAFE},
 };
 
 const FORMAT: &str = "thien-ky-saved";
@@ -403,20 +404,171 @@ fn read_match(f: &mut Fields, actor: &str) -> Option<SavedMatch> {
         left,
         seq_reserved,
     };
+    // The Host will read it like this, and it has to be what was played.
     let m = Match::restore(&id, &row, &events, Duration::ZERO)?;
-    // The moves say whose clock runs. Nothing else checks that, because the
-    // Host never writes anything else.
-    let on_turn = m.game().position().side_to_move();
-    let running = (!m.paused() && !m.finished()).then_some(on_turn);
-    let clock = events.last()?.clock;
-    clock
-        .is_none_or(|c| c.clock.running == running)
-        .then_some(SavedMatch {
-            id,
-            request_id,
-            row,
-            events,
-        })
+    let played = play_again(&id, &row, &events)?;
+    (m.game() == played.game()).then_some(SavedMatch {
+        id,
+        request_id,
+        row,
+        events,
+    })
+}
+
+/// Plays the match once more from its first event, every command under the
+/// rules that the Host goes by, also what was taken back later. `None` unless
+/// that gives exactly these events. Then each request has its receipt, too.
+fn play_again(id: &str, row: &MatchRow, events: &[Event]) -> Option<Match> {
+    let (first, later) = events.split_first()?;
+    let mut m = Match::new(id.to_owned(), row.settings, Duration::ZERO);
+    if !creates(&row.settings, &first.body)? {
+        return None;
+    }
+    let expected = m.event(cause(first), Change::default());
+    if !same_but_number(&expected, first) {
+        return None;
+    }
+    let mut now = Duration::ZERO;
+    let mut number = first.clock.map(|c| c.seq);
+    for event in later {
+        // When it happened is not written down, only what the clock showed after
+        // it. At no cost in time it would have shown this much more.
+        let running = m.running();
+        let mut next = step(&m, event, now)?;
+        let left = |e: &Event| {
+            let clock = e.clock.map(|c| c.clock)?;
+            Some(match running? {
+                Side::White => clock.white_ms,
+                Side::Black => clock.black_ms,
+            })
+        };
+        let spent = match left(&next.1).zip(left(event)) {
+            Some((most, left)) => Duration::from_millis(most.checked_sub(left)?),
+            None => Duration::ZERO,
+        };
+        if spent > Duration::ZERO {
+            now += spent;
+            next = step(&m, event, now)?;
+        }
+        if !same_but_number(&next.1, event) {
+            return None;
+        }
+        let last = number;
+        number = event.clock.map(|c| c.seq);
+        if last >= number && number.is_some() {
+            return None;
+        }
+        m = next.0;
+    }
+    // The match goes on from `left`, which is the last clock or a later look at it.
+    let last = events.last()?.clock;
+    if number.is_some_and(|n| n >= row.seq_reserved) || number.is_none() && row.seq_reserved > 0 {
+        return None;
+    }
+    let goes_on = match (last, row.left) {
+        (None, None) => true,
+        (Some(ClockSample { clock, .. }), Some((white, black))) => {
+            let fits = |side, now: u64, then: u64| {
+                now == then || now < then && clock.running == Some(side)
+            };
+            fits(Side::White, white, clock.white_ms) && fits(Side::Black, black, clock.black_ms)
+        }
+        _ => false,
+    };
+    goes_on.then_some(m)
+}
+
+/// The match after `event`, if that came at `now`, and what would be stored.
+fn step(m: &Match, event: &Event, now: Duration) -> Option<(Match, Event)> {
+    let body = wire::strict::parse(event.body.as_bytes()).and_then(Fields::of)?;
+    let (mut next, change) = match event.actor {
+        Some(_) => sent(m, body, &event.body, now)?,
+        None => done_by_host(m, body, event.mv, now)?,
+    };
+    let expected = next.next_event(cause(event), change);
+    Some((next, expected))
+}
+
+fn sent(m: &Match, mut body: Fields, text: &str, now: Duration) -> Option<(Match, Change)> {
+    let rev = body.uint("expected_rev", MAX_SAFE)?;
+    let side = body.side("as_side")?;
+    let command = wire::command_from(body.object("command")?)?;
+    body.end()?;
+    // A request sent again is compared with the text.
+    let written = wire::command_payload(rev, side, &command).to_string();
+    if written != text {
+        return None;
+    }
+    judge(m, first_seats(&m.settings), (rev, side, &command), now).ok()
+}
+
+fn done_by_host(
+    m: &Match,
+    mut body: Fields,
+    mv: Option<Move>,
+    now: Duration,
+) -> Option<(Match, Change)> {
+    let next = match body.text("type")?.as_str() {
+        "flag_fall" => {
+            let mut next = m.clone();
+            next.charge(now);
+            let _ = next.flag()?;
+            (next, Change::default())
+        }
+        "machine_declines_draw" => machine_declines(m, now)?,
+        "machine_move" => {
+            let _ = body.text("model_id")?;
+            let _ = body.uint("nodes", u64::MAX)?;
+            let _ = body.uint("depth", u64::from(u16::MAX))?;
+            match body.take("strength")? {
+                Value::Null => {}
+                points => drop(store::strength(points.as_i64()?)?),
+            }
+            machine_plays(m, mv?, now)?
+        }
+        _ => return None,
+    };
+    body.end()?;
+    Some(next)
+}
+
+/// Whether the Host can have written this body of a first event. Not by its
+/// text: reading a number with decimals and writing it again can change the last
+/// of them.
+fn creates(settings: &Settings, body: &str) -> Option<bool> {
+    let rating = match settings.machine_side() {
+        None => Rating::default(),
+        Some(_) => game::created_with(body)?,
+    };
+    let body: Value = serde_json::from_str(body).ok()?;
+    let mut expected: Value = serde_json::from_str(&game::creation(settings, rating)).ok()?;
+    if settings.machine_side().is_some() {
+        let points = &body["rating"]["points"];
+        if points.as_f64() != Some(rating.exact()) {
+            return None;
+        }
+        expected["rating"]["points"] = points.clone();
+    }
+    Some(body == expected)
+}
+
+fn cause(event: &Event) -> Cause<'_> {
+    Cause {
+        actor: event.actor.as_deref(),
+        request_id: event.request_id.as_deref(),
+        body: event.body.clone(),
+        seats: event.seats,
+    }
+}
+
+/// Looking at the clock takes a number as well, and nobody knows how often
+/// somebody looked.
+fn same_but_number(expected: &Event, event: &Event) -> bool {
+    let mut expected = expected.clone();
+    if let Some((clock, real)) = expected.clock.as_mut().zip(event.clock) {
+        clock.seq = real.seq;
+    }
+    expected == *event
 }
 
 fn read_event(rev: u64, event: Value, actor: &str, seats: Seats) -> Option<Event> {
@@ -429,7 +581,6 @@ fn read_event(rev: u64, event: Value, actor: &str, seats: Seats) -> Option<Event
         return None;
     }
     let body = f.text("body").filter(|body| body.len() <= MAX_BODY)?;
-    let _: Map<String, Value> = serde_json::from_str(&body).ok()?;
     let winner = f.maybe("winner", Fields::side)?;
     let reason = f.maybe("reason", |f, name| wire::reason_from(&f.text(name)?))?;
     let outcome = match (winner, reason) {

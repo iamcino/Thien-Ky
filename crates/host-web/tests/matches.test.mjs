@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {MemoryFile} from '../web/memory-file.mjs';
-import {Disk, HostWorker} from './disk.mjs';
+import {Disk, HostWorker, move} from './disk.mjs';
 
 const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
 const NONE = {added: [], continued: [], known: [], different: []};
@@ -62,6 +62,62 @@ test('it says why a file is not loaded', async () => {
     }
     assert.equal((await h.loadMatches(text.slice(0, -5))).unreadable, 1, 'half a file');
     assert.equal((await h.read(m)).rev, 3);
+  });
+});
+
+// Team A has found both in the review of PR 26.
+test('a file that somebody has changed cannot spoil anything', async () => {
+  const change = (text, edit) => {
+    const [first, line] = text.split('\n'), saved = JSON.parse(line);
+    edit(saved.match.events);
+    return `${first}\n${JSON.stringify(saved)}\n`;
+  };
+  const refused = async (h, text) => {
+    const {matches, unreadable} = await h.loadMatches(text);
+    assert.deepEqual([matches, unreadable], [NONE, 1]);
+  };
+  const machine = {type: 'machine', human_side: 'white', level: 'easy'};
+  const played = await on(new Disk(), async (h) => {
+    let {snapshot: s} = await h.create(null, machine);
+    while (s.history.length < 12) {
+      if (s.side_to_move === 'white') s = (await h.play(s.match_id, s.rev, s.legal_moves[0])).snapshot;
+      else { await sleep(20); s = await h.read(s.match_id); }
+    }
+    const command = {type: 'resign'};
+    assert.equal((await h.ask('command', {match_id: s.match_id, expected_rev: s.rev, as_side: 'white', command})).type, 'receipt');
+    return (await h.saveMatches()).text;
+  });
+  const disk = new Disk();
+  await on(disk, async (h) => {
+    for (const strength of ['invalid', -1, 1.5, 99_999_999_999, [1], {}, false]) {
+      await refused(h, change(played, (events) => {
+        const event = events.find((e) => e.by_host && e.move);
+        event.body = JSON.stringify({...JSON.parse(event.body), strength});
+      }));
+    }
+    for (const points of ['invalid', 1e9]) {
+      await refused(h, change(played, ([event]) => {
+        const body = JSON.parse(event.body);
+        body.rating.points = points;
+        event.body = JSON.stringify(body);
+      }));
+    }
+    assert.equal((await h.create(null, machine)).type, 'receipt');
+    assert.equal((await h.loadMatches(played)).matches.added.length, 1);
+  });
+  await on(disk, async (h) => assert.equal((await h.create(null, machine)).type, 'receipt', 'after a restart'));
+
+  const receipts = [];
+  const undone = await on(new Disk(), async (h) => {
+    const {snapshot: {match_id}} = await h.create(null);
+    const undo = {...move(match_id, 1, '', 'undo'), as_side: 'white', command: {type: 'undo'}};
+    for (const request of [move(match_id, 0, 'e2e4'), undo, move(match_id, 2, 'd2d4')]) receipts.push([request, await h.send(request)]);
+    return (await h.saveMatches()).text;
+  });
+  await on(new Disk(), async (h) => {
+    for (const uci of ['e2e5', 'e2e3']) await refused(h, change(undone, (events) => { events[1].move = uci; }));
+    assert.equal((await h.loadMatches(undone)).matches.added.length, 1);
+    for (const [request, receipt] of receipts) assert.deepEqual([receipt.type, await h.send(request)], ['receipt', receipt]);
   });
 });
 

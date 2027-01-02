@@ -1,6 +1,6 @@
 # tk-engine: engine cờ vua của Thiên Kỳ
 
-Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy hoàn toàn từ `tk-rules`. Đánh giá viết tay, tìm kiếm alpha-beta, năm mức chơi và phong cách riêng khi đánh với người. Chưa có NNUE, chưa có kho khai cuộc. [`tk-host`](../host/README.md) dùng engine này để chơi với người và cho hint.
+Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy hoàn toàn từ `tk-rules`. Đánh giá viết tay, tìm kiếm alpha-beta, năm mức chơi và phong cách riêng khi đánh với người. Có kho khai cuộc tự dựng. Chưa có NNUE. [`tk-host`](../host/README.md) dùng engine này để chơi với người và cho hint.
 
 | Phần | Việc |
 |---|---|
@@ -9,6 +9,7 @@ Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy
 | `Machine` | Chơi với người qua `tk-search-api`: đúng mức, có phong cách, Auto chỉnh theo người chơi |
 | `Level`, `Rating`, `Strength` | Năm mức, điểm luyện tập của người chơi, sức của máy |
 | `Style` | Chọn nước khó đáp trong các nước gần ngang nhau |
+| `Book` | Kho khai cuộc tự dựng, chỉ `Machine` dùng |
 | `Judge` | Đọc mỗi nước của người chơi mất bao nhiêu điểm |
 | `review` | Chấm từng nước của một ván đã xong: mất bao nhiêu, xếp loại, chỗ lỡ chiếu hết, bước ngoặt, chất lượng theo giai đoạn |
 | `Clock::share` | Chia đồng hồ cho một nước |
@@ -41,6 +42,44 @@ Theo tài liệu "Phong cách engine Dịch Trận, bản truyền cho Thiên K�
 Hai con số khác Dịch Trận theo số đo: đầu ván không coi đối thủ là hớ hênh, và không né hòa. Bật hai thứ đó thì thiệt khi gặp đối thủ ngang sức. Bộ số hiện tại chưa cho thấy phong cách giúp thắng nhiều hơn.
 
 Khác Dịch Trận: ô yếu của cờ vua là tốt cô lập và tốt chậm, tiền đồn, quân bị ghim, lá chắn Vua, hàng ngang cuối; nước dồn dập có thêm phá tốt và đẩy tốt thông; kỹ năng Luật lo lặp thế và 50 nước; người xem lại nhìn sâu bằng cách tìm chính chứ không sâu hơn một lượt, vì trong cờ vua lần xem lại đó tốn quá phần thời gian dành cho kỹ năng.
+
+## Kho khai cuộc
+`book/book.txt` là cây các nước đầu ván, mỗi dòng một nước, đọc và so được bằng mắt. Tệp được biên dịch thẳng vào engine nên chạy như nhau trên mọi nền tảng, kể cả Web, và không phải tải gì thêm. Thiếu kho thì máy mở ván nào cũng gần như giống nhau, vì cùng thế thì tìm ra cùng nước.
+
+**Nguồn:** chỉ từ các lần tìm của chính engine này, bắt đầu từ thế đầu ván. Không có ván, sách, PGN hay engine ngoài. Dòng đầu của tệp ghi công thức và tên bản engine đã dựng.
+
+**Cách dựng:** cây mở dần ở những lối hay gặp nhất. Tới lượt mình thì lấy nước có kỳ vọng cao nhất. Đối thủ thì có lúc đi một trong các nước tốt, có lúc đi như người nhìn một tới sáu ply; phần đi vội tăng dần tới một nửa từ ply thứ 8. Nên lối hơi thiệt khi gặp người đi đúng vẫn được chọn nếu nhiều người sẽ đi sai ở đó. Nước đầu tiên của mỗi bên được chia đều hơn để các ván mở khác nhau. Sau cùng mỗi nước được tìm lại sâu hơn, nước nào mất hơn 30 điểm thì bỏ, mất ít hơn thì được đi thưa hơn.
+
+```sh
+cargo run --locked --release -p tk-engine --example book -- build crates/engine/book/book.txt
+cargo run --locked --release -p tk-engine --example book -- check crates/engine/book/book.txt nodes=3000000
+```
+Lệnh đầu dựng lại đúng tệp này, không tùy số nhân hay tốc độ máy: mọi giới hạn đều tính bằng nút, và không có gì ngẫu nhiên nên không cần seed. Mất chừng 45 phút trên bốn nhân. Đổi đánh giá hay cách tìm thì nên dựng lại; test báo khi tên bản engine (`MODEL`) không còn khớp.
+
+**Khi chơi:** nước được bốc theo phần của nó, bằng `seed` của ván. Ván khác thì mở khác, còn undo hay mở lại Host thì vẫn ra nước cũ.
+
+| Ai | Dùng kho thế nào |
+|---|---|
+| Thiên Vương | Luôn dùng khi thế còn trong kho. Đây là một kỹ năng trong tài liệu phong cách, sức máy không đổi |
+| Dễ, Vừa, Khó, Auto | Chỉ ở những nước máy không nhìn vội. Máy càng yếu thì nhìn vội càng nhiều nên càng hay rời kho sớm |
+| Auto đọc người chơi | Không đổi: `Judge` tự tìm, không hỏi kho. Người chơi không bị chấm theo kho |
+| Hint (`Player`), chấm ván (`review`) | Không dùng, vì ở đó cần nước tìm được |
+| Tìm không giới hạn nút hay giờ | Không dùng, vì người hỏi muốn xem thế cờ |
+
+Nước trong kho vẫn được tìm nhiều nhất 100.000 nút để có điểm và để đọc nước đối thủ vừa đi. Vì vậy máy trả lời rất nhanh trong khai cuộc và tiết kiệm đồng hồ. Kho chỉ dùng cho ván từ thế đầu chuẩn, tối đa 24 ply, và chỉ khi thế đó xuất hiện ở đúng ply như lúc dựng, nên máy không đi vòng theo kho.
+
+**Số đo** (`examples/openings.rs`: cùng đối thủ ngang sức, cùng seed, cả hai màu, một lần có kho và một lần không; sáu nước đầu đối thủ đi ngẫu nhiên trong các nước mất không quá 40 điểm):
+
+| Sức hai bên | Nút mỗi nước | Cặp ván | Kho thêm được, điểm phần trăm |
+|---|---|---|---|
+| Hết sức | 10.000 | 600 | −0,9 ± 4,4 |
+| 1.188 | tới 20.000 | 300 | −2,0 ± 6,1 |
+| 819 | theo sức | 300 | +2,3 ± 6,0 |
+| 300 | theo sức | 300 | +1,3 ± 5,3 |
+
+Nghĩa là kho **không làm máy mạnh lên hay yếu đi rõ rệt**. Cái được là ván mở đa dạng và máy trả lời nhanh. Kho có 1.914 thế; cầm Trắng có bảy nước mở đầu, và đáp 1.e4 bằng sáu cách. Đa số lối chỉ dài ba tới bốn nước của máy, ít lối dài hơn sáu nước. Tìm lại 75 thế ở ba ply đầu bằng 3 triệu nút thì nước máy bốc ra mất trung bình 5,5 điểm so với nước tốt nhất, nước tệ nhất mất 47; hai lần tìm cùng một thế cũng lệch nhau cỡ 20 điểm. Chưa đo với người thật, và chưa đo ở 5 giây mỗi nước như Host đang dùng.
+
+**Kích thước:** tệp 76 KB, nén gzip còn 19 KB, cộng thẳng vào bản WASM. Đọc kho một lần khi dùng lần đầu, chừng 3 ms trên máy thử.
 
 ## Mức chơi
 Máy giữ cho người chơi một phần điểm, thắng tính 100%, hòa 50%.
@@ -100,7 +139,7 @@ Kiểm bằng `examples/web.rs` và `examples/web.mjs`, cần Node và target `w
 - Khi còn một quân nhẹ, nhường thử một lượt có thể đoán sai những thế ai phải đi thì thua.
 
 ## Nguồn
-Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit `d11c2b2aa79c67a926a836e5b34fc5430f3283d9` và sửa cho cờ vua. Không mang mạng, kho khai cuộc, nhãn của thầy hay dữ liệu luyện. Không có mã, trọng số hay dữ liệu từ engine khác. Lịch sử và ghi chú của các tệp được mang sang không nhắc nguồn mã ngoài, và README ở đó ghi không chép mã GPL.
+Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit `d11c2b2aa79c67a926a836e5b34fc5430f3283d9` và sửa cho cờ vua. Không mang mạng, kho khai cuộc cờ tướng, nhãn của thầy hay dữ liệu luyện. Không có mã, trọng số hay dữ liệu từ engine khác. Lịch sử và ghi chú của các tệp được mang sang không nhắc nguồn mã ngoài, và README ở đó ghi không chép mã GPL.
 
 | Tệp Dịch Trận | Ở đây | Trạng thái |
 |---|---|---|
@@ -116,7 +155,7 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 | `gentle.rs`, `level.rs` | `strength.rs`, `level.rs`, `judge.rs` | Mang cách làm; thang sức đo lại, nước nhìn vội bị giới hạn chặt hơn, Auto trong ván viết mới |
 | `review.rs`, `scoring.rs` | `review.rs`, `scoring.rs` | Mang cách chấm; mốc điểm đặt lại cho cờ vua. Chưa có giao ước để UI gọi, và phần điểm Giải thế chờ cờ thế |
 | `puzzle/`, `known.rs`, `tactics.rs`, `bin/puzzle.rs` | chưa có | Sau; cờ thế chờ giao ước riêng. Kho thế cờ tướng không dùng được |
-| `plan.rs` | chưa có | Sau, kho khai cuộc tự dựng |
+| `plan.rs`, `tools/teach/src/plan.rs` | `book.rs`, `examples/book.rs` | Mang cách dựng và cách bốc nước. Kho dựng mới hoàn toàn cho cờ vua. Khác: giữ bằng nước đi chứ không bằng mã thế, dựng lại ra đúng từng byte, có lượt kiểm cuối, máy yếu chỉ nhớ một phần |
 | `shapes.rs` | chưa có | Sau, cần ván tự đấu để học |
 | `net.rs`, `learn/`, `bin/trainer.rs` | chưa có | Sau, cần dữ liệu cờ vua có quyền dùng |
 | `service.rs` | `player.rs` và Host | Thiên Kỳ có `tk-search-api`; luồng riêng và sự kiện là việc của Host |
