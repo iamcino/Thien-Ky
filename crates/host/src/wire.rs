@@ -392,7 +392,7 @@ fn request(mut f: Fields) -> Option<Request> {
     Some(request)
 }
 
-fn command_from(mut f: Fields) -> Option<Command> {
+pub(crate) fn command_from(mut f: Fields) -> Option<Command> {
     use tk_protocol::Command as Rules;
     let command = match f.text("type")?.as_str() {
         "play" => Command::Rules(Rules::Play(f.text("uci")?.parse().ok()?)),

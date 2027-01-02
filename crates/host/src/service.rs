@@ -533,7 +533,7 @@ impl Drop for Host {
     }
 }
 
-struct Refusal {
+pub(crate) struct Refusal {
     code: ErrorCode,
     rev: Option<u64>,
     /// The wire says only `unavailable`; the operator needs to know why.
@@ -586,7 +586,7 @@ fn stands_at(m: &Match, expected_rev: u64, now: Duration) -> Result<(), Refusal>
 }
 
 /// What a command sent at `now` under a new request ID makes of the match.
-fn judge(
+pub(crate) fn judge(
     m: &Match,
     held: Seats,
     (expected_rev, side, command): (u64, Side, &Command),
@@ -606,7 +606,7 @@ fn judge(
 
 /// What the machine's move makes of the match. The rules decide again: an
 /// illegal move changes nothing.
-fn machine_plays(m: &Match, mv: Move, now: Duration) -> Option<(Match, Change)> {
+pub(crate) fn machine_plays(m: &Match, mv: Move, now: Duration) -> Option<(Match, Change)> {
     let machine = m.machine_side().filter(|_| m.machine_to_move())?;
     let mut next = m.clone();
     next.charge(now);
@@ -616,7 +616,7 @@ fn machine_plays(m: &Match, mv: Move, now: Duration) -> Option<(Match, Change)> 
 }
 
 /// The machine turns down every draw offer.
-fn machine_declines(m: &Match, now: Duration) -> Option<(Match, Change)> {
+pub(crate) fn machine_declines(m: &Match, now: Duration) -> Option<(Match, Change)> {
     let machine = m.machine_side().filter(|_| m.offered_to_machine())?;
     let mut next = m.clone();
     next.charge(now);
@@ -2438,13 +2438,62 @@ mod tests {
         ));
         let rating = opponent(&b, &open).rating;
         let after = b.worker.store.rating("me").unwrap();
-        assert_eq!(after, newcomer.after(Strength::new(500), 0));
+        let without = newcomer.after(Strength::new(500), 0);
+        assert_eq!(after, without);
         assert_ne!(after, rating);
+        b.worker.store.sql(&format!(
+            "UPDATE matches SET settings = (SELECT settings FROM matches WHERE id = '{next}')
+             WHERE id = '{won}'"
+        ));
+        assert_eq!(b.worker.store.rating("me").unwrap(), rating);
+        b.requests = 1_000;
+        let machine_move = "rev = 2";
+        for (which, damage) in [
+            (
+                machine_move,
+                r#"body = json_set(body, '$.strength', 'invalid')"#,
+            ),
+            (
+                machine_move,
+                r#"body = json_set(body, '$.strength', 99999999999)"#,
+            ),
+            (machine_move, r#"body = json_set(body, '$.strength', -1)"#),
+            (
+                machine_move,
+                r#"body = json_set(body, '$.strength', 900.5)"#,
+            ),
+            (
+                machine_move,
+                r#"body = json_set(body, '$.strength', 1e300)"#,
+            ),
+            (
+                machine_move,
+                r#"body = json_set(body, '$.strength', json('[900]'))"#,
+            ),
+            (machine_move, "undone = -1"),
+            (machine_move, "undone = 4294967296"),
+            ("reason IS NOT NULL", "winner = 'nobody'"),
+        ] {
+            b.worker.store.sql(&format!(
+                "CREATE TEMP TABLE was AS SELECT rowid AS n, * FROM events WHERE match_id = '{won}';
+                 UPDATE events SET {damage} WHERE match_id = '{won}' AND {which};"
+            ));
+            assert_eq!(b.worker.store.rating("me").unwrap(), without, "{damage}");
+            b.create(machine("easy"));
+            b.worker.store.sql(
+                "UPDATE events SET (body, undone, winner) =
+                     (SELECT body, undone, winner FROM was WHERE n = events.rowid)
+                 WHERE rowid IN (SELECT n FROM was);
+                 DROP TABLE was;",
+            );
+            assert_eq!(b.worker.store.rating("me").unwrap(), rating, "{damage}");
+        }
 
         // Who deletes a match takes it out of the count.
         assert!(b.worker.admin(Admin::DeleteMatch(lost)).unwrap());
         let again = b.create(machine("easy"));
-        assert_eq!(opponent(&b, &again).rating, newcomer);
+        let won = newcomer.after(Strength::new(900), 2);
+        assert_eq!(opponent(&b, &again).rating, won);
     }
 
     /// The machine's search ends with this move, played at this strength.

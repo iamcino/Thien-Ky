@@ -81,7 +81,7 @@ const {matches, studies, unreadable} = await host.loadMatches(input.files[0]);
 - Ván trong `continued` mà đang mở trên màn hình thì phải đọc lại snapshot.
 - Wire v1 không có lệnh liệt kê ván, nên danh sách ID ở đây là cách duy nhất để trang biết file có những ván nào. Trang cần tự nhớ chúng.
 - Không làm được thì ném `MatchesRefused` và không có gì thay đổi. `why` là `not_saved` (không phải file của Thiên Kỳ), `too_new` (bản web mới hơn tải ra), `too_large` (quá 256 MB, chưa đọc), `storage_full`, `busy` hoặc `database`.
-- Lúc đang nạp, Host không trả lời request nào. 1.000 ván 80 ply mất chừng một giây trên máy tính. Nhiều hơn mười giây thì request đang chờ bị reject, và gửi lại y nguyên như mọi khi.
+- Lúc đang nạp, Host không trả lời request nào. 1.000 ván 80 ply mất chừng hai giây trên máy tính. Lâu hơn mười giây thì request đang chờ bị reject, và gửi lại y nguyên như mọi khi.
 
 **Chơi không lưu.** `browserHost(wasm, {stored: false})` là cùng một Host, nhưng file chỉ nằm trong bộ nhớ: không đụng tới OPFS, rời trang hay tải lại là mất hết. Host không bao giờ tự chuyển sang kiểu này. UI chỉ mở khi người chơi chọn, và phải ghi rõ "không lưu" suốt lúc chơi; `host.stored` cho biết đang ở kiểu nào. `saveMatches()` vẫn chạy, nên họ còn tải được ván về. Host bị sập thì không mở lại ngầm, vì Host mới sẽ nói là chưa từng có ván đó: mọi lời gọi sau ném `lost`.
 

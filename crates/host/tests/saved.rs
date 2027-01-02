@@ -164,6 +164,17 @@ fn everything_arrives_elsewhere_as_it_was() {
             assert_eq!(seen(&back, m), seen(&here, m));
         }
     }
+    for line in saved
+        .text
+        .lines()
+        .filter(|line| line.contains("\"events\""))
+    {
+        for request in requests(&serde_json::from_str(line).unwrap()) {
+            let answer = back.call(ME, &request);
+            assert_eq!(answer["type"], "receipt", "{request}");
+            assert_eq!(answer, here.call(ME, &request));
+        }
+    }
     assert_eq!(back.call(ME, &old)["type"], "imported_study");
     let open = all.iter().find(|m| {
         let s = seen(&back, m);
@@ -350,6 +361,13 @@ fn damage_costs_only_what_is_damaged() {
             "\"left\":[60000,9007199254740991]",
         ),
         ("\"left\":[60000,60000]", "\"left\":null"),
+        ("\"left\":[60000,60000]", "\"left\":[50000,60000]"),
+        ("\"left\":[60000,60000]", "\"left\":[60000,70000]"),
+        // Numbers of clock samples that come twice, or will.
+        ("\"black\",2]", "\"black\",0]"),
+        ("\"samples\":1024", "\"samples\":2"),
+        // The same request in another spelling would get no receipt.
+        ("\"{\\\"as_side", "\"{ \\\"as_side"),
     ] {
         let lines: Vec<String> = text.lines().map(str::to_owned).collect();
         let bad = lines[2].replace(from, to);
@@ -402,4 +420,200 @@ fn no_file_can_do_harm() {
         let all = line.split("\"events\"").nth(1).unwrap_or(line);
         assert!(now.contains(all.trim_end_matches("]}}")));
     }
+}
+
+/// What was taken back has been played as well, and its request can come again.
+#[test]
+fn damage_to_what_was_taken_back_is_damage_too() {
+    let here = Rig::new();
+    let m = here.local(relaxed(), Value::Null);
+    here.play(&m, "e2e4");
+    here.act(&m, "white", simple("undo"));
+    here.play(&m, "d2d4");
+    let text = save(&here).text;
+    let was = r#""move":"e2e4""#;
+    assert_eq!(text.matches(was).count(), 1);
+    for now in [
+        // Illegal; legal, but not what the request says; none.
+        r#""move":"e2e5""#,
+        r#""move":"e2e3""#,
+        r#""paused":false"#,
+    ] {
+        let there = Rig::new();
+        let loaded = load(&there, &text.replace(was, now));
+        assert_eq!((loaded.matches.added.len(), loaded.unreadable), (0, 1));
+    }
+}
+
+/// Every command in this match, as it was sent, and the creation.
+fn requests(saved: &Value) -> Vec<Value> {
+    let m = &saved["match"];
+    let create = json!({
+        "version": 1, "type": "create_match",
+        "request_id": m["request_id"], "settings": m["settings"],
+    });
+    let commands = m["events"].as_array().unwrap().iter().filter_map(|e| {
+        let mut body: Value = serde_json::from_str(e["body"].as_str()?).ok()?;
+        body["version"] = json!(1);
+        body["type"] = json!("command");
+        body["match_id"] = m["id"].clone();
+        body["request_id"] = e.get("request_id")?.clone();
+        Some(body)
+    });
+    std::iter::once(create).chain(commands).collect()
+}
+
+/// What is taken from a file works like a match that was played here: all old
+/// requests get their receipts, and new matches can begin.
+fn wholly_usable(rig: &Rig, saved: &Value) -> Result<(), String> {
+    for (n, request) in requests(saved).iter().enumerate() {
+        // What is no request at all has never been one either.
+        let (sender, answer) = std::sync::mpsc::channel();
+        let sent = rig
+            .host()
+            .submit_wire(ME, request.to_string().as_bytes(), move |text| {
+                let _ = sender.send(text);
+            });
+        let answer = sent.map_or("none".to_owned(), |()| answer.recv().unwrap());
+        if !answer.contains(r#""type":"receipt""#) {
+            return Err(format!("request {n}: {answer}"));
+        }
+    }
+    let id = saved["match"]["id"].as_str().unwrap();
+    let s = settled(rig, id);
+    let pgn = json!({"type": "export_pgn", "match_id": id, "expected_rev": s["rev"]});
+    let create = create(machine("white", "auto"), relaxed(), Value::Null);
+    for ask in [pgn, create] {
+        let answer = rig.ask(ME, ask);
+        if answer["type"] == "error" {
+            return Err(answer.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// The ways to all values in there, also in the text of a `body`.
+fn leaves(at: &Value, way: &str, all: &mut Vec<String>) {
+    match at {
+        Value::Object(map) => map
+            .iter()
+            .for_each(|(key, v)| leaves(v, &format!("{way}/{key}"), all)),
+        Value::Array(list) => (0..)
+            .zip(list)
+            .for_each(|(n, v): (usize, _)| leaves(v, &format!("{way}/{n}"), all)),
+        _ => all.push(way.to_owned()),
+    }
+}
+
+/// The same with each `body` as an object, and back.
+fn opened(saved: &str) -> Value {
+    let mut saved: Value = serde_json::from_str(saved).unwrap();
+    for e in saved["match"]["events"].as_array_mut().unwrap() {
+        e["body"] = serde_json::from_str(e["body"].as_str().unwrap()).unwrap();
+    }
+    saved
+}
+
+fn closed(mut saved: Value) -> Value {
+    for e in saved["match"]["events"].as_array_mut().unwrap() {
+        e["body"] = Value::String(e["body"].to_string());
+    }
+    saved
+}
+
+/// One value after the other is wrong, missing, or too much. Such a match is
+/// refused, or the change says something that could have been so.
+#[test]
+fn a_match_is_taken_only_if_it_could_have_been_played() {
+    let here = rig();
+    let all = busy(&here, 12, &mut Dice(31));
+    for m in &all[..4] {
+        // So that they count for the practice points.
+        let _ = here.act(m, "white", simple("resign"));
+        let _ = here.act(m, "black", simple("resign"));
+    }
+    let text = save(&here).text;
+    let there = rig();
+    let mut dice = Dice(5);
+    let (mut taken, mut refused, mut wrong) = (0, 0, Vec::new());
+    for line in text.lines().filter(|line| line.contains("\"events\"")) {
+        let good = opened(line);
+        let mut ways = Vec::new();
+        leaves(&good, "", &mut ways);
+        for (n, way) in ways.iter().enumerate() {
+            // All of the short ones, and some of each long one.
+            if ways.len() > 200 && dice.roll(ways.len() / 200 + 1) > 0 {
+                continue;
+            }
+            let (parent, key) = way.rsplit_once('/').unwrap();
+            let others = [
+                json!("invalid"),
+                json!("e2e5"),
+                json!("white"),
+                json!("undo"),
+                json!(-1),
+                json!(1),
+                json!(1.5),
+                json!(99_999_999_999_u64),
+                json!(true),
+                json!(false),
+                json!(null),
+                json!([]),
+            ];
+            let mut bad = good.clone();
+            let change = match dice.roll(others.len() + 2) {
+                pick if pick < others.len() => {
+                    *bad.pointer_mut(way).unwrap() = others[pick].clone();
+                    others[pick].to_string()
+                }
+                pick => match bad.pointer_mut(parent).unwrap() {
+                    Value::Object(map) if pick == others.len() => {
+                        map.remove(key);
+                        "nothing".to_owned()
+                    }
+                    Value::Object(map) => {
+                        map.insert("more".to_owned(), json!(1));
+                        "more".to_owned()
+                    }
+                    _ => continue,
+                },
+            };
+            if bad == good || way.ends_with("/id") {
+                continue;
+            }
+            // Under a name of its own, so that one Host can take them all.
+            let id = format!("m-{}-{n}", dice.roll(1 << 40));
+            bad["match"]["id"] = json!(id);
+            if !way.starts_with("/match/request_id") {
+                bad["match"]["request_id"] = json!(id);
+            }
+            let bad = closed(bad);
+            let first = text.lines().next().unwrap();
+            let one = first.replace(
+                "\"matches\":12,\"studies\":1",
+                "\"matches\":1,\"studies\":0",
+            );
+            let loaded = load(&there, &format!("{one}\n{bad}\n"));
+            if loaded.unreadable == 1 {
+                refused += 1;
+                continue;
+            }
+            assert_eq!(loaded.matches.added, [id.as_str()], "{way} = {change}");
+            taken += 1;
+            if let Err(e) = wholly_usable(&there, &bad) {
+                wrong.push(format!("{way} = {change}: {e}"));
+            }
+            there.host().delete_match(&id).unwrap();
+        }
+    }
+    assert!(
+        refused > 500 && taken > 20,
+        "{refused} refused, {taken} taken"
+    );
+    assert!(
+        wrong.is_empty(),
+        "{} of {taken} taken are wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
