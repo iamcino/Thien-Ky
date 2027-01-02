@@ -117,6 +117,7 @@ impl Page {
             searches: Some(searches.clone()),
             log: Box::new(move |e| log.lock().unwrap().push(e.to_string())),
             backup: None,
+            puzzles: tk_host::Puzzles::bundled(),
         };
         let (host, pump) = Host::without_thread(&folder.db(), setup).unwrap();
         Self {

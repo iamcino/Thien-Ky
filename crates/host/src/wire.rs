@@ -1,6 +1,7 @@
 //! Wire v1: strict decoding of requests, encoding of responses.
 //!
-//! The shape is `contracts/v1/wire.schema.json`. The decoder also refuses what
+//! The shape is `contracts/v1/wire.schema.json`, and for puzzles the extension
+//! `contracts/puzzle-v1/wire.schema.json`. The decoder also refuses what
 //! JSON Schema cannot see: repeated keys and number tokens such as `1.0`.
 use std::fmt;
 
@@ -10,11 +11,18 @@ use serde_json::{
     map::{Entry, Map},
     Value,
 };
-use tk_protocol::{Clock, DrawClaim, FinishReason, Move, Outcome, Ruleset, Side};
+use tk_engine::puzzle::Difficulty;
+use tk_protocol::{Clock, DrawClaim, FinishReason, Move, Outcome, Ruleset, Side, Square};
 use tk_rules::opponent;
 
 pub const VERSION: u64 = 1;
 pub const PGN_MAX_BYTES: usize = 262_144;
+/// What the ID of a puzzle begins with, and what that of a player's attempts at it
+/// begins with. No other match may have such an ID.
+pub(crate) const PUZZLE: &str = "pz-";
+pub(crate) const ATTEMPT: &str = "puz-";
+const PAGE_MAX: u64 = 50;
+const CURSOR_MAX: usize = 512;
 /// Largest integer that JavaScript reads exactly.
 pub(crate) const MAX_SAFE: u64 = (1 << 53) - 1;
 
@@ -69,6 +77,22 @@ pub enum Command {
     Resume,
 }
 
+/// Which puzzles to list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    All,
+    Solved,
+    Unsolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HintLevel {
+    /// Which piece to move.
+    Piece,
+    /// The whole move.
+    Move,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     CreateMatch {
@@ -106,6 +130,32 @@ pub enum Request {
     },
     GetStudy {
         study_id: String,
+    },
+    ListPuzzles {
+        /// `None`: all of them, the easy ones first.
+        difficulty: Option<Difficulty>,
+        solved: Which,
+        page_size: u64,
+        cursor: Option<String>,
+    },
+    SelectPuzzle {
+        puzzle_id: String,
+    },
+    PuzzleHint {
+        match_id: String,
+        expected_rev: u64,
+        as_side: Side,
+        level: HintLevel,
+    },
+    PuzzleSolution {
+        match_id: String,
+        expected_rev: u64,
+        as_side: Side,
+    },
+    PuzzleRetry {
+        match_id: String,
+        expected_rev: u64,
+        as_side: Side,
     },
 }
 
@@ -179,6 +229,25 @@ impl Call {
                 Request::CancelHint { match_id, target } => is_id(match_id) && is_id(target),
                 Request::ImportPgn { pgn } => pgn_fits(pgn),
                 Request::GetStudy { study_id } => is_id(study_id),
+                Request::ListPuzzles {
+                    page_size, cursor, ..
+                } => (1..=PAGE_MAX).contains(page_size) && cursor.as_deref().is_none_or(is_cursor),
+                Request::SelectPuzzle { puzzle_id } => is_id_after(PUZZLE, puzzle_id),
+                Request::PuzzleHint {
+                    match_id,
+                    expected_rev,
+                    ..
+                }
+                | Request::PuzzleSolution {
+                    match_id,
+                    expected_rev,
+                    ..
+                }
+                | Request::PuzzleRetry {
+                    match_id,
+                    expected_rev,
+                    ..
+                } => is_id_after(ATTEMPT, match_id) && safe(expected_rev),
             }
     }
 }
@@ -338,9 +407,20 @@ impl Fields {
     }
 }
 
-fn is_id(s: &str) -> bool {
+pub(crate) fn is_id(s: &str) -> bool {
     s.len() <= 128
         && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
+}
+
+/// `prefix` and then an ID, all in all no longer than one.
+pub(crate) fn is_id_after(prefix: &str, s: &str) -> bool {
+    is_id(s) && s.strip_prefix(prefix).is_some_and(is_id)
+}
+
+fn is_cursor(s: &str) -> bool {
+    (1..=CURSOR_MAX).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
 }
@@ -386,10 +466,78 @@ fn request(mut f: Fields) -> Option<Request> {
         "get_study" => Request::GetStudy {
             study_id: f.id("study_id")?,
         },
+        "list_puzzles" => Request::ListPuzzles {
+            difficulty: match f.take("difficulty")? {
+                Value::Null => None,
+                name => Some(difficulty_from(name.as_str()?)?),
+            },
+            solved: match f.text("solved")?.as_str() {
+                "all" => Which::All,
+                "solved" => Which::Solved,
+                "unsolved" => Which::Unsolved,
+                _ => return None,
+            },
+            page_size: f.uint("page_size", PAGE_MAX).filter(|&n| n > 0)?,
+            cursor: match f.take("cursor")? {
+                Value::Null => None,
+                Value::String(cursor) if is_cursor(&cursor) => Some(cursor),
+                _ => return None,
+            },
+        },
+        "select_puzzle" => Request::SelectPuzzle {
+            puzzle_id: f.text("puzzle_id").filter(|s| is_id_after(PUZZLE, s))?,
+        },
+        "puzzle_hint" => Request::PuzzleHint {
+            match_id: attempt(&mut f)?,
+            expected_rev: f.uint("expected_rev", MAX_SAFE)?,
+            as_side: f.side("as_side")?,
+            level: level_from(&f.text("level")?)?,
+        },
+        "puzzle_solution" => Request::PuzzleSolution {
+            match_id: attempt(&mut f)?,
+            expected_rev: f.uint("expected_rev", MAX_SAFE)?,
+            as_side: f.side("as_side")?,
+        },
+        "puzzle_retry" => Request::PuzzleRetry {
+            match_id: attempt(&mut f)?,
+            expected_rev: f.uint("expected_rev", MAX_SAFE)?,
+            as_side: f.side("as_side")?,
+        },
         _ => return None,
     };
     f.end()?;
     Some(request)
+}
+
+fn attempt(f: &mut Fields) -> Option<String> {
+    f.text("match_id").filter(|s| is_id_after(ATTEMPT, s))
+}
+
+pub(crate) fn level(level: HintLevel) -> &'static str {
+    match level {
+        HintLevel::Piece => "piece",
+        HintLevel::Move => "move",
+    }
+}
+
+pub(crate) fn level_from(name: &str) -> Option<HintLevel> {
+    [HintLevel::Piece, HintLevel::Move]
+        .into_iter()
+        .find(|&l| level(l) == name)
+}
+
+pub(crate) fn difficulty(difficulty: Difficulty) -> &'static str {
+    match difficulty {
+        Difficulty::Easy => "easy",
+        Difficulty::Medium => "medium",
+        Difficulty::Hard => "hard",
+    }
+}
+
+pub(crate) fn difficulty_from(name: &str) -> Option<Difficulty> {
+    [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard]
+        .into_iter()
+        .find(|&d| difficulty(d) == name)
 }
 
 pub(crate) fn command_from(mut f: Fields) -> Option<Command> {
@@ -592,6 +740,108 @@ pub struct Study {
     pub variations_ignored: bool,
 }
 
+/// Who found a puzzle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    TkEngine,
+    Lichess,
+}
+
+/// What anyone may know about a puzzle before asking for its solution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PuzzleInfo {
+    pub puzzle_id: String,
+    pub fen: String,
+    pub solver_side: Side,
+    pub mate_in: u32,
+    pub difficulty: Difficulty,
+    pub sources: Vec<Source>,
+}
+
+/// A puzzle in a list, with what the player has done so far. `match_id` is `None`
+/// until they open it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PuzzleItem {
+    pub puzzle: PuzzleInfo,
+    pub match_id: Option<String>,
+    pub attempts: u64,
+    pub solved: bool,
+    pub best_points: u32,
+    pub revealed_ever: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PuzzlePage {
+    pub catalog_version: String,
+    pub progress_rev: u64,
+    pub items: Vec<PuzzleItem>,
+    pub next_cursor: Option<String>,
+    pub total_matching: u64,
+    /// These two are about everything the player has done, whatever the list shows.
+    pub solved_count: u64,
+    pub total_points: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PuzzleStatus {
+    Active,
+    Failed,
+    Solved,
+    Revealed,
+}
+
+/// The most that helped in an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Assistance {
+    None,
+    Piece,
+    Move,
+    Solution,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PuzzleSnapshot {
+    pub match_id: String,
+    pub rev: u64,
+    pub puzzle: PuzzleInfo,
+    pub attempt: u64,
+    pub status: PuzzleStatus,
+    pub fen: String,
+    pub side_to_move: Side,
+    pub history: Vec<MoveRecord>,
+    pub legal_moves: Vec<Move>,
+    /// Moves that the solver still has.
+    pub remaining_mate: u32,
+    pub assistance: Assistance,
+    pub revealed_ever: bool,
+    pub score_cap_percent: u32,
+    pub attempt_points: u32,
+    pub best_points: u32,
+    pub solved_before: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PuzzleResult {
+    Selected,
+    Correct,
+    Wrong,
+    Solved,
+    Retried,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PuzzleHint {
+    Piece(Square),
+    Move(Move),
+}
+
+/// Where a puzzle is from, by name. That leads to its solution, so it belongs to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRef {
+    pub kind: Source,
+    pub upstream_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Response {
     Receipt {
@@ -623,6 +873,22 @@ pub enum Response {
     },
     ImportedStudy(Study),
     Study(Study),
+    PuzzlePage(PuzzlePage),
+    PuzzleSnapshot(Box<PuzzleSnapshot>),
+    PuzzleReceipt {
+        result: PuzzleResult,
+        snapshot: Box<PuzzleSnapshot>,
+    },
+    PuzzleHint {
+        snapshot: Box<PuzzleSnapshot>,
+        hint: PuzzleHint,
+    },
+    PuzzleSolution {
+        snapshot: Box<PuzzleSnapshot>,
+        /// From the start of the puzzle to the mate.
+        line: Vec<MoveRecord>,
+        source_refs: Vec<SourceRef>,
+    },
     Error {
         code: ErrorCode,
         current_rev: Option<u64>,
@@ -669,6 +935,45 @@ pub fn encode(request_id: &str, response: &Response) -> String {
         }
         Response::ImportedStudy(s) => ("imported_study", study_value(s)),
         Response::Study(s) => ("study", study_value(s)),
+        Response::PuzzlePage(page) => ("puzzle_page", page_value(page)),
+        Response::PuzzleSnapshot(s) => ("puzzle_snapshot", json!({"snapshot": puzzle_snapshot(s)})),
+        Response::PuzzleReceipt { result, snapshot } => (
+            "puzzle_receipt",
+            json!({
+                "result": match result {
+                    PuzzleResult::Selected => "selected",
+                    PuzzleResult::Correct => "correct",
+                    PuzzleResult::Wrong => "wrong",
+                    PuzzleResult::Solved => "solved",
+                    PuzzleResult::Retried => "retried",
+                },
+                "snapshot": puzzle_snapshot(snapshot),
+            }),
+        ),
+        Response::PuzzleHint { snapshot, hint } => (
+            "puzzle_hint",
+            json!({
+                "snapshot": puzzle_snapshot(snapshot),
+                "hint": match hint {
+                    PuzzleHint::Piece(from) => json!({"level": "piece", "from": from.to_string()}),
+                    PuzzleHint::Move(mv) => json!({"level": "move", "uci": mv.to_string()}),
+                },
+            }),
+        ),
+        Response::PuzzleSolution {
+            snapshot,
+            line,
+            source_refs,
+        } => (
+            "puzzle_solution",
+            json!({
+                "snapshot": puzzle_snapshot(snapshot),
+                "line": history(line),
+                "source_refs": source_refs.iter()
+                    .map(|r| json!({"kind": source(r.kind), "upstream_id": r.upstream_id}))
+                    .collect::<Vec<_>>(),
+            }),
+        ),
         Response::Error { code, current_rev } => (
             "error",
             json!({"code": error_code(*code), "current_rev": current_rev}),
@@ -710,6 +1015,88 @@ fn snapshot_value(s: &Snapshot) -> Value {
             .collect::<Vec<_>>(),
         "controlled_sides": s.controlled_sides.iter().map(|&c| side(c)).collect::<Vec<_>>(),
     })
+}
+
+fn puzzle_info(p: &PuzzleInfo) -> Value {
+    json!({
+        "puzzle_id": p.puzzle_id,
+        "fen": p.fen,
+        "solver_side": side(p.solver_side),
+        "mate_in": p.mate_in,
+        "difficulty": difficulty(p.difficulty),
+        "sources": p.sources.iter().map(|&s| source(s)).collect::<Vec<_>>(),
+    })
+}
+
+fn page_value(page: &PuzzlePage) -> Value {
+    let items = page.items.iter().map(|item| {
+        json!({
+            "puzzle": puzzle_info(&item.puzzle),
+            "progress": {
+                "match_id": item.match_id,
+                "attempts": item.attempts,
+                "solved": item.solved,
+                "best_points": item.best_points,
+                "revealed_ever": item.revealed_ever,
+            },
+        })
+    });
+    json!({
+        "catalog_version": page.catalog_version,
+        "progress_rev": page.progress_rev,
+        "items": items.collect::<Vec<_>>(),
+        "next_cursor": page.next_cursor,
+        "total_matching": page.total_matching,
+        "solved_count": page.solved_count,
+        "total_points": page.total_points,
+    })
+}
+
+fn puzzle_snapshot(s: &PuzzleSnapshot) -> Value {
+    let active = s.status == PuzzleStatus::Active;
+    json!({
+        "match_id": s.match_id,
+        "rev": s.rev,
+        "puzzle": puzzle_info(&s.puzzle),
+        "attempt": s.attempt,
+        "status": match s.status {
+            PuzzleStatus::Active => "active",
+            PuzzleStatus::Failed => "failed",
+            PuzzleStatus::Solved => "solved",
+            PuzzleStatus::Revealed => "revealed",
+        },
+        "fen": s.fen,
+        "side_to_move": side(s.side_to_move),
+        "history": history(&s.history),
+        "legal_moves": s.legal_moves.iter().map(Move::to_string).collect::<Vec<_>>(),
+        "controlled_sides": active.then(|| side(s.puzzle.solver_side)).into_iter().collect::<Vec<_>>(),
+        "clock": null,
+        "remaining_mate": s.remaining_mate,
+        "assistance": match s.assistance {
+            Assistance::None => "none",
+            Assistance::Piece => "piece",
+            Assistance::Move => "move",
+            Assistance::Solution => "solution",
+        },
+        "revealed_ever": s.revealed_ever,
+        "score_cap_percent": s.score_cap_percent,
+        "attempt_points": s.attempt_points,
+        "best_points": s.best_points,
+        "solved_before": s.solved_before,
+    })
+}
+
+pub(crate) fn source(source: Source) -> &'static str {
+    match source {
+        Source::TkEngine => "tk_engine",
+        Source::Lichess => "lichess",
+    }
+}
+
+pub(crate) fn source_from(name: &str) -> Option<Source> {
+    [Source::TkEngine, Source::Lichess]
+        .into_iter()
+        .find(|&s| source(s) == name)
 }
 
 fn study_value(s: &Study) -> Value {

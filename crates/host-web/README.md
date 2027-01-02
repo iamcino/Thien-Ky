@@ -69,14 +69,15 @@ const session = await openLocalBrowserSession('player-1', async (actor) => host 
 
 **Xin trình duyệt đừng tự xóa.** `askToKeep()` trong `kept.mjs` trả `true` nếu trình duyệt đã hứa, `areKept()` chỉ hỏi xem đã hứa chưa. Gọi khi người chơi bấm một nút nói rõ việc này: Firefox hỏi họ, và chưa trả lời thì hàm còn chờ. Chrome và Safari tự quyết, nên lần này `false` thì hôm khác có thể `true`. Không được hứa thì trình duyệt có thể xóa khi máy thiếu chỗ, Safari còn xóa sau bảy ngày dùng trình duyệt mà không ghé trang. Lời hứa không ngăn được người dùng tự xóa dữ liệu, nên vẫn nên tải ván về.
 
-**Tải về và nạp lại.** `host.saveMatches()` trả `{file, matches, studies, leftOut}`, `file` là một `File` có sẵn tên. `host.loadMatches(file)` nhận file người chơi chọn:
+**Tải về và nạp lại.** `host.saveMatches()` trả `{file, matches, studies, puzzles, leftOut}`, `file` là một `File` có sẵn tên. `host.loadMatches(file)` nhận file người chơi chọn:
 ```js
 const {file} = await host.saveMatches();
 const link = Object.assign(document.createElement('a'), {href: URL.createObjectURL(file), download: file.name});
 link.click();
 
-const {matches, studies, unreadable} = await host.loadMatches(input.files[0]);
-// matches và studies: {added, continued, known, different}, mỗi loại là danh sách ID
+const {matches, studies, puzzles, unreadable} = await host.loadMatches(input.files[0]);
+// matches, studies, puzzles: {added, continued, known, different}, mỗi loại là danh sách ID.
+// puzzles theo ID puz-, không phải ID của thế trong kho
 ```
 - **Nạp lại chỉ thêm, không đè và không xóa ván đang có.** Ván đi hai hướng khác nhau ở hai nơi thì giữ bản ở đây và báo trong `different`. Ý nghĩa từng loại ở [README của `tk-host`](../host/README.md#tải-ván-ra-file-và-nạp-lại).
 - Ván trong `continued` mà đang mở trên màn hình thì phải đọc lại snapshot.
@@ -102,6 +103,9 @@ const {matches, studies, unreadable} = await host.loadMatches(input.files[0]);
 - Đồng hồ chạy theo `performance.now()` của Worker. Bị tắt đột ngột thì trả lại tối đa khoảng 5 giây, như bản native.
 - Trình duyệt vẫn có thể tự xóa dữ liệu của trang, xem [Giữ ván cho người chơi](#giữ-ván-cho-người-chơi).
 
+## Cờ thế
+Gửi lệnh [`puzzle-v1`](../../contracts/puzzle-v1/README.md) qua cùng `exchange(request)`. Kho và lời giải nằm trong file WASM và Worker của Host tự trả lời, không cần Worker engine. Cách Host làm ở [README của `tk-host`](../host/README.md#cờ-thế).
+
 ## Nâng version DB
 Bản web mới gặp DB của bản cũ thì nâng ngay lúc mở, trước khi nhận request nào:
 1. Báo `onupgrade` trước lần ghi đầu tiên, và từ đó trang chờ tối đa 5 phút thay vì 10 giây. Lúc này Worker không trả lời gì khác.
@@ -118,7 +122,7 @@ Bản web mới gặp DB của bản cũ thì nâng ngay lúc mở, trước khi
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo build --locked --profile web -p tk-host-web --target wasm32-unknown-unknown
-# target/wasm32-unknown-unknown/web/tk_host_web.wasm, 1,8 MB, nén gzip còn 0,7 MB
+# target/wasm32-unknown-unknown/web/tk_host_web.wasm, 2,2 MB, nén gzip còn 0,8 MB
 ```
 SQLite là code C nên cần `clang` biên dịch được cho `wasm32`. Runner `ubuntu-latest` của GitHub có sẵn. Ngoài target này crate rỗng, nên build và test native không cần gì thêm.
 
@@ -130,6 +134,7 @@ node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ 
 ```
 - `host-worker.test.mjs` chạy dưới Node, **không** phải trình duyệt: WASM và SQLite thật, ổ đĩa giả có thể hết chỗ và mất điện ở bất kỳ bước ghi nào. Phần chưa `flush` lúc đó có thể còn, mất hoặc còn một nửa. Sau 400 lần mất điện, mọi receipt đã trả vẫn còn nguyên và không lệnh nào được làm hai lần.
 - `matches.test.mjs` cũng vậy: chuyển ván sang trình duyệt khác, ván đi hai hướng, file hỏng, chơi không lưu. Mất điện ở 120 chỗ khi đang nạp: lần nào cũng vào đủ cả file hoặc không vào gì, ván có sẵn còn nguyên.
+- `puzzles.test.mjs` giải cờ thế, mang sang trình duyệt khác, mất điện và hết chỗ giữa chừng.
 - `upgrade.test.mjs` nâng DB của bản cũ: báo trước khi ghi gì, mất điện và hết chỗ ở từng bước ghi của ổ đĩa, DB đóng tử tế hay còn dở trong WAL. Lần nào mọi receipt, ván và study cũng còn nguyên. DB cũ do `older.mjs` dựng từ DB mới, cần `node:sqlite` của Node 22.13 trở lên.
 - `engines.test.mjs` cũng chạy dưới Node, mỗi Worker là một luồng: máy chơi tới hết ván ở 2 màu × 5 mức, hint, hủy hint, undo và sập giữa lúc máy đang nghĩ, Worker engine hỏng theo sáu kiểu.
 - `silent.test.mjs` cho engine im lặng sau khi đã lên, với Host thật: hint được trả lời trước 10 giây, ba máy im lặng không chiếm hết chỗ.

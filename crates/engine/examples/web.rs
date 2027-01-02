@@ -11,8 +11,10 @@ use std::{
 };
 
 use tk_engine::{
-    has_clock, review, use_clock, Book, Finish, Grade, Level, Limits, Line, Machine, Options,
-    Player, Rating, Searcher,
+    has_clock,
+    puzzle::{self, Forcer, Puzzle},
+    review, use_clock, Book, Finish, Grade, Level, Limits, Line, Machine, Options, Player, Rating,
+    Searcher,
 };
 use tk_protocol::{Ruleset, Side};
 use tk_rules::{Game, Position};
@@ -88,6 +90,19 @@ pub fn check() -> u8 {
             }
         }
         _ => return 15,
+    }
+
+    // Puzzles are read, proved and found.
+    for puzzle in Puzzle::bundled() {
+        let solution = puzzle.solution().unwrap_or_default();
+        if puzzle::check(&puzzle.start(), &solution, puzzle.moves).is_err() {
+            return 16;
+        }
+    }
+    let easy = Puzzle::bundled().first();
+    let found = easy.map(|puzzle| Forcer::new(1_000_000).shortest(&puzzle.start(), 3));
+    if found != Some(Ok(easy.map(|puzzle| puzzle.moves))) {
+        return 17;
     }
 
     // A clock that moves on by 20 ms whenever somebody looks.

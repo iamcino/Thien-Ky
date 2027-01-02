@@ -47,8 +47,36 @@ fn decodes_exactly_the_valid_requests() {
 }
 
 #[test]
+fn the_extension_for_puzzles_is_read_as_its_contract_says() {
+    let (core, schema) = (Schema::wire(), Schema::puzzles());
+    let positive = fixtures(include_str!("../../../contracts/puzzle-v1/positive.json"));
+    let negative = fixtures(include_str!("../../../contracts/puzzle-v1/negative.json"));
+    assert_eq!((positive.len(), negative.len()), (30, 51));
+    let mut decoded = 0;
+    for (name, message) in &positive {
+        assert!(schema.message(message), "{name}");
+        assert_ne!(schema.request(message), schema.response(message), "{name}");
+        let ok = decode(message.to_string().as_bytes()).is_ok();
+        assert_eq!(ok, schema.request(message), "{name}");
+        decoded += u32::from(ok);
+    }
+    assert_eq!(decoded, 10);
+    for (name, message) in &negative {
+        assert!(!schema.message(message), "{name}");
+        // Two of them are for an ordinary match.
+        let ok = decode(message.to_string().as_bytes()).is_ok();
+        assert_eq!(ok, core.request(message), "{name}");
+    }
+}
+
+#[test]
 fn every_field_is_required_and_no_other_is_allowed() {
-    let schema = Schema::wire();
+    strictly(&Schema::wire(), positive());
+    let text = include_str!("../../../contracts/puzzle-v1/positive.json");
+    strictly(&Schema::puzzles(), fixtures(text));
+}
+
+fn strictly(schema: &Schema, positive: serde_json::Map<String, Value>) {
     fn paths(v: &Value, at: &str, out: &mut Vec<String>) {
         if let Value::Object(map) = v {
             out.push(at.to_owned());
@@ -57,7 +85,7 @@ fn every_field_is_required_and_no_other_is_allowed() {
             }
         }
     }
-    for (name, message) in positive() {
+    for (name, message) in positive {
         if !schema.request(&message) {
             continue;
         }
