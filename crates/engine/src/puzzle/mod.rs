@@ -159,11 +159,11 @@ impl<'a> Puzzle<'a> {
     }
 
     /// What must stay as it is once the puzzle is out, in one line: its name, its
-    /// length, its difficulty, and the two counters, which its name leaves out.
+    /// length, its difficulty and the whole FEN, as its name leaves out the counters
+    /// and a square for en passant where nobody can take.
     pub fn pledge(&self) -> String {
-        let counters: Vec<&str> = self.fen.split(' ').skip(4).collect();
         let (moves, difficulty) = (self.moves, self.difficulty.letter());
-        format!("{} {moves} {difficulty} {}", self.id(), counters.join(" "))
+        format!("{} {moves} {difficulty} {}", self.id(), self.fen)
     }
 
     /// `None` when it is malformed, which [`Self::read`] does not notice.
