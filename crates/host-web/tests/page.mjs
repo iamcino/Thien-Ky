@@ -190,16 +190,16 @@ const page = window.page = {
     heard = await opened('silent_machines');
     const ids = [];
     for (let n = 0; n < 3; n++) ids.push((await ask('create_match', {settings: {...settings(), mode: {type: 'machine', human_side: 'black', level: 'easy'}}})).snapshot.match_id);
-    // Ten seconds of silence, and then a new engine has to get ready and think.
-    // Some machines take long for that, so this waits for it and tells how long.
-    const asked = performance.now(), revs = () => Promise.all(ids.map(async (id) => (await page.read(id)).rev));
-    let given_up_ms = null;
-    while (text(await revs()) !== '[1,1,1]') {
-      if (heard.length === 3) given_up_ms ??= Math.round(performance.now() - asked);
-      if (performance.now() - asked > 35_000) throw Error(`three machines: ${await revs()}, ${heard}`);
+    // Ten seconds of silence, in which nobody wakes the Host either. Then new
+    // engines have to get ready and think, which takes some machines long.
+    const asked = performance.now(), since = () => Math.round(performance.now() - asked);
+    while (heard.length < 3) { if (since() > 20_000) throw Error(`still waiting for ${heard}`); await sleep(50); }
+    const given_up_ms = since();
+    while (text(await Promise.all(ids.map(async (id) => (await page.read(id)).rev))) !== '[1,1,1]') {
+      if (since() > given_up_ms + 15_000) throw Error(`three machines do not move, ${heard}`);
       await sleep(50);
     }
-    const moved_ms = Math.round(performance.now() - asked);
+    const moved_ms = since();
     match_id = await page.create();
     same([(await hint()).type, heard.length], ['hint', 3], 'and there is a place for a hint');
     await session.close();
