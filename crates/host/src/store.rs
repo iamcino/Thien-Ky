@@ -157,9 +157,15 @@ const APPLICATION_ID: i64 = 0x546b_486f;
 
 pub struct Store(pub(crate) Connection);
 
-/// Keeps a copy of the database as it is now, in its one file. An error stops the
-/// upgrade before anything has changed.
-pub type Backup = Box<dyn Fn() -> Result<()> + Send>;
+/// For a place without a file system: what it does when an older database is
+/// about to be upgraded.
+pub struct Backup {
+    /// Comes before the first write, because any write from then on may take long.
+    pub begins: Box<dyn Fn() + Send>,
+    /// Keeps a copy of the database as it is now, in its one file. An error stops
+    /// the upgrade before anything has changed.
+    pub copy: Box<dyn Fn() -> Result<()> + Send>,
+}
 
 impl Store {
     /// Without a `backup` the copy goes beside the file, which takes a file system.
@@ -168,16 +174,23 @@ impl Store {
     }
 
     fn open_with(path: &Path, migrations: &[&str], backup: Option<&Backup>) -> Result<Self> {
+        let old = |version| version > 0 && version < migrations.len();
         let mut db = connect(path)?;
+        // Taking hold of the file writes to it already, and with a long log that
+        // can move all of it into the database.
+        if let (Some(backup), true) = (backup, old(version(&db)?)) {
+            (backup.begins)();
+        }
+        hold(&db)?;
         let version = version(&db)?;
         if version > migrations.len() {
             return Err(StoreError::TooNew(version));
         }
-        if version > 0 && version < migrations.len() {
+        if old(version) {
             match backup {
                 Some(backup) => {
                     whole(&db)?;
-                    backup()?;
+                    (backup.copy)()?;
                 }
                 None => rehearse(&db, path, version, migrations)?,
             }
@@ -491,6 +504,7 @@ pub(crate) fn strength(points: i64) -> Option<i32> {
     (Strength::new(points).points() == points).then_some(points)
 }
 
+/// Opens the file and makes sure that it is ours, without writing to it.
 fn connect(path: &Path) -> Result<Connection> {
     if path.as_os_str().is_empty() || path.as_os_str() == ":memory:" {
         return Err(StoreError::NotAFile);
@@ -501,7 +515,8 @@ fn connect(path: &Path) -> Result<Connection> {
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(path, flags)?;
     db.busy_timeout(Duration::ZERO)?;
-    // Exclusive before WAL: the first write then keeps every other process out.
+    // Exclusive before WAL: the first write, in `hold`, then keeps every other
+    // process out.
     db.execute_batch("PRAGMA locking_mode = EXCLUSIVE; PRAGMA foreign_keys = ON;")?;
     let (id, tables): (i64, i64) = db.query_row(
         "SELECT (SELECT application_id FROM pragma_application_id),
@@ -512,12 +527,17 @@ fn connect(path: &Path) -> Result<Connection> {
     if id != APPLICATION_ID && (id != 0 || tables != 0) {
         return Err(StoreError::NotOurs);
     }
+    Ok(db)
+}
+
+/// Keeps every other process out from now on.
+fn hold(db: &Connection) -> Result<()> {
     let _: String = db.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     db.execute_batch(&format!(
         "PRAGMA synchronous = FULL;
          BEGIN IMMEDIATE; PRAGMA application_id = {APPLICATION_ID}; COMMIT;"
     ))?;
-    Ok(db)
+    Ok(())
 }
 
 fn version(db: &Connection) -> Result<usize> {
@@ -530,7 +550,10 @@ fn rehearse(db: &Connection, path: &Path, version: usize, migrations: &[&str]) -
     let trial = beside(path, "migrating");
     remove(&trial)?;
     copy(db, &trial)?;
-    let rehearsal = connect(&trial).and_then(|mut db| migrate(&mut db, version, migrations));
+    let rehearsal = connect(&trial).and_then(|mut db| {
+        hold(&db)?;
+        migrate(&mut db, version, migrations)
+    });
     remove(&trial)?;
     rehearsal?;
     // Under its real name only once it is whole.
@@ -827,6 +850,11 @@ fn opt_parsed<T>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    };
+
     use tk_protocol::{Ruleset, START_FEN};
 
     use super::*;
@@ -1082,14 +1110,20 @@ pub(crate) mod tests {
                 None,
             ))
         };
-        let fails: Backup = Box::new(move || Err(full()));
+        let said = Arc::new(AtomicUsize::new(0));
+        let backup = |copy: Box<dyn Fn() -> Result<()> + Send>| {
+            let said = said.clone();
+            let begins = Box::new(move || _ = said.fetch_add(1, Relaxed));
+            Backup { begins, copy }
+        };
+        let fails = backup(Box::new(move || Err(full())));
         assert!(Store::open(&folder.db(), Some(&fails)).is_err());
         assert_eq!(folder.files(), ["a.sqlite"]);
         // While the Host has the file open, so all of it must be in there.
-        let copies: Backup = Box::new(move || {
+        let copies = backup(Box::new(move || {
             std::fs::copy(&from, &to).unwrap();
             Ok(())
-        });
+        }));
         let store = Store::open(&folder.db(), Some(&copies)).unwrap();
         assert_eq!(read(&store).game(), m.game());
         assert_eq!(folder.files(), ["a.sqlite", "elsewhere"]);
@@ -1098,8 +1132,10 @@ pub(crate) mod tests {
         assert_eq!(read(&copy).game(), m.game());
         // Nothing to upgrade, nothing to keep.
         drop(store);
-        let never: Backup = Box::new(|| panic!("no upgrade"));
+        let never = backup(Box::new(|| panic!("no upgrade")));
         assert!(Store::open(&folder.db(), Some(&never)).is_ok());
+        assert!(Store::open(&folder.0.join("new"), Some(&never)).is_ok());
+        assert_eq!(said.load(Relaxed), 2, "once for each upgrade");
     }
 
     #[test]

@@ -52,7 +52,7 @@ Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` l
 | `not_started` | Worker đã chạy nhưng Host không sẵn sàng trong 10 giây, hoặc bị sập lúc mở | Mời tải lại trang |
 | `left` | Trang bị rời đi lúc đang mở. Safari ngắt mạng trước đó một chút, nên có thể là `download_failed` | Không cần báo; trang được dựng lại thì mở session mới |
 | `storage_blocked` | Trình duyệt không cho trang lưu file, hoặc quá cũ | Nói rõ là không lưu được ván |
-| `storage_full` | Không còn chỗ cho file đầu tiên, hoặc để nâng version DB. Ván cũ còn nguyên | Nhờ người chơi dọn bớt rồi mở lại |
+| `storage_full` | Không còn chỗ cho file đầu tiên, hoặc để nâng version DB. Ván cũ còn nguyên | Nhờ người chơi giải phóng dung lượng thiết bị rồi mở lại; không xóa dữ liệu trang |
 | `too_new` | Ván do bản web mới hơn ghi | Tải lại trang |
 | `database` | File ván không đọc được | Báo lỗi, không tự xóa |
 | `lost` | Chỉ khi chơi không lưu: Host bị sập và ván mất theo | Nói rõ, mời mở lại từ đầu |
@@ -104,8 +104,8 @@ const {matches, studies, unreadable} = await host.loadMatches(input.files[0]);
 
 ## Nâng version DB
 Bản web mới gặp DB của bản cũ thì nâng ngay lúc mở, trước khi nhận request nào:
-1. Báo `onupgrade`, và trang chờ tối đa 5 phút thay vì 10 giây. Lúc này Worker không trả lời gì khác.
-2. Chép nguyên DB sang `thien-ky.sqlite.bak` trong OPFS rồi `flush`. Bản sao của lần nâng trước bị ghi đè.
+1. Báo `onupgrade` trước lần ghi đầu tiên, và từ đó trang chờ tối đa 5 phút thay vì 10 giây. Lúc này Worker không trả lời gì khác.
+2. Dồn hết WAL vào file chính, chép nguyên DB sang `thien-ky.sqlite.bak` trong OPFS rồi `flush`. Bản sao của lần nâng trước bị ghi đè.
 3. Nâng trong một transaction và replay lại mọi ván, như [bản native](../host/README.md#lưu-trữ-và-rollback), nhưng không chạy thử trên bản sao.
 
 - Mất điện, rời trang hay hết chỗ ở bất kỳ bước nào thì DB hoặc còn nguyên bản cũ, hoặc đã là bản mới trọn vẹn. Mở lại là làm tiếp.
@@ -130,11 +130,11 @@ node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ 
 ```
 - `host-worker.test.mjs` chạy dưới Node, **không** phải trình duyệt: WASM và SQLite thật, ổ đĩa giả có thể hết chỗ và mất điện ở bất kỳ bước ghi nào. Phần chưa `flush` lúc đó có thể còn, mất hoặc còn một nửa. Sau 400 lần mất điện, mọi receipt đã trả vẫn còn nguyên và không lệnh nào được làm hai lần.
 - `matches.test.mjs` cũng vậy: chuyển ván sang trình duyệt khác, ván đi hai hướng, file hỏng, chơi không lưu. Mất điện ở 120 chỗ khi đang nạp: lần nào cũng vào đủ cả file hoặc không vào gì, ván có sẵn còn nguyên.
-- `upgrade.test.mjs` nâng DB của bản cũ: mất điện và hết chỗ ở từng bước ghi của ổ đĩa, DB đóng tử tế hay còn dở trong WAL. Lần nào mọi receipt, ván và study cũng còn nguyên. DB cũ do `older.mjs` dựng từ DB mới, cần `node:sqlite` của Node 22.13 trở lên.
+- `upgrade.test.mjs` nâng DB của bản cũ: báo trước khi ghi gì, mất điện và hết chỗ ở từng bước ghi của ổ đĩa, DB đóng tử tế hay còn dở trong WAL. Lần nào mọi receipt, ván và study cũng còn nguyên. DB cũ do `older.mjs` dựng từ DB mới, cần `node:sqlite` của Node 22.13 trở lên.
 - `engines.test.mjs` cũng chạy dưới Node, mỗi Worker là một luồng: máy chơi tới hết ván ở 2 màu × 5 mức, hint, hủy hint, undo và sập giữa lúc máy đang nghĩ, Worker engine hỏng theo sáu kiểu.
 - `silent.test.mjs` cho engine im lặng sau khi đã lên, với Host thật: hint được trả lời trước 10 giây, ba máy im lặng không chiếm hết chỗ.
-- `browser-host.test.mjs` cũng chạy dưới Node, với trình duyệt giả và đồng hồ giả: tải treo trước hay giữa chừng, tải chậm, sai file, Worker không lên, rời trang ở từng bước.
-- `chrome.mjs` cần Node 22.13 trở lên và Chrome hoặc Chromium: cả ván qua session của `clients/web`, ván với máy tới hết ở 2 màu × 5 mức, file engine thiếu, hỏng hoặc im lặng, tải file bị treo, đứt hay sai, tải lại trang giữa lúc gửi lệnh, hai tab, hết chỗ lưu, tắt ngang cả trình duyệt.
+- `browser-host.test.mjs` cũng chạy dưới Node, với trình duyệt giả và đồng hồ giả: tải treo trước hay giữa chừng, tải chậm, sai file, Worker không lên, rời trang ở từng bước, kể cả lúc đang nâng version DB.
+- `chrome.mjs` cần Node 22.13 trở lên và Chrome hoặc Chromium: cả ván qua session của `clients/web`, ván với máy tới hết ở 2 màu × 5 mức, file engine thiếu, hỏng hoặc im lặng, tải file bị treo, đứt hay sai, tải lại trang giữa lúc gửi lệnh, hai tab, hết chỗ lưu, ổ đĩa đứng 12 giây lúc đang nâng version DB (chờ tới khi xong, rời trang, quá hạn thì nhả khóa), tắt ngang cả trình duyệt.
 - `visits.mjs` mở trang trong trình duyệt bất kỳ rồi để trang tự chạy và báo về.
 
 ## Chưa có

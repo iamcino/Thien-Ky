@@ -106,9 +106,10 @@ globalThis.Worker = EngineWorker;
 
 /// One Worker. Only the newest one is alive.
 export class HostWorker {
-  #waiting = new Map(); #calls = 0; #ids = 0; notes = []; state = 'opening'; upgraded = false;
+  #waiting = new Map(); #calls = 0; #ids = 0; notes = []; state = 'opening'; upgraded = false; stepsBefore = null;
   static async open(disk, actor = 'local', stored = true) {
     const self = new HostWorker();
+    self.#disk = disk;
     Object.defineProperty(globalThis.navigator, 'storage', {value: disk, configurable: true});
     globalThis.postMessage = (data) => self.#hear(data);
     await import(`../web/host-worker.mjs?${++instances}`);
@@ -116,10 +117,10 @@ export class HostWorker {
     await new Promise((settled) => { self.settled = settled; self.#tell({data: {type: 'open', module, actor, stored}}); });
     return self;
   }
-  #tell;
+  #tell; #disk;
   #hear({type, call, text, why}) {
     if (type === 'loaded') return;
-    if (type === 'upgrading') { this.upgraded = true; return; }
+    if (type === 'upgrading') { this.upgraded = true; this.stepsBefore = this.#disk.steps; return; }
     if (type === 'note') return this.notes.push(text);
     if (type === 'answer') return this.#settle(call, JSON.parse(text));
     if (type === 'rejected') return this.#settle(call, 'rejected');
