@@ -20,7 +20,7 @@ const visit = (run, data) => {
 };
 let code = 0;
 try {
-  for (const name of ['silent_old', 'silent_engine']) await visit(name);
+  for (const name of ['silent_old', 'silent_engine']) { await visit(name); await stop(); }
   console.log('all visits passed');
 } catch (e) { console.error(e); code = 1; await stop(); }
 server.close(); process.exit(code);
