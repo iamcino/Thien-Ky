@@ -175,3 +175,34 @@ export async function openBrowserJournal(actorKey,{holdOnPageHide=false}={}) {
   }).finally(()=>globalThis.removeEventListener('pagehide',pagehide));
   return acquired.promise;
 }
+
+// An explicitly non-persistent Host gets a private outbox with exactly the
+// same single-mutation identity rules, without touching any browser storage.
+// There is no shared writer to lock: each memory Host is a separate database.
+// Never use this as a fallback for a persistent Host.
+export function openMemoryJournal(actorKey) {
+  ensure(id(actorKey),'invalid local actor key');
+  const lifetime=new AbortController();
+  let record=null,closed=false;
+  const running=()=>{lifetime.signal.throwIfAborted();ensure(!closed,'journal closed');};
+  const invalidate=()=>{
+    if(closed)return;
+    closed=true;record=null;
+    globalThis.removeEventListener('pagehide',invalidate);
+    lifetime.abort(localError('local_session_lost','memory session ended'));
+  };
+  globalThis.addEventListener('pagehide',invalidate);
+  const journal=Object.freeze({
+    async load(){running();return record===null?null:JSON.parse(record.fingerprint);},
+    async save(request){
+      running();const fingerprint=mutation(request);
+      if(record!==null){ensure(record.fingerprint===fingerprint,'unresolved journal mutation');return;}
+      record={requestId:request.request_id,fingerprint};
+    },
+    async clear(requestId){
+      running();ensure(id(requestId),'invalid journal request id');
+      if(record!==null){ensure(record.requestId===requestId,'journal request mismatch');record=null;}
+    }
+  });
+  return Object.freeze({journal,signal:lifetime.signal,async close(){invalidate();}});
+}

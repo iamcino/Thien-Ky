@@ -50,7 +50,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --no-fail-fast
       - name: Web client ordering and cancellation
-        run: node --test clients/web/match-client.test.mjs clients/web/v16-presenter.test.mjs
+        run: node --test clients/web/*.test.mjs
       - name: Build real native Host for the Web client wire smoke
         run: cargo build --locked -p tk-host
       - name: Web client against native Host (Linux)
