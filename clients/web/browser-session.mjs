@@ -1,11 +1,12 @@
 // Integration lifecycle: A owns the browser outbox + session, B supplies an
 // authoritative Host adapter. No alternate Host, protocol, engine or rules.
-import {openBrowserJournal} from './browser-journal.mjs';
+import {openBrowserJournal,openMemoryJournal} from './browser-journal.mjs';
 import {MatchClient} from './match-client.mjs';
 
-export async function openLocalBrowserSession(actorKey,openHost) {
+export async function openLocalBrowserSession(actorKey,openHost,{stored=true}={}) {
   if(typeof openHost!=='function')throw Error('Host adapter factory required');
-  const lease=await openBrowserJournal(actorKey,{holdOnPageHide:true});
+  if(typeof stored!=='boolean')throw Error('invalid storage mode');
+  const lease=stored?await openBrowserJournal(actorKey,{holdOnPageHide:true}):openMemoryJournal(actorKey);
   let stopping=false,closing=null;
   const active=new Set();
   const assertRunning=()=>{
@@ -41,6 +42,9 @@ export async function openLocalBrowserSession(actorKey,openHost) {
     assertRunning();
     if(typeof host?.exchange!=='function'||typeof host?.close!=='function')
       throw Error('invalid Host adapter');
+    // A memory journal must never be paired with durable storage. For the
+    // legacy durable seam, adapters may omit the flag but cannot declare false.
+    if(stored?host.stored===false:host.stored!==false)throw Error('Host storage mode mismatch');
     const exchange=request=>{
       const result=Promise.resolve().then(async()=>{
         assertRunning();
@@ -55,7 +59,7 @@ export async function openLocalBrowserSession(actorKey,openHost) {
     const client=new MatchClient(exchange,{journal:lease.journal,signal:lease.signal});
     await client.restorePending();
     assertRunning();
-    return Object.freeze({client,signal:lease.signal,close});
+    return Object.freeze({client,signal:lease.signal,close,stored});
   }catch(e){
     await close();
     throw e;

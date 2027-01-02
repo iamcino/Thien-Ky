@@ -6,8 +6,9 @@ import {Engines} from './engines.mjs';
 import {MemoryFile} from './memory-file.mjs';
 
 const FOLDER = 'thien-ky-host';
-// Must agree with `files.rs`, where a file's number is its place.
-const FILES = ['thien-ky.sqlite', 'thien-ky.sqlite-wal', 'thien-ky.sqlite-journal'];
+// Must agree with `files.rs`, where a file's number is its place. The last one is
+// the database before it was upgraded.
+const FILES = ['thien-ky.sqlite', 'thien-ky.sqlite-wal', 'thien-ky.sqlite-journal', 'thien-ky.sqlite.bak'];
 // Must agree with `open` in `lib.rs`.
 const REFUSED = [null, 'database', 'too_new', 'storage_full'];
 // A Worker that has just been ended may hold its files for a moment longer.
@@ -33,6 +34,7 @@ const imports = {
     cancel: (id) => engines.cancel(id),
     forget: (key, len) => engines.forget(text(key, len)),
     found: () => { throw Error('only the engine does this'); },
+    upgrading: () => postMessage({type: 'upgrading'}),
   },
   files: {
     // OPFS cannot create or delete a file without a promise. So all of them

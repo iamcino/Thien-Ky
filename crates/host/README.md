@@ -57,7 +57,13 @@ Mã lỗi ở những chỗ giao ước để ngỏ:
 | Hàng đợi của Host đầy, `current_rev` null; hoặc quá số hint cùng lúc | `busy` |
 
 ## Lưu trữ và rollback
-`events` là lịch sử chỉ thêm; `matches` giữ trạng thái hiện tại. WAL, `synchronous = FULL`. Khi nâng version, Host chạy thử trên bản sao, replay lại mọi ván, giữ bản gốc ở `<file>.v<N>.bak`, rồi mới nâng file thật trong một transaction. Quay lại: đóng Host và đặt file `.bak` về tên cũ. Host cũ từ chối file của Host mới hơn.
+`events` là lịch sử chỉ thêm; `matches` giữ trạng thái hiện tại. WAL, `synchronous = FULL`. Version hiện tại là 2; bản 2 chỉ thêm ba bảng cho cờ thế, bốn bảng cũ không đổi.
+
+**Nâng version** chạy khi mở file của Host cũ:
+1. Chạy thử trên bản sao, rồi giữ bản gốc ở `<file>.v<N>.bak`.
+2. Nâng file thật trong một transaction: mọi bước, rồi replay lại mọi ván, hỏng chỗ nào thì file trở về như cũ.
+
+Ván đã hỏng từ trước thì để nguyên và không cản việc nâng; ván nào trước đó còn đọc được mà sau khi nâng lại không thì dừng. Nơi không có hệ thống file, như trình duyệt, thì đưa `Setup::backup`: Host dồn hết WAL vào file chính rồi gọi hàm đó để nơi kia tự giữ bản sao, lỗi thì chưa có gì thay đổi. Quay lại: đóng Host và đặt file `.bak` về tên cũ. Host cũ từ chối file của Host mới hơn.
 
 ### Tải ván ra file và nạp lại
 `save(actor)` trả về mọi ván và study mà người đó tạo, thành một file văn bản: dòng đầu ghi loại file, version và số lượng, rồi mỗi ván một dòng JSON với đủ lịch sử, kể cả ván chưa xong, đồng hồ và sức máy. Nạp vào Host khác thì ván đi tiếp như ở chỗ cũ, điểm luyện tập cũng vậy. `load(actor, text)` ghi các ván đó cho người đang nạp, dù file do ai tải ra.
@@ -103,10 +109,9 @@ Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Má
 | A1-17 | `tk-host` local trên Windows/Linux trong CI | 2 màu × 5 mức qua `tk-host`, đồng hồ thật, trong CI | | Chạy qua UI trên thiết bị thật (Đội A) |
 
 ## Chưa có
-- **Cờ thế:** contract riêng theo quyết định ngày 30/12/2026.
+- **Cờ thế** theo [`puzzle-v1`](../../contracts/puzzle-v1/README.md): mới có bảng trong DB, chưa có lệnh.
 - **Đo với người thật:** tỉ lệ người chơi được ở mỗi mức mới đo bằng máy giả lập người, xem README của engine.
 - **Máy hỏng:** wire v1 chưa có trường báo máy không tìm được nước sau ba lần thử; ván khi đó đứng ở lượt máy. Nước máy đến không kèm báo hiệu, UI phải đọc lại trạng thái.
-- **Host trên Web** ở [`tk-host-web`](../host-web/README.md). Nâng version DB dùng `std::fs`, trình duyệt không có; phải xong trước schema v2.
 - **Thử thật:** ngủ/thức máy (đồng hồ hệ thống có thể tính hoặc không tính lúc ngủ tùy hệ điều hành), mất điện, đĩa đầy trên phần cứng thật.
 
 ## Thư viện ngoài

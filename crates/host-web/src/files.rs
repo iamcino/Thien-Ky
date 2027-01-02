@@ -15,10 +15,39 @@ use crate::js::{self, File, Unwritten};
 pub const DATABASE: &str = "thien-ky.sqlite";
 /// A file's number is its place here. Must agree with `host-worker.mjs`.
 const FILES: [&str; 3] = [DATABASE, "thien-ky.sqlite-wal", "thien-ky.sqlite-journal"];
+/// The fourth one, `thien-ky.sqlite.bak`: the database as it was before the last
+/// upgrade. SQLite does not know it.
+const BACKUP: File = File(FILES.len());
 
 /// Makes these files the ones that SQLite uses.
 pub fn install() -> Result<(), String> {
     js::register::<Io, Opfs>("thien-ky-opfs")
+}
+
+/// Copies the database, all of which must be in its one file, over the older
+/// backup. If that fails, no room stays taken and the database is as it was.
+pub fn back_up() -> Result<(), Unwritten> {
+    let copied = copy(File(0), BACKUP);
+    if copied.is_err() {
+        BACKUP.remove();
+    }
+    copied
+}
+
+fn copy(from: File, to: File) -> Result<(), Unwritten> {
+    let well = |well: bool| if well { Ok(()) } else { Err(Unwritten::Failed) };
+    well(to.remove())?;
+    to.create();
+    let size = from.size().ok_or(Unwritten::Failed)?;
+    let mut part = vec![0; 1 << 20];
+    let mut at = 0;
+    while at < size {
+        let read = from.read(&mut part, at).filter(|&read| read > 0);
+        let read = read.ok_or(Unwritten::Failed)?;
+        to.write(&part[..read], at)?;
+        at += read as u64;
+    }
+    well(to.flush() && to.size() == Some(size))
 }
 
 fn failed(code: VfsErrorCode, what: &'static str) -> VfsError {

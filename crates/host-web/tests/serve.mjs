@@ -3,6 +3,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {extname, join, normalize} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {older} from './older.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const wasm = process.env.TK_HOST_WEB_WASM ?? join(root, 'target/wasm32-unknown-unknown/web/tk_host_web.wasm');
 const kinds = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '.wasm': 'application/wasm'};
@@ -19,6 +20,11 @@ export const serve = (onreport, isTurn) => new Promise((ready) => {
     if (path === '/report') {
       let text = ''; for await (const part of request) text += part;
       out.end(); return onreport(JSON.parse(text));
+    }
+    // A database of today goes in, one of the older site comes back.
+    if (path === '/older') {
+      const parts = []; for await (const part of request) parts.push(part);
+      return out.end(older(Buffer.concat(parts)).file);
     }
     if (path.startsWith('/silent/')) return out.end(first({hint: 1, machines: 3}[path.slice(8)], path) ? 'yes' : 'no');
     if (path.startsWith('/turn/')) return out.end(isTurn(path.slice(6)) ? 'yes' : 'no');

@@ -116,6 +116,7 @@ impl Page {
             time: time.clone(),
             searches: Some(searches.clone()),
             log: Box::new(move |e| log.lock().unwrap().push(e.to_string())),
+            backup: None,
         };
         let (host, pump) = Host::without_thread(&folder.db(), setup).unwrap();
         Self {
