@@ -82,6 +82,7 @@ const checks = {
     await b.kill(); return {stored, through_session};
   },
   async trouble(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('trouble'); await b.kill(); return result; },
+  async slow_upgrade(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('slow_upgrade'); await b.kill(); return result; },
   async two_tabs(profile) {
     const b = await Browser.start(profile), one = await b.tab(), two = await b.tab();
     assert.equal(await one.on('hold'), 'open');

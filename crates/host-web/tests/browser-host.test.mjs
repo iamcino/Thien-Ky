@@ -104,8 +104,8 @@ test('a Worker that does not get ready ends too', async () => {
 test('leaving the page ends it at once, at every step', async () => {
   const d = download();
   const steps = {'no answer yet': new Promise(() => {}), 'in the middle': d.answer, 'the Worker starts': Promise.resolve(new Response(PROGRAM))};
-  for (const [step, answer] of Object.entries(steps)) {
-    answers = ['loaded'];
+  for (const [step, answer] of [...Object.entries(steps), ['the database is upgraded', steps['the Worker starts'].then(() => new Response(PROGRAM))]]) {
+    answers = ['loaded', ...step.includes('upgraded') ? ['upgrading'] : []];
     const state = open(answer);
     await settle();
     if (answer === d.answer) { d.send(PROGRAM); await settle(); }

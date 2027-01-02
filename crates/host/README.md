@@ -63,7 +63,7 @@ Mã lỗi ở những chỗ giao ước để ngỏ:
 1. Chạy thử trên bản sao, rồi giữ bản gốc ở `<file>.v<N>.bak`.
 2. Nâng file thật trong một transaction: mọi bước, rồi replay lại mọi ván, hỏng chỗ nào thì file trở về như cũ.
 
-Ván đã hỏng từ trước thì để nguyên và không cản việc nâng; ván nào trước đó còn đọc được mà sau khi nâng lại không thì dừng. Nơi không có hệ thống file, như trình duyệt, thì đưa `Setup::backup`: Host dồn hết WAL vào file chính rồi gọi hàm đó để nơi kia tự giữ bản sao, lỗi thì chưa có gì thay đổi. Quay lại: đóng Host và đặt file `.bak` về tên cũ. Host cũ từ chối file của Host mới hơn.
+Ván đã hỏng từ trước thì để nguyên và không cản việc nâng; ván nào trước đó còn đọc được mà sau khi nâng lại không thì dừng. Nơi không có hệ thống file, như trình duyệt, thì đưa `Setup::backup`: Host gọi `begins` trước lần ghi đầu tiên, dồn hết WAL vào file chính, rồi gọi `copy` để nơi kia tự giữ bản sao, lỗi thì chưa có gì thay đổi. Quay lại: đóng Host và đặt file `.bak` về tên cũ. Host cũ từ chối file của Host mới hơn.
 
 ### Tải ván ra file và nạp lại
 `save(actor)` trả về mọi ván và study mà người đó tạo, thành một file văn bản: dòng đầu ghi loại file, version và số lượng, rồi mỗi ván một dòng JSON với đủ lịch sử, kể cả ván chưa xong, đồng hồ và sức máy. Nạp vào Host khác thì ván đi tiếp như ở chỗ cũ, điểm luyện tập cũng vậy. `load(actor, text)` ghi các ván đó cho người đang nạp, dù file do ai tải ra.

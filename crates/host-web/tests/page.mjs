@@ -27,6 +27,34 @@ async function open(openHost = real) {
 const ask = (type, body = {}) => host.exchange({version: 1, type, request_id: crypto.randomUUID(), ...body});
 const refusal = (e) => e.why ?? (e instanceof DOMException ? e.name : e.code) ?? `${e} ${e.stack}`;
 
+/// What is in one of the Host's files.
+async function stored(name) {
+  const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('thien-ky-host');
+  return new Uint8Array(await (await (await folder.getFileHandle(name)).getFile()).arrayBuffer());
+}
+const version = (bytes) => new DataView(bytes.buffer).getUint32(60);
+const stored_version = async (name) => version(await stored(name));
+/// Leaves a match as the older site would have. The server makes the older
+/// database, see `older.mjs`.
+async function older_site() {
+  await open();
+  const match_id = await page.create(600_000), request = command(match_id, 0, 'e2e4');
+  const receipt = await host.exchange(request);
+  await session.close();
+  const now = await stored('thien-ky.sqlite');
+  const older = new Uint8Array(await (await fetch('/older', {method: 'POST', body: now})).arrayBuffer());
+  same([version(now), version(older)], [2, 1], 'an older database');
+  // Only a Worker may write these files in every browser.
+  const writer = new Worker(URL.createObjectURL(new Blob([`onmessage = async ({data}) => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('thien-ky-host');
+    const file = await (await folder.getFileHandle('thien-ky.sqlite')).createSyncAccessHandle();
+    file.truncate(0); file.write(data, {at: 0}); file.flush(); file.close(); postMessage('done');
+  }`])));
+  await new Promise((done, fail) => { writer.onmessage = done; writer.onerror = (e) => fail(Error(e.message)); writer.postMessage(older); });
+  writer.terminate();
+  return {match_id, request, receipt, bytes: older.length};
+}
+
 const page = window.page = {
   // As `clients/web/host-smoke.mjs` does it with the native Host.
   async flow() {
@@ -234,26 +262,9 @@ const page = window.page = {
     return {matches: back.matches, bytes: back.file.size};
   },
   // What the older site has stored is there after the upgrade, in the browser's
-  // own files. The server makes the older database, see `older.mjs`.
+  // own files.
   async upgraded() {
-    const folder = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('thien-ky-host');
-    const read = async (name) => new Uint8Array(await (await (await (await folder()).getFileHandle(name)).getFile()).arrayBuffer());
-    const version = (bytes) => new DataView(bytes.buffer).getUint32(60);
-    await open();
-    const match_id = await page.create(600_000), request = command(match_id, 0, 'e2e4');
-    const receipt = await host.exchange(request);
-    await session.close();
-    const now = await read('thien-ky.sqlite');
-    const older = new Uint8Array(await (await fetch('/older', {method: 'POST', body: now})).arrayBuffer());
-    same([version(now), version(older)], [2, 1], 'an older database');
-    // Only a Worker may write these files in every browser.
-    const writer = new Worker(URL.createObjectURL(new Blob([`onmessage = async ({data}) => {
-      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('thien-ky-host');
-      const file = await (await folder.getFileHandle('thien-ky.sqlite')).createSyncAccessHandle();
-      file.truncate(0); file.write(data, {at: 0}); file.flush(); file.close(); postMessage('done');
-    }`])));
-    await new Promise((done, fail) => { writer.onmessage = done; writer.onerror = (e) => fail(Error(e.message)); writer.postMessage(older); });
-    writer.terminate();
+    const {match_id, request, receipt, bytes} = await older_site();
     let told = 0;
     const started = performance.now(), openHost = browserHost('/tk_host_web.wasm', {onnote: (note) => notes.push(note), onupgrade: () => told++});
     await open(openHost);
@@ -261,10 +272,40 @@ const page = window.page = {
     same(await host.exchange(request), receipt, 'the same receipt');
     same((await page.read(match_id)).rev, 1, 'and it goes on');
     await session.close();
-    same([version(await read('thien-ky.sqlite')), version(await read('thien-ky.sqlite.bak'))], [2, 1], 'upgraded, with a copy');
+    same([await stored_version('thien-ky.sqlite'), await stored_version('thien-ky.sqlite.bak')], [2, 1], 'upgraded, with a copy');
     await open(openHost); await session.close();
     same(told, 1, 'once');
-    return {ms, bytes: older.length};
+    return {ms, bytes};
+  },
+  // The disk stands still for longer than a Host may take to open, at the first
+  // write to the older database. That is no reason to give up, but leaving the
+  // page is, and so is the limit for upgrades: then the next one is free to open.
+  async slow_upgrade() {
+    const {request, receipt} = await older_site(), {browserHost: slow} = await import('/trouble/slow_disk/browser-host.mjs');
+    const start = () => {
+      const from = performance.now(), since = () => Math.round(performance.now() - from), state = {};
+      const told = new Promise((tell) => { state.opening = open(slow('/tk_host_web.wasm', {onupgrade: () => { state.told_ms = since(); tell(); }})).then(() => 'open', refusal).finally(() => { state.ms = since(); }); });
+      return {state, told: Promise.race([told, state.opening])};
+    };
+    const left = start(); await left.told; await sleep(300);
+    const at = performance.now();
+    dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    same([await left.state.opening, performance.now() - at < 1000], ['left', true], 'leaving the page ends it');
+    // Nobody waits five minutes here: that one limit comes at once.
+    const {setTimeout: really} = window;
+    window.setTimeout = (action, ms, ...more) => really(action, ms === 300_000 ? 500 : ms, ...more);
+    const late = start();
+    same(await late.state.opening, 'not_started', 'the limit');
+    window.setTimeout = really;
+    same(await stored_version('thien-ky.sqlite'), 1, 'nothing has changed');
+    const patient = start();
+    same(await patient.state.opening, 'open', 'a slow disk');
+    same(await host.exchange(request), receipt, 'the same receipt');
+    await session.close();
+    same(await stored_version('thien-ky.sqlite'), 2, 'upgraded');
+    const {told_ms, ms} = patient.state;
+    if (ms < 12_000) throw Error(`the disk was not slow: ${ms} ms`);
+    return {told_ms, ms};
   },
   // Playing without saving: the same Host, and nothing of it stays.
   async unstored() {

@@ -54,6 +54,8 @@ test('a database of the older site is upgraded and everything is there', async (
     const disk = left(how);
     let h = await HostWorker.open(disk, 'người-1');
     assert.deepEqual([h.state, h.upgraded, h.notes], ['ready', true, []]);
+    // From the first step on the disk may be slow, and the page has to know why.
+    assert.equal(h.stepsBefore, 0, 'said before anything is written');
     h.close();
     // The copy is a database that the older site could go on with.
     assert.deepEqual(contents(disk.get(BACKUP)), had);
@@ -109,4 +111,3 @@ test('without room for it nothing changes, and with room it goes on', async () =
   }
   assert.ok(refused > 4, `${refused} refused`);
 });
-
