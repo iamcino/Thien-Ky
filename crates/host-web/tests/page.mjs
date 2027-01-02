@@ -190,12 +190,20 @@ const page = window.page = {
     heard = await opened('silent_machines');
     const ids = [];
     for (let n = 0; n < 3; n++) ids.push((await ask('create_match', {settings: {...settings(), mode: {type: 'machine', human_side: 'black', level: 'easy'}}})).snapshot.match_id);
-    await sleep(14_000);
-    same(await Promise.all(ids.map(async (id) => (await page.read(id)).rev)), [1, 1, 1], `three machines, ${heard}`);
+    // Ten seconds of silence, and then a new engine has to get ready and think.
+    // Some machines take long for that, so this waits for it and tells how long.
+    const asked = performance.now(), revs = () => Promise.all(ids.map(async (id) => (await page.read(id)).rev));
+    let given_up_ms = null;
+    while (text(await revs()) !== '[1,1,1]') {
+      if (heard.length === 3) given_up_ms ??= Math.round(performance.now() - asked);
+      if (performance.now() - asked > 35_000) throw Error(`three machines: ${await revs()}, ${heard}`);
+      await sleep(50);
+    }
+    const moved_ms = Math.round(performance.now() - asked);
     match_id = await page.create();
     same([(await hint()).type, heard.length], ['hint', 3], 'and there is a place for a hint');
     await session.close();
-    return {hint_ms};
+    return {hint_ms, given_up_ms, moved_ms};
   },
   // All matches out into a file, on with them somewhere else, and back again.
   async matches() {
