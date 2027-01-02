@@ -566,133 +566,6 @@
         {
           "if": {
             "properties": {
-              "attempt": {
-                "type": "integer",
-                "minimum": 2,
-                "maximum": 9007199254740991
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "score_cap_percent": {
-                "enum": [
-                  0,
-                  60
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "assistance": {
-                "const": "move"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "score_cap_percent": {
-                "enum": [
-                  0,
-                  60
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "assistance": {
-                "const": "piece"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "score_cap_percent": {
-                "enum": [
-                  0,
-                  60,
-                  85
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "score_cap_percent": {
-                "const": 100
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "attempt": {
-                "const": 1
-              },
-              "assistance": {
-                "const": "none"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "score_cap_percent": {
-                "const": 85
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "attempt": {
-                "const": 1
-              },
-              "assistance": {
-                "const": "piece"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "allOf": [
-              {
-                "properties": {
-                  "revealed_ever": {
-                    "const": true
-                  }
-                }
-              },
-              {
-                "properties": {
-                  "status": {
-                    "not": {
-                      "const": "solved"
-                    }
-                  }
-                }
-              }
-            ]
-          },
-          "then": {
-            "properties": {
-              "score_cap_percent": {
-                "const": 0
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
               "puzzle": {
                 "properties": {
                   "difficulty": {
@@ -1225,7 +1098,9 @@
           "if": {
             "properties": {
               "status": {
-                "const": "active"
+                "not": {
+                  "const": "revealed"
+                }
               }
             }
           },
@@ -1235,6 +1110,1692 @@
                 "not": {
                   "const": "solution"
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "const": 1
+              },
+              "status": {
+                "enum": [
+                  "active",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "revealed_ever": {
+                "const": false
+              },
+              "solved_before": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "revealed_ever": {
+                "const": true
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "const": 1
+              },
+              "assistance": {
+                "const": "none"
+              },
+              "revealed_ever": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "const": 1
+              },
+              "assistance": {
+                "const": "none"
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "const": 1
+              },
+              "assistance": {
+                "const": "piece"
+              },
+              "revealed_ever": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 85
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "const": 1
+              },
+              "assistance": {
+                "const": "piece"
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 85
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "const": 1
+              },
+              "assistance": {
+                "const": "move"
+              },
+              "revealed_ever": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 60
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "const": 1
+              },
+              "assistance": {
+                "const": "move"
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 60
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "minimum": 2
+              },
+              "revealed_ever": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "const": 60
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "attempt": {
+                "minimum": 2
+              },
+              "revealed_ever": {
+                "const": true
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "score_cap_percent": {
+                "enum": [
+                  0,
+                  60
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "solver_side": {
+                    "const": "white"
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "side_to_move": {
+                "const": "white"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "solver_side": {
+                    "const": "white"
+                  }
+                }
+              },
+              "status": {
+                "const": "active"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "controlled_sides": {
+                "const": [
+                  "white"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "solver_side": {
+                    "const": "white"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "side_to_move": {
+                "const": "black"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "solver_side": {
+                    "const": "black"
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "side_to_move": {
+                "const": "black"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "solver_side": {
+                    "const": "black"
+                  }
+                }
+              },
+              "status": {
+                "const": "active"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "controlled_sides": {
+                "const": [
+                  "black"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "solver_side": {
+                    "const": "black"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "side_to_move": {
+                "const": "white"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 2
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "anyOf": [
+                  {
+                    "minItems": 1,
+                    "maxItems": 1
+                  },
+                  {
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 2
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 2
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 2
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 0,
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 2
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "remaining_mate": {
+                "maximum": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 3
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "anyOf": [
+                  {
+                    "minItems": 1,
+                    "maxItems": 1
+                  },
+                  {
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  {
+                    "minItems": 5,
+                    "maxItems": 5
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 3
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 3
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 2
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 3
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 3
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 0,
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 3
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "remaining_mate": {
+                "maximum": 3
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 4
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "anyOf": [
+                  {
+                    "minItems": 1,
+                    "maxItems": 1
+                  },
+                  {
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  {
+                    "minItems": 5,
+                    "maxItems": 5
+                  },
+                  {
+                    "minItems": 7,
+                    "maxItems": 7
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 4
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 6,
+                "maxItems": 6
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 4
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 2
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 4
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 3
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 4
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 4
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 0,
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 4
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "remaining_mate": {
+                "maximum": 4
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 5
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "anyOf": [
+                  {
+                    "minItems": 1,
+                    "maxItems": 1
+                  },
+                  {
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  {
+                    "minItems": 5,
+                    "maxItems": 5
+                  },
+                  {
+                    "minItems": 7,
+                    "maxItems": 7
+                  },
+                  {
+                    "minItems": 9,
+                    "maxItems": 9
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 5
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 8,
+                "maxItems": 8
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 5
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 2
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 6,
+                "maxItems": 6
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 5
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 3
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 5
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 4
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 5
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              },
+              "remaining_mate": {
+                "const": 5
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "history": {
+                "minItems": 0,
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "mate_in": {
+                    "const": 5
+                  }
+                }
+              },
+              "status": {
+                "not": {
+                  "const": "solved"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "remaining_mate": {
+                "maximum": 5
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 0
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 60
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 60
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 60
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 60
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 85
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 85
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 85
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 85
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 100
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "easy"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 100
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 0
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 120
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 120
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 120
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 120
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 170
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 170
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 170
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 170
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 200
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 200
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "medium"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 200
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 200
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 0
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 180
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 180
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 180
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 180
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 255
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 255
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 255
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 255
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 300
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "minimum": 300
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "puzzle": {
+                "properties": {
+                  "difficulty": {
+                    "const": "hard"
+                  }
+                }
+              },
+              "status": {
+                "const": "solved"
+              },
+              "attempt_points": {
+                "const": 300
+              },
+              "attempt": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "best_points": {
+                "const": 300
               }
             }
           }
@@ -1285,14 +2846,55 @@
           "$ref": "#/$defs/source"
         },
         "upstream_id": {
-          "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+          "anyOf": [
+            {
+              "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "kind",
         "upstream_id"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "tk_engine"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "upstream_id": {
+                "const": null
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "lichess"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "upstream_id": {
+                "$ref": "https://github.com/iamcino/Thien-Ky/contracts/v1/wire.schema.json#/$defs/id"
+              }
+            }
+          }
+        }
+      ]
     },
     "request": {
       "oneOf": [
@@ -1694,6 +3296,9 @@
                     "properties": {
                       "status": {
                         "const": "active"
+                      },
+                      "history": {
+                        "minItems": 2
                       }
                     }
                   }
@@ -1762,6 +3367,9 @@
                       },
                       "history": {
                         "maxItems": 0
+                      },
+                      "assistance": {
+                        "const": "none"
                       }
                     }
                   }

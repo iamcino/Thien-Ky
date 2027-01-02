@@ -65,7 +65,7 @@ class PuzzleV1(unittest.TestCase):
 
     def test_solved_points_by_difficulty_and_cap(self):
         for level, points in (("easy",100),("medium",200),("hard",300)):
-            for cap,attempt,assistance,revealed in ((100,1,"none",False),(85,1,"piece",False),(60,2,"piece",False),(0,2,"solution",True)):
+            for cap,attempt,assistance,revealed in ((100,1,"none",False),(85,1,"piece",False),(60,2,"piece",False),(0,2,"none",True)):
                 with self.subTest(level=level,cap=cap):
                     p=deepcopy(self.pos["solved"])
                     s=p["snapshot"];s["puzzle"]["difficulty"]=level
@@ -75,6 +75,30 @@ class PuzzleV1(unittest.TestCase):
                     self.v.validate(p)
                     s["attempt_points"]=awarded+1
                     self.assertFalse(self.v.is_valid(p))
+
+    def test_cap_matrix_and_reveal_history(self):
+        # Snapshot cannot distinguish a late reveal from a prior reveal
+        # after an attempt >=2 has already solved; Host must replay events.
+        for attempt in (1, 2, 7):
+            for assistance in ("none", "piece", "move"):
+                normal = min(100 if attempt == 1 else 60,
+                             {"none": 100, "piece": 85, "move": 60}[assistance])
+                for revealed in (False, True):
+                    for cap in (0, 60, 85, 100):
+                        with self.subTest(attempt=attempt, assistance=assistance,
+                                          revealed=revealed, cap=cap):
+                            active = deepcopy(self.pos["snapshot"])
+                            active["snapshot"].update(attempt=attempt, assistance=assistance,
+                                revealed_ever=revealed, score_cap_percent=cap)
+                            valid = (not revealed and cap == normal) or (
+                                revealed and attempt >= 2 and cap == 0)
+                            self.assertEqual(self.v.is_valid(active), valid)
+                            solved = deepcopy(self.pos["solved"])
+                            solved["snapshot"].update(attempt=attempt, assistance=assistance,
+                                revealed_ever=revealed, score_cap_percent=cap,
+                                attempt_points=cap, best_points=cap)
+                            valid = cap == normal or (revealed and attempt >= 2 and cap == 0)
+                            self.assertEqual(self.v.is_valid(solved), valid)
 
     def test_strict_parser_shared_with_wire(self):
         for raw in ('{"version":1,"version":1}', '{"expected_rev":1.0}', '{"expected_rev":1e0}',
