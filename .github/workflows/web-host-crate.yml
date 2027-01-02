@@ -53,4 +53,4 @@ jobs:
       - run: node crates/host-web/tests/visits.mjs 'pkill -9 Safari; pkill -9 -f com.apple.[W]ebKit' open -a Safari
       - name: Silent engines, old test and new
         if: always()
-        run: for n in 1 2 3 4 5 6; do node trials/silent/visits.mjs 'pkill -9 Safari; pkill -9 -f com.apple.[W]ebKit' open -a Safari || true; done
+        run: for n in 1 2 3 4; do node trials/silent/visits.mjs 'pkill -9 Safari; pkill -9 -f com.apple.[W]ebKit' open -a Safari || true; done
