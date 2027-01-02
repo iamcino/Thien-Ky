@@ -1,11 +1,15 @@
 //! The Host's Worker calls these, see `web/host-worker.mjs`.
 use std::{cell::RefCell, path::Path, sync::Arc, time::Duration};
 
-use rusqlite::ErrorCode;
+use rusqlite::{ffi, ErrorCode};
 use serde_json::{json, Value};
-use tk_host::{Host, Loaded, Pump, Saving, Setup, Sorted, StoreError, Time};
+use tk_host::{Backup, Host, Loaded, Pump, Saving, Setup, Sorted, StoreError, Time};
 
-use crate::{files, js, searches::Workers};
+use crate::{
+    files,
+    js::{self, Unwritten},
+    searches::Workers,
+};
 
 struct Performance;
 
@@ -38,6 +42,19 @@ pub extern "C" fn open() -> u32 {
         time: Arc::new(Performance),
         searches: Some(Arc::new(Workers)),
         log: Box::new(|e| js::complain(&e.to_string())),
+        backup: Some(Backup {
+            begins: Box::new(js::upgrading),
+            copy: Box::new(|| {
+                files::back_up().map_err(|e| {
+                    let (code, why) = match e {
+                        Unwritten::Full => (ffi::SQLITE_FULL, "no room for a backup"),
+                        Unwritten::Failed => (ffi::SQLITE_IOERR, "no backup"),
+                    };
+                    let why = Some(why.into());
+                    rusqlite::Error::SqliteFailure(ffi::Error::new(code), why).into()
+                })
+            }),
+        }),
     };
     match Host::without_thread(Path::new(files::DATABASE), setup) {
         Ok((host, pump)) => {

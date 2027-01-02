@@ -151,36 +151,49 @@ pub struct StudyRow {
 const LEAST_PLIES: usize = 10;
 
 /// Entry `n` upgrades version `n` to `n + 1`. Never edit a released entry.
-const MIGRATIONS: &[&str] = &[include_str!("schema_v1.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema_v1.sql"), include_str!("schema_v2.sql")];
 /// "TkHo", stored in the file header.
 const APPLICATION_ID: i64 = 0x546b_486f;
 
 pub struct Store(pub(crate) Connection);
 
+/// For a place without a file system: what it does when an older database is
+/// about to be upgraded.
+pub struct Backup {
+    /// Comes before the first write, because any write from then on may take long.
+    pub begins: Box<dyn Fn() + Send>,
+    /// Keeps a copy of the database as it is now, in its one file. An error stops
+    /// the upgrade before anything has changed.
+    pub copy: Box<dyn Fn() -> Result<()> + Send>,
+}
+
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
-        Self::open_with(path, MIGRATIONS)
+    /// Without a `backup` the copy goes beside the file, which takes a file system.
+    pub fn open(path: &Path, backup: Option<&Backup>) -> Result<Self> {
+        Self::open_with(path, MIGRATIONS, backup)
     }
 
-    fn open_with(path: &Path, migrations: &[&str]) -> Result<Self> {
+    fn open_with(path: &Path, migrations: &[&str], backup: Option<&Backup>) -> Result<Self> {
+        let old = |version| version > 0 && version < migrations.len();
         let mut db = connect(path)?;
+        // Taking hold of the file writes to it already, and with a long log that
+        // can move all of it into the database.
+        if let (Some(backup), true) = (backup, old(version(&db)?)) {
+            (backup.begins)();
+        }
+        hold(&db)?;
         let version = version(&db)?;
         if version > migrations.len() {
             return Err(StoreError::TooNew(version));
         }
-        if version > 0 && version < migrations.len() {
-            // Rehearse on a copy, keep a second copy, and only then touch the file.
-            let trial = beside(path, "migrating");
-            remove(&trial)?;
-            copy(&db, &trial)?;
-            let rehearsal =
-                connect(&trial).and_then(|mut db| migrate(&mut db, version, migrations));
-            remove(&trial)?;
-            rehearsal?;
-            // Under its real name only once it is whole.
-            copy(&db, &trial)?;
-            std::fs::rename(&trial, free_backup_name(path, version))
-                .map_err(|e| StoreError::Damaged(format!("no backup: {e}")))?;
+        if old(version) {
+            match backup {
+                Some(backup) => {
+                    whole(&db)?;
+                    (backup.copy)()?;
+                }
+                None => rehearse(&db, path, version, migrations)?,
+            }
         }
         if version < migrations.len() {
             migrate(&mut db, version, migrations)?;
@@ -491,6 +504,7 @@ pub(crate) fn strength(points: i64) -> Option<i32> {
     (Strength::new(points).points() == points).then_some(points)
 }
 
+/// Opens the file and makes sure that it is ours, without writing to it.
 fn connect(path: &Path) -> Result<Connection> {
     if path.as_os_str().is_empty() || path.as_os_str() == ":memory:" {
         return Err(StoreError::NotAFile);
@@ -501,7 +515,8 @@ fn connect(path: &Path) -> Result<Connection> {
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(path, flags)?;
     db.busy_timeout(Duration::ZERO)?;
-    // Exclusive before WAL: the first write then keeps every other process out.
+    // Exclusive before WAL: the first write, in `hold`, then keeps every other
+    // process out.
     db.execute_batch("PRAGMA locking_mode = EXCLUSIVE; PRAGMA foreign_keys = ON;")?;
     let (id, tables): (i64, i64) = db.query_row(
         "SELECT (SELECT application_id FROM pragma_application_id),
@@ -512,12 +527,17 @@ fn connect(path: &Path) -> Result<Connection> {
     if id != APPLICATION_ID && (id != 0 || tables != 0) {
         return Err(StoreError::NotOurs);
     }
+    Ok(db)
+}
+
+/// Keeps every other process out from now on.
+fn hold(db: &Connection) -> Result<()> {
     let _: String = db.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     db.execute_batch(&format!(
         "PRAGMA synchronous = FULL;
          BEGIN IMMEDIATE; PRAGMA application_id = {APPLICATION_ID}; COMMIT;"
     ))?;
-    Ok(db)
+    Ok(())
 }
 
 fn version(db: &Connection) -> Result<usize> {
@@ -525,18 +545,83 @@ fn version(db: &Connection) -> Result<usize> {
     usize::try_from(version).map_err(|_| StoreError::NotOurs)
 }
 
+/// Upgrades a copy, keeps a second copy, and leaves the file itself alone.
+fn rehearse(db: &Connection, path: &Path, version: usize, migrations: &[&str]) -> Result<()> {
+    let trial = beside(path, "migrating");
+    remove(&trial)?;
+    copy(db, &trial)?;
+    let rehearsal = connect(&trial).and_then(|mut db| {
+        hold(&db)?;
+        migrate(&mut db, version, migrations)
+    });
+    remove(&trial)?;
+    rehearsal?;
+    // Under its real name only once it is whole.
+    copy(db, &trial)?;
+    std::fs::rename(&trial, free_backup_name(path, version))
+        .map_err(|e| StoreError::Damaged(format!("no backup: {e}")))
+}
+
+/// Moves everything from the log into the database file.
+fn whole(db: &Connection) -> Result<()> {
+    let blocked: bool = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    if blocked {
+        return Err(StoreError::InUse);
+    }
+    Ok(())
+}
+
 /// All steps and the check of their result commit together or not at all.
 fn migrate(db: &mut Connection, from: usize, migrations: &[&str]) -> Result<()> {
     let tx = db.transaction()?;
+    // One match that is damaged already must not keep the player from all others.
+    let good = if from > 0 {
+        good_matches(&tx)?
+    } else {
+        Vec::new()
+    };
     for step in &migrations[from..] {
         tx.execute_batch(step)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {}", migrations.len()))?;
-    verify(&tx)?;
+    verify(&tx, &good)?;
     Ok(tx.commit()?)
 }
 
-fn verify(tx: &Transaction<'_>) -> Result<()> {
+/// The matches that can be replayed. Before an upgrade this reads the older
+/// tables, so a step that changes those of matches has to bring its own reader.
+fn good_matches(tx: &Transaction<'_>) -> Result<Vec<String>> {
+    let mut good: Vec<String> = tx
+        .prepare("SELECT id FROM matches")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut failed = Ok(());
+    good.retain(|id| {
+        replays(tx, id).unwrap_or_else(|e| {
+            failed = Err(e);
+            false
+        })
+    });
+    failed.map(|()| good)
+}
+
+fn replays(db: &Connection, id: &str) -> Result<bool> {
+    let read = || -> Result<bool> {
+        let Some(row) = load(db, id)? else {
+            return Ok(false);
+        };
+        let events = events(db, id, row.rev)?;
+        Ok(Match::restore(id, &row, &events, Duration::ZERO).is_some())
+    };
+    match read() {
+        // SQLite is fine, but what it holds cannot be read.
+        Err(StoreError::Sqlite(e)) if e.sqlite_error_code().is_none() => Ok(false),
+        other => other,
+    }
+}
+
+/// `good` are the matches that could be replayed before.
+fn verify(tx: &Transaction<'_>, good: &[String]) -> Result<()> {
     let report: String = tx.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if report != "ok" {
         return Err(StoreError::Damaged(report));
@@ -544,14 +629,8 @@ fn verify(tx: &Transaction<'_>) -> Result<()> {
     if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err(StoreError::Damaged("dangling reference".to_owned()));
     }
-    let ids: Vec<String> = tx
-        .prepare("SELECT id FROM matches")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for id in ids {
-        let row = load(tx, &id)?.expect("just listed");
-        let events = events(tx, &id, row.rev)?;
-        if Match::restore(&id, &row, &events, Duration::ZERO).is_none() {
+    for id in good {
+        if !replays(tx, id)? {
             return Err(StoreError::Damaged(format!("{id} cannot be replayed")));
         }
     }
@@ -771,6 +850,11 @@ fn opt_parsed<T>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    };
+
     use tk_protocol::{Ruleset, START_FEN};
 
     use super::*;
@@ -852,7 +936,15 @@ pub(crate) mod tests {
 
     /// A database with one match after `e2e4 e7e5`.
     fn filled(path: &Path) -> (Store, Match) {
-        let mut store = Store::open(path).unwrap();
+        fill(Store::open(path, None).unwrap())
+    }
+
+    /// The same as the first version of the Host would have written it.
+    fn filled_v1(path: &Path) -> (Store, Match) {
+        fill(Store::open_with(path, &MIGRATIONS[..1], None).unwrap())
+    }
+
+    fn fill(mut store: Store) -> (Store, Match) {
         let settings = Settings {
             mode: Mode::Local,
             policy: Policy {
@@ -893,7 +985,24 @@ pub(crate) mod tests {
         Match::restore("m-1", &row, &events, Duration::ZERO).unwrap()
     }
 
-    const V1: &str = MIGRATIONS[0];
+    /// Today's steps and one more.
+    fn and(step: &str) -> Vec<&str> {
+        [MIGRATIONS, &[step]].concat()
+    }
+
+    /// All that a table holds, as text.
+    fn rows(store: &Store, table: &str) -> Vec<String> {
+        let mut query = store.0.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = query.column_count();
+        let row = |r: &Row<'_>| {
+            (0..columns)
+                .map(|c| r.get_ref(c).map(|v| format!("{v:?}")))
+                .collect()
+        };
+        let rows = query.query_map([], row).unwrap();
+        rows.map(|r: rusqlite::Result<Vec<String>>| r.unwrap().join(" "))
+            .collect()
+    }
 
     #[test]
     fn a_failed_commit_leaves_no_trace() {
@@ -940,7 +1049,7 @@ pub(crate) mod tests {
             .replace(r#""request_id":"r""#, r#""request_id":"q""#);
         let text = format!("{}{other}\n", good.text);
         let empty = Folder::new("load-into");
-        let mut there = Store::open(&empty.db()).unwrap();
+        let mut there = Store::open(&empty.db(), None).unwrap();
         there.sql(
             "CREATE TEMP TRIGGER stop BEFORE INSERT ON main.events WHEN new.match_id = 'm-2'
              AND new.rev = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
@@ -961,27 +1070,72 @@ pub(crate) mod tests {
         assert_eq!(loaded.matches.known, ["m-2"]);
     }
 
+    const OLD_TABLES: [&str; 4] = ["matches", "access", "events", "studies"];
+
     #[test]
-    fn migration_keeps_a_backup() {
+    fn an_upgrade_keeps_a_copy_and_everything_in_it() {
         let folder = Folder::new("migrate");
-        let (store, m) = filled(&folder.db());
+        let (mut store, m) = filled_v1(&folder.db());
+        let study = crate::service::study_row("s-1".to_owned(), "1. e4 e5 *".to_owned());
+        store.add_study("me", "q", &study.unwrap()).unwrap();
+        let before = OLD_TABLES.map(|table| rows(&store, table));
+        assert!(before.iter().all(|rows| !rows.is_empty()));
         drop(store);
-        let steps = &[V1, "ALTER TABLE matches ADD COLUMN note TEXT;"];
         for _ in 0..2 {
-            let store = Store::open_with(&folder.db(), steps).unwrap();
-            assert_eq!(version(&store.0).unwrap(), 2);
+            let store = Store::open(&folder.db(), None).unwrap();
+            assert_eq!(version(&store.0).unwrap(), MIGRATIONS.len());
+            assert_eq!(OLD_TABLES.map(|table| rows(&store, table)), before);
             assert_eq!(read(&store).game(), m.game());
-            store
-                .0
-                .execute("UPDATE matches SET note = 'x'", [])
-                .unwrap();
+            assert!(rows(&store, "puzzles").is_empty());
         }
         assert_eq!(folder.files(), ["a.sqlite", "a.sqlite.v1.bak"]);
-        let backup = Store::open(&folder.0.join("a.sqlite.v1.bak")).unwrap();
-        assert_eq!(read(&backup).game(), m.game());
-        // Today's Host does not touch what a newer one wrote.
-        let result = Store::open(&folder.db());
+        // The copy is what the older Host left, and that one can go on with it.
+        let backup = folder.0.join("a.sqlite.v1.bak");
+        let backup = Store::open_with(&backup, &MIGRATIONS[..1], None).unwrap();
+        assert_eq!(OLD_TABLES.map(|table| rows(&backup, table)), before);
+        // It does not touch what a newer one wrote.
+        let result = Store::open_with(&folder.db(), &MIGRATIONS[..1], None);
         assert!(matches!(result, Err(StoreError::TooNew(2))));
+    }
+
+    #[test]
+    fn somebody_else_can_keep_the_copy() {
+        let folder = Folder::new("kept-elsewhere");
+        let (store, m) = filled_v1(&folder.db());
+        drop(store);
+        let (from, to) = (folder.db(), folder.0.join("elsewhere"));
+        let full = || {
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                None,
+            ))
+        };
+        let said = Arc::new(AtomicUsize::new(0));
+        let backup = |copy: Box<dyn Fn() -> Result<()> + Send>| {
+            let said = said.clone();
+            let begins = Box::new(move || _ = said.fetch_add(1, Relaxed));
+            Backup { begins, copy }
+        };
+        let fails = backup(Box::new(move || Err(full())));
+        assert!(Store::open(&folder.db(), Some(&fails)).is_err());
+        assert_eq!(folder.files(), ["a.sqlite"]);
+        // While the Host has the file open, so all of it must be in there.
+        let copies = backup(Box::new(move || {
+            std::fs::copy(&from, &to).unwrap();
+            Ok(())
+        }));
+        let store = Store::open(&folder.db(), Some(&copies)).unwrap();
+        assert_eq!(read(&store).game(), m.game());
+        assert_eq!(folder.files(), ["a.sqlite", "elsewhere"]);
+        let copy = folder.0.join("elsewhere");
+        let copy = Store::open_with(&copy, &MIGRATIONS[..1], None).unwrap();
+        assert_eq!(read(&copy).game(), m.game());
+        // Nothing to upgrade, nothing to keep.
+        drop(store);
+        let never = backup(Box::new(|| panic!("no upgrade")));
+        assert!(Store::open(&folder.db(), Some(&never)).is_ok());
+        assert!(Store::open(&folder.0.join("new"), Some(&never)).is_ok());
+        assert_eq!(said.load(Relaxed), 2, "once for each upgrade");
     }
 
     #[test]
@@ -995,40 +1149,75 @@ pub(crate) mod tests {
             // Every row still reads well, but the game is not legal any more.
             "UPDATE events SET move = 'e2e5' WHERE rev = 1;",
             "PRAGMA defer_foreign_keys = ON; UPDATE matches SET id = 'm-2';",
+            "DELETE FROM matches;",
         ] {
-            assert!(Store::open_with(&folder.db(), &[V1, bad]).is_err());
+            assert!(Store::open_with(&folder.db(), &and(bad), None).is_err());
             assert_eq!(folder.files(), ["a.sqlite"], "{bad}");
-            let store = Store::open(&folder.db()).unwrap();
+            let store = Store::open(&folder.db(), None).unwrap();
             assert_eq!(read(&store).game(), m.game());
         }
         // Even past the rehearsal, the file itself rolls back.
-        let mut store = Store::open(&folder.db()).unwrap();
+        let mut store = Store::open(&folder.db(), None).unwrap();
         let bad = "UPDATE events SET move = 'e2e5' WHERE rev = 1;";
-        assert!(migrate(&mut store.0, 1, &[V1, bad]).is_err());
-        assert_eq!(version(&store.0).unwrap(), 1);
+        let now = MIGRATIONS.len();
+        assert!(migrate(&mut store.0, now, &and(bad)).is_err());
+        assert_eq!(version(&store.0).unwrap(), now);
         assert_eq!(read(&store).game(), m.game());
+    }
+
+    /// It was no reason to refuse the file before either.
+    #[test]
+    fn a_match_that_is_damaged_already_does_not_stop_an_upgrade() {
+        for damage in [
+            "UPDATE events SET move = 'e7e6e' WHERE match_id = 'm-2' AND rev = 2",
+            "UPDATE events SET move = 'e2e5' WHERE match_id = 'm-2' AND rev = 1",
+            "UPDATE matches SET settings = '{}' WHERE id = 'm-2'",
+            "DELETE FROM events WHERE match_id = 'm-2' AND rev = 1",
+        ] {
+            let folder = Folder::new("damaged-before");
+            let (store, m) = filled_v1(&folder.db());
+            store.sql(
+                "INSERT INTO matches SELECT 'm-2', creator, 'r-2', settings, rev, white_ms,
+                     black_ms, seq_reserved FROM matches;
+                 INSERT INTO events SELECT 'm-2', rev, actor, request_id, body, claim, undone,
+                     move, draw_offer, paused, winner, reason, white_ms, black_ms, running,
+                     sample_seq, white_seat, black_seat FROM events;",
+            );
+            store.sql(damage);
+            let before = OLD_TABLES.map(|table| rows(&store, table));
+            drop(store);
+            let store = Store::open(&folder.db(), None).expect(damage);
+            assert_eq!(read(&store).game(), m.game());
+            assert_eq!(OLD_TABLES.map(|table| rows(&store, table)), before);
+        }
     }
 
     #[test]
     fn refuses_files_it_does_not_own() {
         let folder = Folder::new("foreign");
-        let store = Store::open(&folder.db()).unwrap();
-        assert!(matches!(Store::open(&folder.db()), Err(StoreError::InUse)));
+        let store = Store::open(&folder.db(), None).unwrap();
+        assert!(matches!(
+            Store::open(&folder.db(), None),
+            Err(StoreError::InUse)
+        ));
         drop(store);
-        assert!(Store::open(&folder.db()).is_ok());
+        assert!(Store::open(&folder.db(), None).is_ok());
 
         let other = folder.0.join("other.sqlite");
         let db = Connection::open(&other).unwrap();
         db.execute_batch("CREATE TABLE theirs (x)").unwrap();
         drop(db);
-        assert!(matches!(Store::open(&other), Err(StoreError::NotOurs)));
+        assert!(matches!(
+            Store::open(&other, None),
+            Err(StoreError::NotOurs)
+        ));
         for path in ["", ":memory:"] {
-            let result = Store::open(Path::new(path));
+            let result = Store::open(Path::new(path), None);
             assert!(matches!(result, Err(StoreError::NotAFile)), "{path:?}");
         }
         let text = folder.0.join("notes.txt");
         std::fs::write(&text, START_FEN.repeat(100)).unwrap();
-        assert!(matches!(Store::open(&text), Err(StoreError::NotOurs)));
+        assert!(matches!(Store::open(&text, None), Err(StoreError::NotOurs)));
         assert_eq!(
             std::fs::read_to_string(&text).unwrap(),
             START_FEN.repeat(100)

@@ -40,8 +40,9 @@ Các file trong `web/` phải nằm cùng thư mục. Trang cần HTTPS hoặc l
 - **`close()`** làm nốt việc đang chờ, ghi đồng hồ rồi tắt Worker. Mất tối đa 1 giây, không bao giờ lỗi, và sau đó không còn lời gọi nào treo.
 - Rời trang hay tải lại thì đồng hồ được ghi ngay ở `beforeunload`, rồi session gọi `close()`. Safari tắt Worker trước khi `close()` kịp chạy, nên cần cả hai; thiếu thì đồng hồ trả lại tối đa khoảng 5 giây. Trang được dựng lại bằng nút Back phải mở session mới, xem `session.signal`.
 - **`onnote(text)`** nhận lỗi của Host cho người phát triển, mặc định ra console.
+- **`onupgrade()`** được gọi khi ván do bản web cũ ghi và Host bắt đầu nâng version DB, xem [Nâng version DB](#nâng-version-db). UI nên báo "đang nâng cấp dữ liệu"; xong thì session mở ra như thường.
 
-- **Mở Host luôn kết thúc.** Tải file `.wasm` không giới hạn tổng thời gian, để mạng chậm vẫn vào được; chỉ dừng khi 15 giây liền không nhận thêm byte nào. Sau đó Worker có 10 giây để sẵn sàng. Rời trang lúc đang mở thì dừng ngay, không đợi các giới hạn này. Dừng vì lý do nào thì khóa tab cũng được session nhả.
+- **Mở Host luôn kết thúc.** Tải file `.wasm` không giới hạn tổng thời gian, để mạng chậm vẫn vào được; chỉ dừng khi 15 giây liền không nhận thêm byte nào. Sau đó Worker có 10 giây để sẵn sàng, hoặc 5 phút nếu phải nâng version DB. Rời trang lúc đang mở thì dừng ngay, không đợi các giới hạn này. Dừng vì lý do nào thì khóa tab cũng được session nhả.
 
 Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` là một trong:
 
@@ -51,7 +52,7 @@ Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` l
 | `not_started` | Worker đã chạy nhưng Host không sẵn sàng trong 10 giây, hoặc bị sập lúc mở | Mời tải lại trang |
 | `left` | Trang bị rời đi lúc đang mở. Safari ngắt mạng trước đó một chút, nên có thể là `download_failed` | Không cần báo; trang được dựng lại thì mở session mới |
 | `storage_blocked` | Trình duyệt không cho trang lưu file, hoặc quá cũ | Nói rõ là không lưu được ván |
-| `storage_full` | Không còn chỗ cho file đầu tiên | Nhờ người chơi dọn bớt |
+| `storage_full` | Không còn chỗ cho file đầu tiên, hoặc để nâng version DB. Ván cũ còn nguyên | Nhờ người chơi giải phóng dung lượng thiết bị rồi mở lại; không xóa dữ liệu trang |
 | `too_new` | Ván do bản web mới hơn ghi | Tải lại trang |
 | `database` | File ván không đọc được | Báo lỗi, không tự xóa |
 | `lost` | Chỉ khi chơi không lưu: Host bị sập và ván mất theo | Nói rõ, mời mở lại từ đầu |
@@ -101,6 +102,18 @@ const {matches, studies, unreadable} = await host.loadMatches(input.files[0]);
 - Đồng hồ chạy theo `performance.now()` của Worker. Bị tắt đột ngột thì trả lại tối đa khoảng 5 giây, như bản native.
 - Trình duyệt vẫn có thể tự xóa dữ liệu của trang, xem [Giữ ván cho người chơi](#giữ-ván-cho-người-chơi).
 
+## Nâng version DB
+Bản web mới gặp DB của bản cũ thì nâng ngay lúc mở, trước khi nhận request nào:
+1. Báo `onupgrade` trước lần ghi đầu tiên, và từ đó trang chờ tối đa 5 phút thay vì 10 giây. Lúc này Worker không trả lời gì khác.
+2. Dồn hết WAL vào file chính, chép nguyên DB sang `thien-ky.sqlite.bak` trong OPFS rồi `flush`. Bản sao của lần nâng trước bị ghi đè.
+3. Nâng trong một transaction và replay lại mọi ván, như [bản native](../host/README.md#lưu-trữ-và-rollback), nhưng không chạy thử trên bản sao.
+
+- Mất điện, rời trang hay hết chỗ ở bất kỳ bước nào thì DB hoặc còn nguyên bản cũ, hoặc đã là bản mới trọn vẹn. Mở lại là làm tiếp.
+- Cần thêm chỗ trống bằng cỡ DB. Không đủ thì `storage_full`, không có gì thay đổi, và Host không tự bỏ qua bản sao hay tự chuyển sang chơi không lưu.
+- Trang của bản web cũ gặp DB đã nâng thì nhận `too_new` và không sửa gì.
+- Bản sao là SQLite nguyên vẹn mà bản cũ mở được. Chưa có nút để người chơi lấy lại nó.
+- 1.000 ván 46 ply mất 0,6 giây dưới Node.
+
 ## Build
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -117,15 +130,16 @@ node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ 
 ```
 - `host-worker.test.mjs` chạy dưới Node, **không** phải trình duyệt: WASM và SQLite thật, ổ đĩa giả có thể hết chỗ và mất điện ở bất kỳ bước ghi nào. Phần chưa `flush` lúc đó có thể còn, mất hoặc còn một nửa. Sau 400 lần mất điện, mọi receipt đã trả vẫn còn nguyên và không lệnh nào được làm hai lần.
 - `matches.test.mjs` cũng vậy: chuyển ván sang trình duyệt khác, ván đi hai hướng, file hỏng, chơi không lưu. Mất điện ở 120 chỗ khi đang nạp: lần nào cũng vào đủ cả file hoặc không vào gì, ván có sẵn còn nguyên.
+- `upgrade.test.mjs` nâng DB của bản cũ: báo trước khi ghi gì, mất điện và hết chỗ ở từng bước ghi của ổ đĩa, DB đóng tử tế hay còn dở trong WAL. Lần nào mọi receipt, ván và study cũng còn nguyên. DB cũ do `older.mjs` dựng từ DB mới, cần `node:sqlite` của Node 22.13 trở lên.
 - `engines.test.mjs` cũng chạy dưới Node, mỗi Worker là một luồng: máy chơi tới hết ván ở 2 màu × 5 mức, hint, hủy hint, undo và sập giữa lúc máy đang nghĩ, Worker engine hỏng theo sáu kiểu.
 - `silent.test.mjs` cho engine im lặng sau khi đã lên, với Host thật: hint được trả lời trước 10 giây, ba máy im lặng không chiếm hết chỗ.
-- `browser-host.test.mjs` cũng chạy dưới Node, với trình duyệt giả và đồng hồ giả: tải treo trước hay giữa chừng, tải chậm, sai file, Worker không lên, rời trang ở từng bước.
-- `chrome.mjs` cần Node 22 và Chrome hoặc Chromium: cả ván qua session của `clients/web`, ván với máy tới hết ở 2 màu × 5 mức, file engine thiếu, hỏng hoặc im lặng, tải file bị treo, đứt hay sai, tải lại trang giữa lúc gửi lệnh, hai tab, hết chỗ lưu, tắt ngang cả trình duyệt.
+- `browser-host.test.mjs` cũng chạy dưới Node, với trình duyệt giả và đồng hồ giả: tải treo trước hay giữa chừng, tải chậm, sai file, Worker không lên, rời trang ở từng bước, kể cả lúc đang nâng version DB.
+- `chrome.mjs` cần Node 22.13 trở lên và Chrome hoặc Chromium: cả ván qua session của `clients/web`, ván với máy tới hết ở 2 màu × 5 mức, file engine thiếu, hỏng hoặc im lặng, tải file bị treo, đứt hay sai, tải lại trang giữa lúc gửi lệnh, hai tab, hết chỗ lưu, ổ đĩa đứng 12 giây lúc đang nâng version DB (chờ tới khi xong, rời trang, quá hạn thì nhả khóa), tắt ngang cả trình duyệt.
 - `visits.mjs` mở trang trong trình duyệt bất kỳ rồi để trang tự chạy và báo về.
 
 ## Chưa có
 - Nút bấm cho ba việc ở [Giữ ván cho người chơi](#giữ-ván-cho-người-chơi), và chơi không lưu qua session: phần của `clients/web`.
-- Nâng version DB trong trình duyệt. Phải xong trước schema v2.
+- Nút lấy lại bản sao trước khi nâng version DB.
 - Hàm xóa ván và đổi ghế cho trang: `tk-host` đã có bản callback, ở đây chưa mở ra vì chưa có chỗ dùng.
 - Thử trên điện thoại, Windows, cửa sổ ẩn danh, nút Back thật (mới giả lập sự kiện), tab nằm nền lâu, máy ngủ rồi thức, mất điện thật.
 

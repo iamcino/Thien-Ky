@@ -8,25 +8,41 @@ import {Worker as Thread} from 'node:worker_threads';
 const wasm = process.env.TK_HOST_WEB_WASM ?? fileURLToPath(new URL('../../../target/wasm32-unknown-unknown/web/tk_host_web.wasm', import.meta.url));
 const module = new WebAssembly.Module(readFileSync(wasm));
 
+/// A copy with room to grow in place.
+const own = (data, room = data.length) => { const copy = Buffer.alloc(Math.max(room, 512)); data.copy(copy); return copy.subarray(0, data.length); };
+/// What is beyond the end reads as zero if the file grows over it again.
+function resize(data, size) {
+  if (size > data.length) {
+    if (size > data.buffer.byteLength) data = own(data, 2 * size);
+    return Buffer.from(data.buffer, 0, size).fill(0, data.length);
+  }
+  return data.subarray(0, size);
+}
+
 class File {
-  flushed = Buffer.alloc(0); now = Buffer.alloc(0); since = [];
+  flushed = Buffer.alloc(0); now = own(this.flushed); since = [];
+  /// An action changes the data it is given and returns it.
   change(action) { this.now = action(this.now); this.since.push(action); }
-  flush() { this.flushed = this.now; this.since = []; }
+  flush() { if (this.since.length) this.flushed = Buffer.from(this.now); this.since = []; }
   losePower(roll) {
-    let left = this.flushed;
+    let left = own(this.flushed);
     for (const action of this.since) if (roll(2)) left = action(left);
-    this.now = this.flushed = left; this.since = [];
+    this.now = left; this.flushed = Buffer.from(left); this.since = [];
   }
 }
 
 const exception = (name) => Object.assign(Error(name), {name});
-const grow = (data, size) => size <= data.length ? data : Buffer.concat([data, Buffer.alloc(size - data.length)]);
 
 export class Disk {
   files = new Map(); held = new Set(); full = false; blocked = false;
+  /// What is in a file, and a file that is there from the start.
+  get(name) { return Buffer.from(this.files.get(name)?.now ?? []); }
+  put(name, data) { const file = new File(); file.change(() => own(Buffer.from(data))); file.flush(); this.files.set(name, file); }
   /// Every write, flush and truncation is a step. Power fails at this one.
   steps = 0; end = Infinity;
-  #step() { if (++this.steps >= this.end) throw exception('PowerFailure'); }
+  /// From this step on there is no more room.
+  fullFrom = Infinity;
+  #step() { if (++this.steps >= this.end) throw exception('PowerFailure'); if (this.steps >= this.fullFrom) this.full = true; }
   losePower(roll) { for (const file of this.files.values()) file.losePower(roll); this.held.clear(); this.end = Infinity; this.steps = 0; }
 
   async getDirectory() {
@@ -48,11 +64,11 @@ export class Disk {
         // A disk writes sectors, not whole requests.
         for (let n = 0; n < data.length; n += 512) {
           const part = data.subarray(n, n + 512), to = at + n;
-          file.change((old) => { const now = Buffer.from(grow(old, to + part.length)); part.copy(now, to); return now; });
+          file.change((old) => { const now = resize(old, Math.max(old.length, to + part.length)); part.copy(now, to); return now; });
         }
         return data.length;
       },
-      truncate: (size) => { step(); file.change((old) => Buffer.from(grow(old, size).subarray(0, size))); },
+      truncate: (size) => { step(); file.change((old) => resize(old, size)); },
       flush: () => { step(); file.flush(); },
       close: () => this.held.delete(name),
     };
@@ -90,9 +106,10 @@ globalThis.Worker = EngineWorker;
 
 /// One Worker. Only the newest one is alive.
 export class HostWorker {
-  #waiting = new Map(); #calls = 0; #ids = 0; notes = []; state = 'opening';
+  #waiting = new Map(); #calls = 0; #ids = 0; notes = []; state = 'opening'; upgraded = false; stepsBefore = null;
   static async open(disk, actor = 'local', stored = true) {
     const self = new HostWorker();
+    self.#disk = disk;
     Object.defineProperty(globalThis.navigator, 'storage', {value: disk, configurable: true});
     globalThis.postMessage = (data) => self.#hear(data);
     await import(`../web/host-worker.mjs?${++instances}`);
@@ -100,9 +117,10 @@ export class HostWorker {
     await new Promise((settled) => { self.settled = settled; self.#tell({data: {type: 'open', module, actor, stored}}); });
     return self;
   }
-  #tell;
+  #tell; #disk;
   #hear({type, call, text, why}) {
     if (type === 'loaded') return;
+    if (type === 'upgrading') { this.upgraded = true; this.stepsBefore = this.#disk.steps; return; }
     if (type === 'note') return this.notes.push(text);
     if (type === 'answer') return this.#settle(call, JSON.parse(text));
     if (type === 'rejected') return this.#settle(call, 'rejected');

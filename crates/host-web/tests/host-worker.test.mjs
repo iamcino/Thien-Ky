@@ -134,8 +134,8 @@ test('the Host says why it cannot run', async () => {
   // `user_version` is a number at byte 60 of the file.
   first.close();
   const newer = new Disk(), h = await HostWorker.open(newer); h.close();
-  const data = newer.files.get('thien-ky.sqlite');
-  data.now = Buffer.from(data.now); data.now.writeUInt32BE(99, 60); data.flush();
+  const data = newer.get('thien-ky.sqlite');
+  data.writeUInt32BE(99, 60); newer.put('thien-ky.sqlite', data);
   assert.equal((await HostWorker.open(newer)).state, 'too_new');
 });
 

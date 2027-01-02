@@ -19,6 +19,7 @@ mod host {
         pub fn cancel(id: u32);
         pub fn forget(key: *const u8, key_len: usize);
         pub fn found(from: *const u8, len: usize);
+        pub fn upgrading();
     }
 }
 
@@ -49,6 +50,11 @@ pub fn answer(call: u32, text: &str) {
 /// Something for the console.
 pub fn complain(text: &str) {
     unsafe { host::complain(text.as_ptr(), text.len()) }
+}
+
+/// What comes now may take long, and the Worker cannot say anything meanwhile.
+pub fn upgrading() {
+    unsafe { host::upgrading() }
 }
 
 /// Hands a search to the engine's Worker for `key`. `false` if none is free.

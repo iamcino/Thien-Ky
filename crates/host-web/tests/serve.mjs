@@ -3,6 +3,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {extname, join, normalize} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {older} from './older.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const wasm = process.env.TK_HOST_WEB_WASM ?? join(root, 'target/wasm32-unknown-unknown/web/tk_host_web.wasm');
 const kinds = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '.wasm': 'application/wasm'};
@@ -20,6 +21,12 @@ export const serve = (onreport, isTurn) => new Promise((ready) => {
       let text = ''; for await (const part of request) text += part;
       out.end(); return onreport(JSON.parse(text));
     }
+    // A database of today goes in, one of the older site comes back.
+    if (path === '/older') {
+      const parts = []; for await (const part of request) parts.push(part);
+      return out.end(older(Buffer.concat(parts)).file);
+    }
+    if (path === '/slow_disk') return setTimeout(() => out.end(), SLOW_DISK);
     if (path.startsWith('/silent/')) return out.end(first({hint: 1, machines: 3}[path.slice(8)], path) ? 'yes' : 'no');
     if (path.startsWith('/turn/')) return out.end(isTurn(path.slice(6)) ? 'yes' : 'no');
     try {
@@ -45,7 +52,16 @@ if (quiet) onmessage = ({data}) => { if (data.type === 'open') postMessage('read
 else await import('/crates/host-web/web/engine-worker.mjs');
 for (const e of early) onmessage(e);`;
 const seen = {}, first = (many, of) => (seen[of] = (seen[of] ?? 0) + 1) <= many;
+/// The disk takes this long for the first write to the database itself. Only a
+/// request can hold up a Worker that has no time to wait.
+const SLOW_DISK = 12_000;
+const slowly = (source) => {
+  const write = 'try { return handles[file].write(memory(at, len), {at: to}); }';
+  if (source.split(write).length !== 2) throw Error('host-worker.mjs writes in some other way');
+  return `let quick = false;\n${source.replace(write, `if (file === 0 && !quick) { quick = true; const wait = new XMLHttpRequest(); wait.open('GET', '/slow_disk', false); wait.send(); }\n      ${write}`)}`;
+};
 const troubles = {
+  slow_disk: async (out, file) => file === 'host-worker.mjs' && script(out, slowly(await readFile(join(root, 'crates/host-web/web', file), 'utf8'))),
   no_answer: () => true,
   stands_still: (out, _, data) => begin(out).write(data.subarray(0, 500_000)) || true,
   breaks_off: (out, _, data) => begin(out).write(data.subarray(0, 500_000), () => out.destroy()) || true,

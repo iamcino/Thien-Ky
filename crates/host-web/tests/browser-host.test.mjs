@@ -84,6 +84,17 @@ test('a Worker that does not get ready ends too', async () => {
     await pass(1);
     assert.deepEqual([state.now, workers.at(-1).ended], [why, true]);
   }
+  let told = 0;
+  answers = ['loaded', 'upgrading'];
+  for (const ready of [true, false]) {
+    const state = open(Promise.resolve(new Response(PROGRAM)), {onupgrade: () => told++});
+    await settle(); await pass(299_999);
+    assert.equal(state.now, 'pending', 'an upgrade may take longer');
+    if (ready) { workers.at(-1).say('ready'); await settle(); }
+    await pass(1);
+    assert.deepEqual([state.now, workers.at(-1).ended], ready ? ['open', false] : ['not_started', true]);
+  }
+  assert.equal(told, 2);
   answers = ['loaded', 'dead'];
   const state = open(Promise.resolve(new Response(PROGRAM)));
   await settle();
@@ -93,8 +104,8 @@ test('a Worker that does not get ready ends too', async () => {
 test('leaving the page ends it at once, at every step', async () => {
   const d = download();
   const steps = {'no answer yet': new Promise(() => {}), 'in the middle': d.answer, 'the Worker starts': Promise.resolve(new Response(PROGRAM))};
-  for (const [step, answer] of Object.entries(steps)) {
-    answers = ['loaded'];
+  for (const [step, answer] of [...Object.entries(steps), ['the database is upgraded', steps['the Worker starts'].then(() => new Response(PROGRAM))]]) {
+    answers = ['loaded', ...step.includes('upgraded') ? ['upgrading'] : []];
     const state = open(answer);
     await settle();
     if (answer === d.answer) { d.send(PROGRAM); await settle(); }

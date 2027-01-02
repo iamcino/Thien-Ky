@@ -28,7 +28,7 @@ use crate::{
     game::{self, Cause, Change, Match},
     saved::{Loaded, Saving},
     search::{Cancel, Done, Engines, Found, Need, Purpose, Searches, Threads},
-    store::{Seats, Store, StoreError, StudyRow},
+    store::{Backup, Seats, Store, StoreError, StudyRow},
     wire::{
         self, command_payload, Call, Command, DecodeError, ErrorCode, Mode, Request, Response,
         Settings, Study,
@@ -98,6 +98,10 @@ pub struct Setup {
     /// Without it, machine games and hints answer `unavailable`.
     pub searches: Option<Arc<dyn Searches>>,
     pub log: Log,
+    /// Keeps the one file of the database before the Host upgrades it from an
+    /// older version. With `None` the Host puts a copy beside it, which takes a
+    /// file system.
+    pub backup: Option<Backup>,
 }
 
 impl Setup {
@@ -112,6 +116,7 @@ impl Setup {
             time,
             searches: engines.map(|e| Arc::new(Threads(e)) as Arc<dyn Searches>),
             log: Box::new(complain),
+            backup: None,
         }
     }
 }
@@ -704,7 +709,7 @@ struct Worker {
 
 impl Worker {
     fn open(path: &Path, setup: Setup) -> Result<(Inbox, Self), StoreError> {
-        let store = Store::open(path)?;
+        let store = Store::open(path, setup.backup.as_ref())?;
         let (sender, jobs) = mpsc::channel();
         let inbox = Inbox::new(sender, setup.time);
         let worker = Self::new(store, setup.searches, setup.log, inbox.clone(), jobs);
@@ -1920,7 +1925,7 @@ mod tests {
             let (sender, jobs) = mpsc::channel();
             let time = Arc::new(TestTime::default());
             let inbox = Inbox::new(sender, time.clone());
-            let store = Store::open(&folder.db()).unwrap();
+            let store = Store::open(&folder.db(), None).unwrap();
             let engines = Arc::new(Silence::default());
             let searches = Setup::new(Some(engines.clone())).searches;
             Self {
