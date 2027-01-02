@@ -11,8 +11,8 @@ use std::{
 };
 
 use tk_engine::{
-    has_clock, review, use_clock, Finish, Grade, Level, Limits, Line, Machine, Options, Player,
-    Rating, Searcher,
+    has_clock, review, use_clock, Book, Finish, Grade, Level, Limits, Line, Machine, Options,
+    Player, Rating, Searcher,
 };
 use tk_protocol::{Ruleset, Side};
 use tk_rules::{Game, Position};
@@ -73,6 +73,21 @@ pub fn check() -> u8 {
             Ok(report) if report.best.is_some() => {}
             _ => return 13,
         }
+    }
+    // At full strength the first move comes from the book.
+    let first = Line::new(Position::start());
+    let mut machine = Machine::new(1 << 20, Level::Sovereign, Rating::default(), 1);
+    match machine
+        .search(&game, nodes, &stop)
+        .map(|report| report.best)
+    {
+        Ok(Some(best)) => {
+            let known = Book::bundled().moves(&first);
+            if !known.iter().any(|(mv, _)| *mv == best) {
+                return 14;
+            }
+        }
+        _ => return 15,
     }
 
     // A clock that moves on by 20 ms whenever somebody looks.

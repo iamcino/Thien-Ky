@@ -12,6 +12,8 @@ const dice = (seed) => (sides) => { seed ^= seed << 13; seed ^= seed >>> 17; see
 const side = (s) => s.side_to_move;
 const act = (h, s, as_side, command) => h.ask('command', {match_id: s.match_id, expected_rev: s.rev, as_side, command});
 const machine = (human_side, level) => ({type: 'machine', human_side, level});
+// Not in the opening book of the engine, or the machine would not have to think.
+const OFF_BOOK = ['h2h4', 'a2a4'];
 
 test('each match keeps its Worker, and cancelling ends it', () => {
   const made = [], results = [];
@@ -185,7 +187,7 @@ test('a Worker with another time of day thinks as long as any', async (t) => {
   const spent = async (ahead_ms) => {
     EngineWorker.ahead_ms = ahead_ms;
     const h = await HostWorker.open(new Disk()), {snapshot: s} = await h.create(60_000, machine('white', 'sovereign'));
-    const {rev} = (await act(h, s, 'white', {type: 'play', uci: 'e2e4'})).snapshot;
+    const {rev} = (await act(h, s, 'white', {type: 'play', uci: OFF_BOOK[0]})).snapshot;
     const after = await until(async () => { const now = await h.read(s.match_id); return now.rev > rev && now; });
     h.close(); return 60_000 - after.clock.black_ms;
   };
@@ -213,7 +215,8 @@ for (const level of ['easy', 'medium', 'hard', 'auto', 'sovereign']) test(`whole
     }
     assert.ok(s.outcome.winner !== human, JSON.stringify(s.outcome));
     assert.ok(s.outcome.reason !== 'timeout', 'the machine keeps its time');
-    assert.ok(s.history.length >= 8, `${s.history.length} plies`);
+    // With its book the machine may mate a careless person in three moves.
+    assert.ok(s.history.length >= 4, `${s.history.length} plies, and no mate is that short`);
     assert.ok(slowest < 250, `the Host was held up for ${slowest} ms`);
     assert.deepEqual(h.notes, []);
     h.close();
@@ -237,19 +240,19 @@ test('hints, undo and crashes while the engine thinks', async () => {
 
   // Without a clock full strength thinks for five seconds.
   let {snapshot: s} = await h.create(null, machine('white', 'sovereign'));
-  s = (await act(h, s, 'white', {type: 'play', uci: 'e2e4'})).snapshot;
+  s = (await act(h, s, 'white', {type: 'play', uci: OFF_BOOK[0]})).snapshot;
   await sleep(200);
   const thinking = EngineWorker.all.at(-1);
   assert.deepEqual([thinking.asked, thinking.ended], [1, false]);
   s = (await act(h, s, 'white', {type: 'undo'})).snapshot;
   assert.ok(thinking.ended);
-  s = (await act(h, s, 'white', {type: 'play', uci: 'd2d4'})).snapshot;
+  s = (await act(h, s, 'white', {type: 'play', uci: OFF_BOOK[1]})).snapshot;
   await sleep(200);
   h.crash();
   assert.ok(EngineWorker.all.every((worker) => worker.ended), 'they end with the Host');
   h = await HostWorker.open(disk);
   const again = await until(async () => { const now = await h.read(s.match_id); return now.rev > s.rev && now; });
-  assert.deepEqual([again.rev, again.history.length, again.history[0].uci], [s.rev + 1, 2, 'd2d4']);
+  assert.deepEqual([again.rev, again.history.length, again.history[0].uci], [s.rev + 1, 2, OFF_BOOK[1]]);
 
   // An engine that dies: the Host asks for the move again.
   s = (await act(h, again, 'white', {type: 'play', uci: again.legal_moves[0]})).snapshot;
