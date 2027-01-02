@@ -5,6 +5,8 @@
 const TIMEOUT = 10_000;
 /// The same for all matches at once. Thousands of them take seconds.
 const TIMEOUT_MATCHES = 300_000;
+/// An upgrade of the database copies it and replays every match twice.
+const TIMEOUT_UPGRADE = 300_000;
 /// Nobody plays that much; a file of this size is something else, and reading it
 /// could take all the memory there is.
 const MAX_FILE = 256 * 1024 * 1024;
@@ -47,19 +49,21 @@ export class MatchesRefused extends Error {
 
 /// The `openHost` of a session. `wasm` is the address of tk_host_web.wasm or a
 /// WebAssembly.Module. `onnote` gets what the Host has to say to developers.
+/// `onupgrade` is called if the matches are of an older version and are being
+/// upgraded, which can take some seconds; then opening goes on as usual.
 /// With `stored: false` all matches are only in memory: they are gone when the
 /// page is left or reloaded, or when the Host stops. Do that only if the person
 /// has chosen it, and say so for as long as it lasts.
 export const browserHost = (wasm, options = {}) => (actorKey) => BrowserHost.open(wasm, actorKey, options);
 
 class BrowserHost {
-  #module; #actor; #onnote; #stored; #worker = null; #ready = null;
+  #module; #actor; #onnote; #onupgrade; #stored; #worker = null; #ready = null;
   #waiting = new Map(); #calls = 0; #notes = []; #closing = null; #giveUp = null; #running = false; #ran = false;
 
-  static async open(wasm, actor, {stored = true, onnote = (text) => console.warn('tk-host:', text)}) {
+  static async open(wasm, actor, {stored = true, onnote = (text) => console.warn('tk-host:', text), onupgrade = () => {}}) {
     if (stored && !navigator.storage?.getDirectory) throw new HostRefused('storage_blocked');
     const self = new BrowserHost();
-    self.#actor = actor; self.#onnote = onnote; self.#stored = stored;
+    self.#actor = actor; self.#onnote = onnote; self.#onupgrade = onupgrade; self.#stored = stored;
     // The session can close the Host only once it has it.
     const stop = new AbortController(), leave = () => { stop.abort(new HostRefused('left')); self.close(); };
     addEventListener('pagehide', leave);
@@ -149,12 +153,15 @@ class BrowserHost {
         if (this.#running || e instanceof HostRefused) return this.#drop(e);
         this.#drop(new HostRefused(loaded ? 'not_started' : 'download_failed', [...this.#notes, e.message]));
       };
-      const timer = setTimeout(() => gone(Error('no sign of it in time')), TIMEOUT);
+      let timer;
+      const wait = (ms) => { clearTimeout(timer); timer = setTimeout(() => gone(Error('no sign of it in time')), ms); };
+      wait(TIMEOUT);
       this.#giveUp = (e) => { clearTimeout(timer); reject(e); };
       worker.onerror = (e) => gone(Error(`the Host stopped: ${e.message ?? 'its Worker cannot run'}`));
       worker.onmessage = ({data}) => {
         const {type, call, text, why} = data;
         if (type === 'loaded') loaded = true;
+        if (type === 'upgrading') { wait(TIMEOUT_UPGRADE); this.#onupgrade(); }
         if (type === 'ready') { clearTimeout(timer); this.#running = this.#ran = true; resolve(); }
         if (type === 'answer') this.#waiting.get(call)?.resolve(JSON.parse(text));
         if (type === 'rejected') this.#waiting.get(call)?.reject(TypeError('not a wire v1 request'));

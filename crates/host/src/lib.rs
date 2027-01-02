@@ -23,4 +23,4 @@ pub use search::{
 pub use service::{
     AdminReply, Host, LoadReply, Log, Pump, Reply, SaveReply, Setup, Time, MAX_WAITING,
 };
-pub use store::{Seats, StoreError};
+pub use store::{Backup, Seats, StoreError};

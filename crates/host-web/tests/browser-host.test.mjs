@@ -84,6 +84,17 @@ test('a Worker that does not get ready ends too', async () => {
     await pass(1);
     assert.deepEqual([state.now, workers.at(-1).ended], [why, true]);
   }
+  let told = 0;
+  answers = ['loaded', 'upgrading'];
+  for (const ready of [true, false]) {
+    const state = open(Promise.resolve(new Response(PROGRAM)), {onupgrade: () => told++});
+    await settle(); await pass(299_999);
+    assert.equal(state.now, 'pending', 'an upgrade may take longer');
+    if (ready) { workers.at(-1).say('ready'); await settle(); }
+    await pass(1);
+    assert.deepEqual([state.now, workers.at(-1).ended], ready ? ['open', false] : ['not_started', true]);
+  }
+  assert.equal(told, 2);
   answers = ['loaded', 'dead'];
   const state = open(Promise.resolve(new Response(PROGRAM)));
   await settle();
