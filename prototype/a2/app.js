@@ -37,7 +37,9 @@ function applyTheme(){
 function syncTilt(){for(const o of $("tilt").querySelectorAll("option")){o.selected=Number(o.value)===state.tilt;if(o.selected)o.setAttribute("selected","");else o.removeAttribute("selected")}}
 
 const {files,ranks,fens:fixture,boards,pieces,fixtureUci,darkSquare}=TK;
-function spriteUrl(tilt,material,side,kind){return (material==="artisan"?"artisan/":"")+"sprites/tilt"+tilt+"/"+material+"-"+side+"-"+kind+".webp";}
+const artisanNarrow=window.matchMedia?.("(max-width: 640px)");
+const mobileArtisan=(tilt,material)=>material==="artisan"&&tilt===40&&!!artisanNarrow?.matches;
+function spriteUrl(tilt,material,side,kind){return (material==="artisan"?"artisan/":"")+"sprites/"+(mobileArtisan(tilt,material)?"mobile40":"tilt"+tilt)+"/"+material+"-"+side+"-"+kind+".webp";}
 function pieceSvg(symbol){const side=symbol===symbol.toUpperCase()?"white":"black";return '<img class="piece" data-piece="'+symbol.toUpperCase()+'" aria-hidden="true" alt="" draggable="false" src="'+spriteUrl(state.tilt,state.piece,side,symbol.toUpperCase())+'">';}
 function positions(){return TK.positions(state.scene);}
 function gridAxes(){return TK.gridAxes(state.orientation);}
@@ -62,9 +64,9 @@ function setMaterials(){
 }
 
 const baseFractions={K:.53,Q:.48,R:.39,B:.43,N:.45,P:.315};
-const spriteWidth=kind=>state.piece==="artisan"?TKArtisan.width*TKArtisan.viewScale[state.tilt]:TKSpriteSizes[state.tilt][kind];
-const baseFraction=kind=>state.piece==="artisan"?TKArtisan.baseFraction:baseFractions[kind];
-const hitMask=(side,kind)=>(state.piece==="artisan"?TKArtisan.masks:TKHitMasks)[state.tilt+"-"+side+"-"+kind];
+const spriteWidth=kind=>state.piece==="artisan"?TKArtisan.width*(mobileArtisan(state.tilt,state.piece)?TKArtisan.mobileViewScale:TKArtisan.viewScale[state.tilt]):TKSpriteSizes[state.tilt][kind];
+const baseFraction=kind=>state.piece==="artisan"?(mobileArtisan(state.tilt,state.piece)?TKArtisan.mobileBaseFraction:TKArtisan.baseFraction):baseFractions[kind];
+const hitMask=(side,kind)=>(state.piece==="artisan"?TKArtisan.masks:TKHitMasks)[(mobileArtisan(state.tilt,state.piece)?"mobile40":state.tilt)+"-"+side+"-"+kind];
 const motionProfiles={artisan:{duration:390,lift:3.5,glide:"cubic-bezier(.22,.65,.25,1)",bounce:.5},boxwood:{duration:330,lift:5,glide:"cubic-bezier(.25,.75,.3,1)",bounce:1.5},porcelain:{duration:380,lift:4,glide:"cubic-bezier(.22,.72,.25,1)",bounce:.8},metal:{duration:400,lift:3,glide:"cubic-bezier(.2,.62,.22,1)",bounce:.5},stone:{duration:440,lift:2.5,glide:"cubic-bezier(.22,.55,.22,1)",bounce:.25}};
 let boardGeneration=0,activeMotion=null;
 // Persistent nodes for the current scene/apparent geometry. Only a structural
@@ -88,7 +90,7 @@ function syncSelection(focus=false){
 function renderBoard(focus=false){
  cancelMotion();++boardGeneration;
  const [x,y]=gridAxes(),p=positions(),f=fixture[state.scene];
- $("rankLabels").innerHTML=y.map((r,i)=>{const edge=TKProjection.project(0,i+.5);return '<span style="top:'+edge.y*100+'%;left:calc('+edge.x*100+'% + 6px)">'+r+'</span>';}).join("");$("fileLabels").innerHTML=x.map(c=>"<span>"+c+"</span>").join("");
+ $("rankLabels").innerHTML=y.map((r,i)=>{const edge=TKProjection.project(0,i+.5);return '<span style="top:'+edge.y*100+'%;left:calc('+edge.x*100+'% - var(--rank-offset))">'+r+'</span>';}).join("");$("fileLabels").innerHTML=x.map(c=>"<span>"+c+"</span>").join("");
  const b=$("board");boardCells.clear();b.replaceChildren();b.style.setProperty("--plane-ratio",String(TKProjection.RATIO(state.tilt)));
  const shadows=document.createElement("div");shadows.className="projected-shadows";shadows.setAttribute("aria-hidden","true");
  const layer=document.createElement("div");layer.className="projected-pieces";layer.setAttribute("aria-hidden","true");
@@ -292,6 +294,7 @@ $("pickMove").onclick=()=>{state.selected=fixture[state.scene].from;state.active
 $("cancelPromotion").onclick=()=>$("promotion").close();$("info").onclick=()=>$("ruleDialog").showModal();$("closeRules").onclick=()=>$("ruleDialog").close();
 const motionMedia=window.matchMedia?.("(prefers-reduced-motion: reduce)");
 motionMedia?.addEventListener?.("change",e=>{if(e.matches)cancelMotion()});
+artisanNarrow?.addEventListener?.("change",()=>{if(state.piece==="artisan"&&state.tilt===40){const focused=document.activeElement?.closest?.(".square")!=null;renderBoard(focused);}});
 const smallView=window.matchMedia?.("(max-width: 640px), (min-width: 641px) and (max-height: 600px)");
 const isSmall=()=>!!smallView?.matches;
 function openAppearance(){

@@ -618,3 +618,23 @@ fieldset p{grid-column:1/-1;margin:0!important}dialog #resultSelect{width:100%;m
 .board-wrap[data-board="artisan"] .board::before{content:"";position:absolute;inset:-2px;clip-path:polygon(3.5% 0,96.5% 0,100% 100%,0 100%);background:linear-gradient(135deg,#e4c788,#96703a 50%,#d3ae67);pointer-events:none;z-index:0;}
 .board-wrap[data-board="artisan"] .ranks,.board-wrap[data-board="artisan"] .files{color:#fff3dc;}
 .swatch.artisan{background:linear-gradient(90deg,#c9c0ae 0 49%,#b89050 49% 52%,#494746 52%);}
+
+/* Cino: luxury coordinate engravings on the frame, not on playing squares.
+   The ranks use the exact projected left edge of their row; files use the
+   near edge. Frame padding is the single source of label clearances. */
+.board-frame{--frame-pad-top:16px;--frame-pad-right:16px;--frame-pad-bottom:26px;--frame-pad-left:26px;--rank-offset:13px;padding:var(--frame-pad-top) var(--frame-pad-right) var(--frame-pad-bottom) var(--frame-pad-left)}
+.ranks{left:var(--frame-pad-left);right:var(--frame-pad-right);top:var(--frame-pad-top);bottom:var(--frame-pad-bottom);pointer-events:none}
+.ranks span{transform:translate(-50%,-50%);font-size:13px;line-height:1.05}
+.files{left:var(--frame-pad-left);right:var(--frame-pad-right);bottom:0;height:var(--frame-pad-bottom);align-items:center;pointer-events:none;font-size:13px;line-height:1.05}
+.files span{justify-self:center;width:max-content}
+.board-wrap .ranks,.board-wrap .files{color:#edd39c;font-family:Georgia,"Times New Roman",serif;font-weight:600;letter-spacing:.015em;font-variant-numeric:tabular-nums;text-shadow:0 -.65px 0 #fff2c8b0,0 .75px 0 #704823,0 1.75px 1px #1a100acc}
+.board-wrap[data-board=artisan] .ranks,.board-wrap[data-board=artisan] .files{color:#eed8a8}
+.board-wrap[data-board=marble] .ranks,.board-wrap[data-board=marble] .files{color:#30443b;text-shadow:0 -.5px 0 #12241c90,0 .8px 0 #f2eee6b0}
+.board-wrap[data-board=slate] .ranks,.board-wrap[data-board=slate] .files{color:#e5e4db;text-shadow:0 -.6px 0 #ffffffaa,0 1px 0 #161f1d,0 1.6px 1px #101817bc}
+@media(max-width:640px){
+ .board-frame{--frame-pad-top:9px;--frame-pad-right:7px;--frame-pad-bottom:21px;--frame-pad-left:18px;--rank-offset:9px}
+ .ranks span,.files{font-size:11px}
+}
+@media(forced-colors:active){
+ .board-wrap .ranks,.board-wrap .files{color:CanvasText;text-shadow:none}
+}

@@ -6,3 +6,9 @@ Cino accepted the HD Artisan look and the rounded knight correction. This is an 
 - Chromium 158.0.8127.0 (headless Linux, packaged test runner), real local file:// entrypoint. `test-artisan-browser.mjs`: 320×640, 390×844, 844×1100, 1280×720, 1440×1050 (last DPR2). Both 30°/40°, both orientations, all visible physical grid center pointer hits correct, 32 locally decoded sprites, <1.1 px anchor error, click/tap e2-e4 fixture. Browser screenshots examined.
 - `test-appearance-v16.mjs`: 8 viewports 256–1920, VI/EN, real modal/keyboard, 20 material combinations, persistence/reset, selection preserved, native drag, promotion, flip, mobile touch castle, reduce motion and forced colors/AX checks pass.
 - `test-browser-smoke.mjs 1440 1050 --motion`: raised-head hit, flight + separate ground shadow, no fixture state mutation, flip, alternate angle/theme. No native Windows/mobile hardware testing, no authoritative match/AI or server gameplay verified in this art PR. No art or game runtime served publicly.
+
+## Mobile refinement (Cino feedback)
+Desktop and 30° unchanged. On narrow viewports (≤640px), 40° uses a separately rendered, lower-profile and wider-foot set, .98 view scale, base diameter around .72 cell versus .495 in the prior 40° rendering (46% larger); 12 new local lossless WebP. Reflow across breakpoint switches the visual asset with silhouette/ground anchor and retains sample selection; verified real Chromium 390→844→390. Runtime manifests now cover 154 hashes and 132 sprites.
+
+## Embossed coordinates (Cino feedback)
+Raised brass-toned serif lettering on Artisan walnut; other materials retain appropriate contrast. Ranks align to projected row center and near-left edge; files align with near-edge column centers. Frame padding reserved for labels with no input overlays. Browser test checks ≥2px label-to-square clearance, safe outer-frame clearance, and <1.1px center alignment for 5 viewport sizes, both tilts and orientations.
