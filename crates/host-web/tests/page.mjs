@@ -1,6 +1,7 @@
 // What the tests do inside a page. `chrome.mjs` and `visits.mjs` call it. The
 // session and its client are the ones the site uses.
 import {browserHost} from '../web/browser-host.mjs';
+import {areKept, askToKeep} from '../web/kept.mjs';
 import {openLocalBrowserSession} from '../../../clients/web/browser-session.mjs';
 
 const text = (x) => JSON.stringify(x);
@@ -11,6 +12,7 @@ const settings = (initial_ms = 300_000) => ({mode: {type: 'local'}, policy: {rul
 const MOVES = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
 const command = (match_id, rev, uci, request_id = `m${rev}`) => ({version: 1, type: 'command', request_id, match_id, expected_rev: rev, as_side: rev % 2 ? 'black' : 'white', command: {type: 'play', uci}});
 
+const unstored = browserHost('/tk_host_web.wasm', {stored: false, onnote: (note) => notes.push(note)});
 /// `way` may stand between the client and the Host.
 let session = null, host = null, way = null;
 const notes = [], real = browserHost('/tk_host_web.wasm', {onnote: (note) => notes.push(note)});
@@ -23,7 +25,7 @@ async function open(openHost = real) {
   return session = opened;
 }
 const ask = (type, body = {}) => host.exchange({version: 1, type, request_id: crypto.randomUUID(), ...body});
-const refusal = (e) => e.why ?? e.code ?? `${e} ${e.stack}`;
+const refusal = (e) => e.why ?? (e instanceof DOMException ? e.name : e.code) ?? `${e} ${e.stack}`;
 
 const page = window.page = {
   // As `clients/web/host-smoke.mjs` does it with the native Host.
@@ -188,12 +190,75 @@ const page = window.page = {
     heard = await opened('silent_machines');
     const ids = [];
     for (let n = 0; n < 3; n++) ids.push((await ask('create_match', {settings: {...settings(), mode: {type: 'machine', human_side: 'black', level: 'easy'}}})).snapshot.match_id);
-    await sleep(14_000);
-    same(await Promise.all(ids.map(async (id) => (await page.read(id)).rev)), [1, 1, 1], `three machines, ${heard}`);
+    // Ten seconds of silence, in which nobody wakes the Host either. Then new
+    // engines have to get ready and think, which takes some machines long.
+    const asked = performance.now(), since = () => Math.round(performance.now() - asked);
+    while (heard.length < 3) { if (since() > 20_000) throw Error(`still waiting for ${heard}`); await sleep(50); }
+    const given_up_ms = since();
+    while (text(await Promise.all(ids.map(async (id) => (await page.read(id)).rev))) !== '[1,1,1]') {
+      if (since() > given_up_ms + 15_000) throw Error(`three machines do not move, ${heard}`);
+      await sleep(50);
+    }
+    const moved_ms = since();
     match_id = await page.create();
     same([(await hint()).type, heard.length], ['hint', 3], 'and there is a place for a hint');
     await session.close();
-    return {hint_ms};
+    return {hint_ms, given_up_ms, moved_ms};
+  },
+  // All matches out into a file, on with them somewhere else, and back again.
+  async matches() {
+    const kinds = ({added, continued, known, different}) => [added, continued, known, different];
+    await open();
+    // The other place, which is here at the same time because it stores nothing.
+    const other = await unstored('player-3');
+    const play = async (on, match_id, rev, uci) => same((await on.exchange(command(match_id, rev, uci, crypto.randomUUID()))).type, 'receipt', uci);
+    const [a, b] = [await page.create(), await page.create()];
+    await play(host, a, 0, 'e2e4'); await play(host, b, 0, 'd2d4');
+    const {file} = await host.saveMatches(), all = (await host.loadMatches(file)).matches;
+    same(kinds(all), [[], [], all.known, []], 'its own file says nothing new');
+    same(kinds((await other.loadMatches(file)).matches), [all.known, [], [], []], 'there');
+    await play(other, a, 1, 'e7e5'); await play(other, b, 1, 'd7d5'); await play(host, b, 1, 'g8f6');
+    const back = await other.saveMatches();
+    await other.close();
+    // As a person gives it: a file of the system, not the very same object.
+    const given = new File([await back.file.arrayBuffer()], back.file.name);
+    const {matches} = await host.loadMatches(given);
+    same(kinds(matches), [[], [a], all.known.filter((id) => id !== a && id !== b), [b]], 'back again');
+    const last = async (id) => (await page.read(id)).history.at(-1).uci;
+    same([await last(a), await last(b)], ['e7e5', 'g8f6'], 'one goes on, the other stays');
+    await session.close(); await open();
+    same([await last(a), await last(b)], ['e7e5', 'g8f6'], 'and it is stored');
+    const no = await host.loadMatches(new Blob(['1. e4 e5 *'])).catch((e) => e);
+    same([no.name, no.why], ['MatchesRefused', 'not_saved'], 'some other file');
+    await session.close();
+    return {matches: back.matches, bytes: back.file.size};
+  },
+  // Playing without saving: the same Host, and nothing of it stays.
+  async unstored() {
+    const h = await unstored('player-1'), mode = {type: 'machine', human_side: 'black', level: 'easy'};
+    const send = (type, body) => h.exchange({version: 1, type, request_id: crypto.randomUUID(), ...body});
+    const {snapshot: {match_id}} = await send('create_match', {settings: {...settings(), mode}});
+    const read = async () => (await send('get_snapshot', {match_id})).snapshot;
+    for (const end = performance.now() + 20_000; !(await read()).rev;) { if (performance.now() > end) throw Error(`no move: ${notes}`); await sleep(20); }
+    const {file} = await h.saveMatches();
+    h.crash();
+    await sleep(100);
+    same((await read().catch((e) => e)).why, 'lost', 'nobody is told that it never was');
+    await h.close();
+    const anew = await unstored('player-1');
+    same((await anew.loadMatches(file)).matches.added, [match_id], 'only the file has it');
+    await anew.close();
+  },
+  /// The same through the session, which needs more of the browser than the Host.
+  session_unstored: () => open(unstored).then(async () => { await session.close(); return 'open'; }, refusal),
+  /// The Host alone, as it usually is.
+  direct: () => real('player-1').then(async (h) => { await h.close(); return 'open'; }, refusal),
+  // Firefox asks the person, and until then there is no answer.
+  async kept() {
+    const before = await areKept();
+    const asked = await Promise.race([askToKeep(), sleep(3000).then(() => 'no answer yet')]);
+    same([typeof before, asked === 'no answer yet' || typeof asked === 'boolean'], ['boolean', true], 'kept');
+    return {before, asked};
   },
   // The Host ends a match by itself when time is up.
   async flag() {

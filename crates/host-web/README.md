@@ -16,6 +16,8 @@ Worker: engine-worker.mjs ─ tk_host_web.wasm, chỉ dùng phần engine
 |---|---|
 | `web/browser-host.mjs` | Phần trang dùng: adapter cho `openLocalBrowserSession` |
 | `web/host-worker.mjs` | Worker: mở file, gọi `pump` và hẹn giờ |
+| `web/memory-file.mjs` | File trong bộ nhớ, cho lúc chơi không lưu |
+| `web/kept.mjs` | Xin trình duyệt giữ dữ liệu |
 | `web/engines.mjs` | Ván nào dùng Worker engine nào |
 | `web/engine-worker.mjs` | Một Worker engine |
 | `src/host.rs` | Nhận message, trả câu trả lời |
@@ -52,9 +54,38 @@ Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` l
 | `storage_full` | Không còn chỗ cho file đầu tiên | Nhờ người chơi dọn bớt |
 | `too_new` | Ván do bản web mới hơn ghi | Tải lại trang |
 | `database` | File ván không đọc được | Báo lỗi, không tự xóa |
+| `lost` | Chỉ khi chơi không lưu: Host bị sập và ván mất theo | Nói rõ, mời mở lại từ đầu |
 | `in_use` | File đang bị nơi khác giữ. Khóa tab của session đã chặn trước, nên hiếm gặp | Như khi tab khác đang chơi |
 
 Đây là lý do lúc mở, không phải mã lỗi của wire. Hết chỗ giữa chừng thì wire trả `unavailable`, rev không tăng và gửi lại y nguyên được.
+
+## Giữ ván cho người chơi
+Ba việc này là hàm của trang, không phải lệnh wire. `openLocalBrowserSession` không đưa Host ra ngoài, nên trang giữ lại Host lúc mở:
+```js
+let host;
+const session = await openLocalBrowserSession('player-1', async (actor) => host = await openHost(actor));
+```
+
+**Xin trình duyệt đừng tự xóa.** `askToKeep()` trong `kept.mjs` trả `true` nếu trình duyệt đã hứa, `areKept()` chỉ hỏi xem đã hứa chưa. Gọi khi người chơi bấm một nút nói rõ việc này: Firefox hỏi họ, và chưa trả lời thì hàm còn chờ. Chrome và Safari tự quyết, nên lần này `false` thì hôm khác có thể `true`. Không được hứa thì trình duyệt có thể xóa khi máy thiếu chỗ, Safari còn xóa sau bảy ngày dùng trình duyệt mà không ghé trang. Lời hứa không ngăn được người dùng tự xóa dữ liệu, nên vẫn nên tải ván về.
+
+**Tải về và nạp lại.** `host.saveMatches()` trả `{file, matches, studies, leftOut}`, `file` là một `File` có sẵn tên. `host.loadMatches(file)` nhận file người chơi chọn:
+```js
+const {file} = await host.saveMatches();
+const link = Object.assign(document.createElement('a'), {href: URL.createObjectURL(file), download: file.name});
+link.click();
+
+const {matches, studies, unreadable} = await host.loadMatches(input.files[0]);
+// matches và studies: {added, continued, known, different}, mỗi loại là danh sách ID
+```
+- **Nạp lại chỉ thêm, không đè và không xóa ván đang có.** Ván đi hai hướng khác nhau ở hai nơi thì giữ bản ở đây và báo trong `different`. Ý nghĩa từng loại ở [README của `tk-host`](../host/README.md#tải-ván-ra-file-và-nạp-lại).
+- Ván trong `continued` mà đang mở trên màn hình thì phải đọc lại snapshot.
+- Wire v1 không có lệnh liệt kê ván, nên danh sách ID ở đây là cách duy nhất để trang biết file có những ván nào. Trang cần tự nhớ chúng.
+- Không làm được thì ném `MatchesRefused` và không có gì thay đổi. `why` là `not_saved` (không phải file của Thiên Kỳ), `too_new` (bản web mới hơn tải ra), `too_large` (quá 256 MB, chưa đọc), `storage_full`, `busy` hoặc `database`.
+- Lúc đang nạp, Host không trả lời request nào. 1.000 ván 80 ply mất chừng hai giây trên máy tính. Lâu hơn mười giây thì request đang chờ bị reject, và gửi lại y nguyên như mọi khi.
+
+**Chơi không lưu.** `browserHost(wasm, {stored: false})` là cùng một Host, nhưng file chỉ nằm trong bộ nhớ: không đụng tới OPFS, rời trang hay tải lại là mất hết. Host không bao giờ tự chuyển sang kiểu này. UI chỉ mở khi người chơi chọn, và phải ghi rõ "không lưu" suốt lúc chơi; `host.stored` cho biết đang ở kiểu nào. `saveMatches()` vẫn chạy, nên họ còn tải được ván về. Host bị sập thì không mở lại ngầm, vì Host mới sẽ nói là chưa từng có ván đó: mọi lời gọi sau ném `lost`.
+
+`openLocalBrowserSession` cần IndexedDB và Web Locks. Trình duyệt chặn lưu file thường chặn luôn hai thứ đó, nên chơi không lưu qua session còn cần journal trong bộ nhớ ở `clients/web`.
 
 ## Engine
 - **Mỗi ván với máy một Worker**, vì engine nhớ ván đang chơi; hint dùng chung một Worker. Nhiều nhất ba Worker, cái rảnh lâu nhất nhường chỗ. Cả ba đang bận thì máy thử lại sau một giây, hint trả `unavailable`. Mỗi Worker dùng chừng 35 MB khi đã nghĩ.
@@ -68,7 +99,7 @@ Host không mở được thì session ném nguyên lỗi `HostRefused`, `why` l
 - OPFS chỉ cho một nơi mở file, nên dù khóa tab có lỗi thì hai tab cũng không ghi đè nhau.
 - Worker cũ vừa bị tắt có thể còn giữ file một lúc; Worker mới thử lại tối đa 2 giây rồi mới báo `in_use`.
 - Đồng hồ chạy theo `performance.now()` của Worker. Bị tắt đột ngột thì trả lại tối đa khoảng 5 giây, như bản native.
-- Trình duyệt vẫn có thể tự xóa dữ liệu của trang. Xin giữ lâu dài và tải ván về máy là phần sau.
+- Trình duyệt vẫn có thể tự xóa dữ liệu của trang, xem [Giữ ván cho người chơi](#giữ-ván-cho-người-chơi).
 
 ## Build
 ```sh
@@ -85,6 +116,7 @@ node crates/host-web/tests/chrome.mjs google-chrome
 node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ ...   # Firefox, Safari
 ```
 - `host-worker.test.mjs` chạy dưới Node, **không** phải trình duyệt: WASM và SQLite thật, ổ đĩa giả có thể hết chỗ và mất điện ở bất kỳ bước ghi nào. Phần chưa `flush` lúc đó có thể còn, mất hoặc còn một nửa. Sau 400 lần mất điện, mọi receipt đã trả vẫn còn nguyên và không lệnh nào được làm hai lần.
+- `matches.test.mjs` cũng vậy: chuyển ván sang trình duyệt khác, ván đi hai hướng, file hỏng, chơi không lưu. Mất điện ở 120 chỗ khi đang nạp: lần nào cũng vào đủ cả file hoặc không vào gì, ván có sẵn còn nguyên.
 - `engines.test.mjs` cũng chạy dưới Node, mỗi Worker là một luồng: máy chơi tới hết ván ở 2 màu × 5 mức, hint, hủy hint, undo và sập giữa lúc máy đang nghĩ, Worker engine hỏng theo sáu kiểu.
 - `silent.test.mjs` cho engine im lặng sau khi đã lên, với Host thật: hint được trả lời trước 10 giây, ba máy im lặng không chiếm hết chỗ.
 - `browser-host.test.mjs` cũng chạy dưới Node, với trình duyệt giả và đồng hồ giả: tải treo trước hay giữa chừng, tải chậm, sai file, Worker không lên, rời trang ở từng bước.
@@ -92,7 +124,7 @@ node crates/host-web/tests/visits.mjs 'LỆNH TẮT TRÌNH DUYỆT' LỆNH-MỞ 
 - `visits.mjs` mở trang trong trình duyệt bất kỳ rồi để trang tự chạy và báo về.
 
 ## Chưa có
-- "Chơi không lưu", xin trình duyệt giữ dữ liệu, tải ván về máy và nạp lại.
+- Nút bấm cho ba việc ở [Giữ ván cho người chơi](#giữ-ván-cho-người-chơi), và chơi không lưu qua session: phần của `clients/web`.
 - Nâng version DB trong trình duyệt. Phải xong trước schema v2.
 - Hàm xóa ván và đổi ghế cho trang: `tk-host` đã có bản callback, ở đây chưa mở ra vì chưa có chỗ dùng.
 - Thử trên điện thoại, Windows, cửa sổ ẩn danh, nút Back thật (mới giả lập sự kiện), tab nằm nền lâu, máy ngủ rồi thức, mất điện thật.

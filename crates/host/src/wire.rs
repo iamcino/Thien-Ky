@@ -16,7 +16,7 @@ use tk_rules::opponent;
 pub const VERSION: u64 = 1;
 pub const PGN_MAX_BYTES: usize = 262_144;
 /// Largest integer that JavaScript reads exactly.
-const MAX_SAFE: u64 = (1 << 53) - 1;
+pub(crate) const MAX_SAFE: u64 = (1 << 53) - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -203,12 +203,12 @@ impl Settings {
     }
 }
 
-fn pgn_fits(pgn: &str) -> bool {
+pub(crate) fn pgn_fits(pgn: &str) -> bool {
     (1..=PGN_MAX_BYTES).contains(&pgn.len())
 }
 
 /// JSON values without repeated keys and with unsigned integers only.
-mod strict {
+pub(crate) mod strict {
     use serde_json::{map::Map, Number};
 
     use super::{fmt, Deserializer, Entry, Value};
@@ -264,7 +264,7 @@ mod strict {
         }
     }
 
-    pub fn parse(message: &[u8]) -> Option<Value> {
+    pub(crate) fn parse(message: &[u8]) -> Option<Value> {
         let mut d = Deserializer::from_slice(message);
         let value = Strict.deserialize(&mut d).ok()?;
         d.end().ok()?;
@@ -274,48 +274,66 @@ mod strict {
 
 /// An object being read. Every getter removes its field, and [`Fields::end`]
 /// refuses leftovers. `None` always means "not this shape".
-struct Fields(Map<String, Value>);
+pub(crate) struct Fields(Map<String, Value>);
 
 impl Fields {
-    fn of(value: Value) -> Option<Self> {
+    pub(crate) fn of(value: Value) -> Option<Self> {
         match value {
             Value::Object(map) => Some(Self(map)),
             _ => None,
         }
     }
 
-    fn take(&mut self, name: &str) -> Option<Value> {
+    pub(crate) fn take(&mut self, name: &str) -> Option<Value> {
         self.0.remove(name)
     }
 
-    fn object(&mut self, name: &str) -> Option<Self> {
+    pub(crate) fn object(&mut self, name: &str) -> Option<Self> {
         Self::of(self.take(name)?)
     }
 
-    fn text(&mut self, name: &str) -> Option<String> {
+    pub(crate) fn text(&mut self, name: &str) -> Option<String> {
         match self.take(name)? {
             Value::String(s) => Some(s),
             _ => None,
         }
     }
 
-    fn id(&mut self, name: &str) -> Option<String> {
+    pub(crate) fn id(&mut self, name: &str) -> Option<String> {
         self.text(name).filter(|s| is_id(s))
     }
 
-    fn uint(&mut self, name: &str, max: u64) -> Option<u64> {
+    pub(crate) fn uint(&mut self, name: &str, max: u64) -> Option<u64> {
         self.take(name)?.as_u64().filter(|&n| n <= max)
     }
 
-    fn boolean(&mut self, name: &str) -> Option<bool> {
+    pub(crate) fn boolean(&mut self, name: &str) -> Option<bool> {
         self.take(name)?.as_bool()
     }
 
-    fn side(&mut self, name: &str) -> Option<Side> {
+    pub(crate) fn side(&mut self, name: &str) -> Option<Side> {
         side_from(&self.text(name)?)
     }
 
-    fn end(self) -> Option<()> {
+    /// A field that may be missing. Inside is what `read` makes of it.
+    pub(crate) fn maybe<T>(
+        &mut self,
+        name: &str,
+        read: impl FnOnce(&mut Self, &str) -> Option<T>,
+    ) -> Option<Option<T>> {
+        if !self.0.contains_key(name) {
+            return Some(None);
+        }
+        read(self, name).map(Some)
+    }
+
+    /// A field that is there, as `true`, or not at all.
+    pub(crate) fn flag(&mut self, name: &str) -> Option<bool> {
+        let set = self.maybe(name, |f, name| f.boolean(name).filter(|&b| b))?;
+        Some(set.is_some())
+    }
+
+    pub(crate) fn end(self) -> Option<()> {
         self.0.is_empty().then_some(())
     }
 }
@@ -374,7 +392,7 @@ fn request(mut f: Fields) -> Option<Request> {
     Some(request)
 }
 
-fn command_from(mut f: Fields) -> Option<Command> {
+pub(crate) fn command_from(mut f: Fields) -> Option<Command> {
     use tk_protocol::Command as Rules;
     let command = match f.text("type")?.as_str() {
         "play" => Command::Rules(Rules::Play(f.text("uci")?.parse().ok()?)),

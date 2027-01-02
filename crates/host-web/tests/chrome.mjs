@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PAGE, serve} from './serve.mjs';
@@ -64,12 +64,23 @@ class Browser {
 const checks = {
   async alone(profile) {
     const b = await Browser.start(profile), p = await b.tab(), results = {};
-    for (const name of ['flow', 'refused', 'whole_match', 'flag', 'left']) results[name] = (await p.on(name)) ?? 'ok';
+    for (const name of ['flow', 'refused', 'whole_match', 'matches', 'unstored', 'kept', 'flag', 'left']) results[name] = (await p.on(name)) ?? 'ok';
     await b.kill(); return results;
   },
   async machine(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('machine'); await b.kill(); return result; },
   async no_engine(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('no_engine'); await b.kill(); return result; },
   async silent_engine(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('silent_engine'); await b.kill(); return result; },
+  /// Somebody has told Chrome that sites may store nothing.
+  async blocked(profile) {
+    await mkdir(join(profile, 'Default'), {recursive: true});
+    await writeFile(join(profile, 'Default', 'Preferences'), JSON.stringify({profile: {default_content_setting_values: {cookies: 2}}}));
+    const b = await Browser.start(profile), p = await b.tab();
+    const stored = await p.on('direct');
+    assert.equal(stored, 'storage_blocked');
+    await p.on('unstored');
+    const through_session = await p.on('session_unstored');
+    await b.kill(); return {stored, through_session};
+  },
   async trouble(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('trouble'); await b.kill(); return result; },
   async two_tabs(profile) {
     const b = await Browser.start(profile), one = await b.tab(), two = await b.tab();

@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import {afterEach, beforeEach, mock, test} from 'node:test';
 import {browserHost} from '../web/browser-host.mjs';
+import {areKept, askToKeep} from '../web/kept.mjs';
 
 // The smallest program there is.
 const PROGRAM = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
@@ -17,7 +18,7 @@ Object.defineProperty(navigator, 'storage', {value: {getDirectory() {}}, configu
 let workers, answers;
 globalThis.Worker = class extends EventTarget {
   constructor() { super(); this.ended = false; this.heard = []; workers.push(this); }
-  postMessage(data) { this.heard.push(data.type); if (data.type === 'open') answers?.forEach((type) => this.say(type)); }
+  postMessage(data) { this.heard.push(data.type); this.last = data; if (data.type === 'open') answers?.forEach((type) => this.say(type)); }
   say(type, more) { queueMicrotask(() => { const e = Object.assign(new Event('message'), {data: {type, ...more}}); this.onmessage(e); this.dispatchEvent(e); }); }
   terminate() { this.ended = true; }
 };
@@ -28,10 +29,10 @@ beforeEach(() => {
 afterEach(() => mock.timers.reset());
 
 /// Starts to open, and tells how it has ended so far.
-function open(fetched) {
+function open(fetched, options = {}) {
   const state = {now: 'pending', signal: null};
   globalThis.fetch = (_, {signal} = {}) => { state.signal = signal; return fetched; };
-  browserHost('wasm', {onnote() {}})('player-1').then((host) => { state.now = 'open'; state.host = host; }, (e) => { state.now = e.why ?? String(e); state.message = e.message; });
+  browserHost('wasm', {onnote() {}, ...options})('player-1').then((host) => { state.now = 'open'; state.host = host; }, (e) => { state.now = e.why ?? String(e); state.message = e.message; });
   return state;
 }
 const pass = async (ms) => { mock.timers.tick(ms); await settle(); };
@@ -106,4 +107,82 @@ test('leaving the page ends it at once, at every step', async () => {
   const last = download(), state = open(last.answer), before = workers.length;
   await settle(); last.send(PROGRAM); last.end(); dispatchEvent(new Event('pagehide')); await settle();
   assert.deepEqual([state.now, workers.slice(before).filter((worker) => !worker.ended).length], ['left', 0]);
+});
+
+/// An open Host, and what becomes of this call to it.
+async function opened(options) {
+  const state = open(Promise.resolve(new Response(PROGRAM)), options);
+  await settle();
+  assert.equal(state.now, 'open', state.message);
+  return state.host;
+}
+function follow(promise) {
+  const call = {now: 'pending'};
+  promise.then((value) => { call.now = 'done'; call.value = value; }, (e) => { call.now = e.why ?? e.message; });
+  return call;
+}
+const reply = async (answer) => { workers.at(-1).say('answer', {call: workers.at(-1).last.call, text: JSON.stringify(answer)}); await settle(); };
+
+test('all matches come as one file and go back in', async () => {
+  const host = await opened();
+  const saving = follow(host.saveMatches());
+  await settle();
+  assert.equal(workers[0].last.type, 'save_matches');
+  // Far longer than any request may take.
+  await pass(200_000);
+  await reply({text: '{}\nĐẹp\n', matches: 3, studies: 1, left_out: 2});
+  const {file, ...counts} = saving.value;
+  assert.deepEqual(counts, {matches: 3, studies: 1, leftOut: 2});
+  assert.match(file.name, /^thien-ky-\d{4}-\d\d-\d\d\.jsonl$/);
+  assert.equal(await file.text(), '{}\nĐẹp\n');
+
+  const loading = follow(host.loadMatches(file));
+  await settle();
+  assert.deepEqual([workers[0].last.type, workers[0].last.text], ['load_matches', '{}\nĐẹp\n']);
+  await reply({matches: {added: ['m-1']}});
+  assert.deepEqual(loading.value, {matches: {added: ['m-1']}});
+  const refused = follow(host.loadMatches(file));
+  await settle(); await reply({error: 'not_saved'});
+  assert.equal(refused.now, 'not_saved');
+
+  const before = workers[0].heard.length;
+  const large = follow(host.loadMatches({size: 2 ** 40, text() { throw Error('read it all the same'); }}));
+  await settle();
+  assert.deepEqual([large.now, workers[0].heard.length], ['too_large', before]);
+  const never = follow(host.saveMatches());
+  await settle(); await pass(299_999);
+  assert.equal(never.now, 'pending');
+  await pass(1);
+  assert.equal(never.now, 'no answer in time');
+});
+
+test('without storage nobody is told that lost matches never were', async () => {
+  const {storage} = navigator;
+  Object.defineProperty(navigator, 'storage', {value: undefined, configurable: true});
+  const blocked = open(Promise.resolve(new Response(PROGRAM)));
+  await settle();
+  assert.equal(blocked.now, 'storage_blocked', 'nothing changes by itself');
+  const host = await opened({stored: false});
+  assert.deepEqual([host.stored, workers[0].last.stored], [false, false]);
+  workers[0].say('dead'); await settle();
+  const after = follow(host.exchange({}));
+  await settle();
+  assert.deepEqual([after.now, workers.length], ['lost', 1]);
+  Object.defineProperty(navigator, 'storage', {value: storage, configurable: true});
+
+  // With storage a new one goes on.
+  const kept = await opened();
+  assert.deepEqual([kept.stored, workers[1].last.stored], [true, true]);
+  workers[1].say('dead'); await settle();
+  follow(kept.exchange({})); await settle();
+  assert.equal(workers.length, 3);
+});
+
+test('whether the browser keeps the matches', async () => {
+  const browser = (persisted, persist) => ({asked: 0, persisted: async () => persisted, persist() { this.asked++; return persist(); }});
+  const yes = browser(false, async () => true), already = browser(true), no = browser(false, async () => false);
+  const broken = browser(false, async () => { throw Error('no'); });
+  assert.deepEqual([await askToKeep(yes), await askToKeep(already), await askToKeep(no), await askToKeep(broken)], [true, true, false, false]);
+  assert.deepEqual([yes.asked, already.asked], [1, 0], 'nobody is asked twice');
+  assert.deepEqual([await areKept(already), await areKept(yes), await areKept(undefined), await askToKeep(null)], [true, false, false, false]);
 });

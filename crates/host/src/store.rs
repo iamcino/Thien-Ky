@@ -6,7 +6,8 @@ use std::{
 };
 
 use rusqlite::{
-    params, Connection, ErrorCode as Sqlite, OpenFlags, OptionalExtension, Row, Rows, Transaction,
+    params, types::ValueRef, Connection, ErrorCode as Sqlite, OpenFlags, OptionalExtension, Row,
+    Rows, Transaction,
 };
 use tk_engine::{Rating, Strength};
 use tk_protocol::{Clock, Move, Outcome, Side};
@@ -75,6 +76,10 @@ pub enum StoreError {
     Busy,
     /// SQLite reports damage, or a stored match cannot be replayed.
     Damaged(String),
+    /// The text to load is not a file of saved matches.
+    NotSaved,
+    /// The file of saved matches comes from a newer version.
+    SavedByNewer,
 }
 
 impl fmt::Display for StoreError {
@@ -88,6 +93,8 @@ impl fmt::Display for StoreError {
             Self::MachineSeat => f.write_str("this seat belongs to the machine"),
             Self::Busy => f.write_str("too many changes are waiting; try again"),
             Self::Damaged(what) => write!(f, "damaged data: {what}"),
+            Self::NotSaved => f.write_str("this is not a file of saved matches"),
+            Self::SavedByNewer => f.write_str("these saved matches need a newer Host"),
         }
     }
 }
@@ -148,7 +155,7 @@ const MIGRATIONS: &[&str] = &[include_str!("schema_v1.sql")];
 /// "TkHo", stored in the file header.
 const APPLICATION_ID: i64 = 0x546b_486f;
 
-pub struct Store(Connection);
+pub struct Store(pub(crate) Connection);
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -295,13 +302,17 @@ impl Store {
              ORDER BY m.rowid",
         )?;
         let matches = finished.query_map([creator], |r| {
+            let id: String = r.get(0)?;
             let settings: String = r.get(1)?;
             let settings = serde_json::from_str(&settings).ok();
             let machine = settings
                 .and_then(wire::settings_from)
                 .and_then(|s| s.machine_side());
-            let id: String = r.get(0)?;
-            Ok((id, machine, opt_parsed(r, 2, wire::side_from)?))
+            let winner = match r.get::<_, Option<String>>(2)? {
+                None => Some(None),
+                Some(name) => wire::side_from(&name).map(Some),
+            };
+            Ok((id, machine.zip(winner)))
         })?;
         // A machine's strength is in the body of the event that made its move.
         let mut events = self.0.prepare(
@@ -312,8 +323,7 @@ impl Store {
         )?;
         let mut rating = Rating::default();
         for row in matches {
-            let (id, machine, winner) = row?;
-            let Some(machine) = machine else {
+            let (id, Some((machine, winner))) = row? else {
                 continue;
             };
             let Some(strength) = strength_met(events.query([&id])?)? else {
@@ -402,21 +412,7 @@ impl Store {
     }
 
     pub fn add_study(&mut self, actor: &str, request_id: &str, study: &StudyRow) -> Result<()> {
-        let moves: Vec<String> = study.moves.iter().map(Move::to_string).collect();
-        self.0.execute(
-            "INSERT INTO studies VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                study.id,
-                actor,
-                request_id,
-                study.pgn,
-                study.start_fen,
-                moves.join(" "),
-                study.result,
-                study.variations,
-            ],
-        )?;
-        Ok(())
+        add_study(&self.0, actor, request_id, study)
     }
 
     pub fn study(&self, actor: &str, id: &str) -> Result<Option<StudyRow>> {
@@ -458,26 +454,41 @@ impl Store {
 
 /// The mean strength of the machine's moves that still stood when the match ended,
 /// from what each event undid, whether it made a move, and at what strength. `None`
-/// if there are too few moves to say anything.
+/// if there are too few moves to say anything, or if something there is no such
+/// thing: one damaged match must not keep the next one from beginning.
 fn strength_met(mut events: Rows<'_>) -> Result<Option<Strength>> {
     // One for each move on the board, `None` where it was not the machine's. An undo
     // takes the strength away together with the move.
-    let mut standing: Vec<Option<i64>> = Vec::new();
+    let mut standing: Vec<Option<i32>> = Vec::new();
     while let Some(r) = events.next()? {
-        let Some(kept) = standing.len().checked_sub(uint(r, 0)? as usize) else {
+        let undone = usize::try_from(r.get::<_, i64>(0)?).ok();
+        let Some(kept) = undone.and_then(|n| standing.len().checked_sub(n)) else {
             return Ok(None);
         };
         standing.truncate(kept);
         if r.get(1)? {
-            standing.push(r.get(2)?);
+            standing.push(match r.get_ref(2)? {
+                ValueRef::Null => None,
+                ValueRef::Integer(points) => match strength(points) {
+                    None => return Ok(None),
+                    strength => strength,
+                },
+                _ => return Ok(None),
+            });
         }
     }
     if standing.len() < LEAST_PLIES {
         return Ok(None);
     }
-    let met: Vec<i64> = standing.into_iter().flatten().collect();
-    let mean = met.iter().sum::<i64>() as f64 / met.len() as f64;
+    let met: Vec<i32> = standing.into_iter().flatten().collect();
+    let mean = met.iter().map(|&n| f64::from(n)).sum::<f64>() / met.len() as f64;
     Ok((!met.is_empty()).then(|| Strength::new(mean.round() as i32)))
+}
+
+/// `None` if no machine has this strength.
+pub(crate) fn strength(points: i64) -> Option<i32> {
+    let points = i32::try_from(points).ok()?;
+    (Strength::new(points).points() == points).then_some(points)
 }
 
 fn connect(path: &Path) -> Result<Connection> {
@@ -547,7 +558,7 @@ fn verify(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn load(db: &Connection, id: &str) -> Result<Option<MatchRow>> {
+pub(crate) fn load(db: &Connection, id: &str) -> Result<Option<MatchRow>> {
     db.query_row(
         "SELECT settings, rev, white_ms, black_ms, seq_reserved FROM matches WHERE id = ?1",
         [id],
@@ -566,7 +577,7 @@ fn load(db: &Connection, id: &str) -> Result<Option<MatchRow>> {
     .map_err(Into::into)
 }
 
-fn events(db: &Connection, id: &str, rev: u64) -> Result<Vec<Event>> {
+pub(crate) fn events(db: &Connection, id: &str, rev: u64) -> Result<Vec<Event>> {
     let mut query = db.prepare(
         "SELECT rev, actor, request_id, body, claim, undone, move, draw_offer, paused,
                     winner, reason, white_ms, black_ms, running, sample_seq, white_seat, black_seat
@@ -615,22 +626,45 @@ fn remove(trial: &Path) -> Result<()> {
     Ok(())
 }
 
-fn set_seats(tx: &Transaction<'_>, id: &str, actor: &str, seats: Seats) -> Result<()> {
-    tx.execute(
+pub(crate) fn set_seats(db: &Connection, id: &str, actor: &str, seats: Seats) -> Result<()> {
+    db.execute(
         "INSERT OR REPLACE INTO access VALUES (?1, ?2, ?3, ?4)",
         params![id, actor, seats.white, seats.black],
     )?;
     Ok(())
 }
 
-fn insert_event(tx: &Transaction<'_>, id: &str, e: &Event) -> Result<()> {
+pub(crate) fn add_study(
+    db: &Connection,
+    actor: &str,
+    request_id: &str,
+    study: &StudyRow,
+) -> Result<()> {
+    let moves: Vec<String> = study.moves.iter().map(Move::to_string).collect();
+    db.execute(
+        "INSERT INTO studies VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            study.id,
+            actor,
+            request_id,
+            study.pgn,
+            study.start_fen,
+            moves.join(" "),
+            study.result,
+            study.variations,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn insert_event(db: &Connection, id: &str, e: &Event) -> Result<()> {
     let (winner, reason) = match e.outcome {
         None => (None, None),
         Some(Outcome::Draw { reason }) => (None, Some(reason)),
         Some(Outcome::Win { winner, reason }) => (Some(winner), Some(reason)),
     };
     let clock = e.clock.map(|c| c.clock);
-    tx.execute(
+    db.execute(
         "INSERT INTO events VALUES
          (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
@@ -699,7 +733,7 @@ fn read_event(r: &Row<'_>) -> rusqlite::Result<Event> {
 }
 
 /// Every number here is a revision, a count or milliseconds, far below 2^63.
-fn int(n: u64) -> i64 {
+pub(crate) fn int(n: u64) -> i64 {
     i64::try_from(n).expect("the wire limits numbers to 2^53")
 }
 
@@ -741,7 +775,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::{
-        game::{Cause, Change},
+        game::{self, Cause, Change},
         wire::{Command, Mode, Policy, TimeControl},
     };
 
@@ -799,20 +833,21 @@ pub(crate) mod tests {
         event.clock.map(|c| c.clock)
     }
 
-    fn cause(request_id: Option<&str>) -> Cause<'_> {
+    fn cause(request_id: Option<&str>, body: String) -> Cause<'_> {
         Cause {
             actor: Some("me"),
             request_id,
-            body: "{}".to_owned(),
+            body,
             seats: Seats::BOTH,
         }
     }
 
     fn play(m: &mut Match, uci: &str) -> Event {
         let side = m.game().position().side_to_move();
-        let mv = tk_protocol::Command::Play(uci.parse().unwrap());
-        let change = m.apply(side, &Command::Rules(mv)).unwrap();
-        m.next_event(cause(Some(uci)), change)
+        let mv = Command::Rules(tk_protocol::Command::Play(uci.parse().unwrap()));
+        let body = wire::command_payload(m.rev, side, &mv).to_string();
+        let change = m.apply(side, &mv).unwrap();
+        m.next_event(cause(Some(uci), body), change)
     }
 
     /// A database with one match after `e2e4 e7e5`.
@@ -832,7 +867,8 @@ pub(crate) mod tests {
             }),
         };
         let mut m = Match::new("m-1".to_owned(), settings, Duration::ZERO);
-        let first = m.event(cause(None), Change::default());
+        let body = game::creation(&settings, Rating::default());
+        let first = m.event(cause(None, body), Change::default());
         store
             .create_match(
                 ("m-1", "me", "r"),
@@ -890,6 +926,39 @@ pub(crate) mod tests {
         let gap = play(&mut next, "f1c4");
         assert!(store.commit("m-1", &gap, left(&gap), 0).is_err());
         assert_eq!(store.events("m-1", 9).unwrap().len(), 4);
+    }
+
+    /// Half a file would be worse than none: nobody could tell what is missing.
+    #[test]
+    fn loading_fails_as_a_whole() {
+        let folder = Folder::new("load");
+        let (store, m) = filled(&folder.db());
+        let good = store.save("me").unwrap();
+        let first = good.text.lines().nth(1).unwrap();
+        let other = first
+            .replace("m-1", "m-2")
+            .replace(r#""request_id":"r""#, r#""request_id":"q""#);
+        let text = format!("{}{other}\n", good.text);
+        let empty = Folder::new("load-into");
+        let mut there = Store::open(&empty.db()).unwrap();
+        there.sql(
+            "CREATE TEMP TRIGGER stop BEFORE INSERT ON main.events WHEN new.match_id = 'm-2'
+             AND new.rev = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        );
+        assert!(there.load_saved("me", &text).is_err());
+        assert_eq!(there.save("me").unwrap().matches, 0);
+        there.sql("DROP TRIGGER stop");
+        let loaded = there.load_saved("me", &text).unwrap();
+        assert_eq!(loaded.matches.added, ["m-1", "m-2"]);
+        assert_eq!(read(&there).game(), m.game());
+
+        // One that is damaged here is neither saved nor written over.
+        there.sql("UPDATE events SET move = 'e7e6e' WHERE match_id = 'm-1' AND rev = 2");
+        let saved = there.save("me").unwrap();
+        assert_eq!((saved.matches, saved.left_out), (1, 1));
+        let loaded = there.load_saved("me", &text).unwrap();
+        assert_eq!(loaded.matches.different, ["m-1"]);
+        assert_eq!(loaded.matches.known, ["m-2"]);
     }
 
     #[test]

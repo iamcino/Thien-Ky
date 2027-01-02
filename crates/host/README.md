@@ -7,6 +7,7 @@ Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../cont
 | `wire` | Đọc request nghiêm ngặt (key trùng, `1.0`, `-0`, thuộc tính lạ đều bị từ chối), ghi response |
 | `game` | Một ván trong bộ nhớ: luật, đồng hồ, pause, undo; dựng lại ván và receipt từ event |
 | `store` | SQLite: event, trạng thái, đồng hồ và receipt trong một transaction; migration |
+| `saved` | Mọi ván của một người thành một file văn bản, và nạp file đó lại |
 | `service` | Một vòng lặp giữ mọi ván, chạy trong luồng riêng hoặc do người dùng gọi (`Pump`); quyền theo ghế, idempotency, hint, lượt máy |
 | `search` | Chỗ chạy search (`Searches`) và chỗ cắm engine (`Engines`) |
 | `engine` | `TkEngines`: cắm `tk-engine` vào chỗ đó, không tự mở luồng, không tự đọc đồng hồ |
@@ -18,7 +19,7 @@ Muốn tự đưa đồng hồ, chỗ chạy search hay hàm ghi lỗi thì dùn
 
 Nơi không có luồng, như trình duyệt: `Host::without_thread(path, setup)` trả về `Host` và `Pump`.
 - Gọi `pump.run()` sau mỗi request, mỗi search xong, và khi hết số thời gian mà lần gọi trước trả về. Mọi câu trả lời chạy bên trong `run()`. Không gọi thì Host đứng yên, kể cả đồng hồ; lệnh vẫn được xét theo lúc nó đến.
-- Chỉ dùng các hàm trả lời bằng callback: `submit`, `submit_wire`, `submit_seats`, `submit_match_deletion`, `submit_study_deletion`. `handle`, `set_seats` và hai hàm xóa đứng chờ kết quả, nên gọi ở đây sẽ chờ mãi.
+- Chỉ dùng các hàm trả lời bằng callback: `submit`, `submit_wire`, `submit_seats`, `submit_match_deletion`, `submit_study_deletion`, `submit_save`, `submit_load`. `handle`, `set_seats`, hai hàm xóa, `save` và `load` đứng chờ kết quả, nên gọi ở đây sẽ chờ mãi.
 - `Searches::start` giao thế cờ cho nơi khác nghĩ và trả về cách hủy. Kết quả đưa lại qua `Done::found`; `Done` bị bỏ thì tính là search hỏng, nên một search bị mất không làm ván đứng.
 - Đóng: bỏ `Host` rồi gọi `run()` thêm một lần, nó trả `None` khi đã ghi xong và nhả file. Sắp bị tắt mà không kịp đóng thì gọi `pump.save_clocks()` để ghi đồng hồ ngay, rồi vẫn gọi `run()` như thường.
 
@@ -40,7 +41,7 @@ Wire v1 không có lệnh xóa ván hay chia quyền xem, nên hai việc đó l
 - **Hint:** mỗi người một hint mỗi ván, tối đa 4 search cùng lúc, quá thì `busy`. Hint luôn là nước tốt nhất engine tìm được, không theo mức của ván.
 - **Thời gian nghĩ:** máy nghĩ tối đa 5 giây một nước, hint tối đa 1 giây. Ván có đồng hồ thì ít hơn, theo giờ còn lại của bên đến lượt. Các mức dưới Thiên Vương dừng theo số nút nên thường trả lời trong vài chục mili giây; muốn máy trông như đang nghĩ thì UI tự chờ thêm.
 - **Sức máy:** event tạo ván giữ điểm luyện tập của người chơi lúc đó, mỗi event nước máy giữ sức đã dùng (`strength`). `seed` của ván tính từ ID ván. Mở lại Host thì máy đi tiếp từ sức của nước máy mới nhất, **kể cả khi nước đó đã bị undo**: đó là điều Auto đã biết về người chơi, và chỉ dùng cho tới khi máy đọc lại xong ván. Không tắt mở thì máy cũng giữ đúng số đó. Wire v1 không có trường cho các số này.
-- **Điểm luyện tập** của người tạo ván tính lại từ mọi ván đã xong với máy của họ mỗi khi tạo ván với máy, theo thứ tự tạo, như Dịch Trận. Mỗi ván lấy sức trung bình của các nước máy còn trên bàn lúc hết ván; nước đã undo không tính. Xóa ván nào thì ván đó thôi tính. Ván dưới 10 ply không tính. Ván có dùng undo hay hint **vẫn tính**, nên ai thắng nhờ hint sẽ gặp máy mạnh hơn ở ván sau. Mất chừng 45 ms cho 1.000 ván đã xong, mỗi ván 80 ply; Host chung cho nhiều người thì cần cách nhanh hơn.
+- **Điểm luyện tập** của người tạo ván tính lại từ mọi ván đã xong với máy của họ mỗi khi tạo ván với máy, theo thứ tự tạo, như Dịch Trận. Mỗi ván lấy sức trung bình của các nước máy còn trên bàn lúc hết ván; nước đã undo không tính. Xóa ván nào thì ván đó thôi tính; ván có dữ liệu hỏng cũng không tính và không cản việc tạo ván mới. Ván dưới 10 ply không tính. Ván có dùng undo hay hint **vẫn tính**, nên ai thắng nhờ hint sẽ gặp máy mạnh hơn ở ván sau. Mất chừng 45 ms cho 1.000 ván đã xong, mỗi ván 80 ply; Host chung cho nhiều người thì cần cách nhanh hơn.
 - **Bộ nhớ:** mỗi ván đang chơi với máy giữ một engine chừng 35 MB, nhiều nhất 8 ván gần nhất; ván xong hay bị xóa thì bỏ ngay. Quá 8 ván cùng lúc thì engine của ván cũ được dựng lại từ sức đã lưu; khi đó, nếu đồng hồ còn ít giờ, Auto có thể không kịp đọc lại ván và giữ nguyên sức. 64 ván cùng nghĩ một lúc cần chừng 2,3 GB.
 
 Mã lỗi ở những chỗ giao ước để ngỏ:
@@ -57,6 +58,26 @@ Mã lỗi ở những chỗ giao ước để ngỏ:
 
 ## Lưu trữ và rollback
 `events` là lịch sử chỉ thêm; `matches` giữ trạng thái hiện tại. WAL, `synchronous = FULL`. Khi nâng version, Host chạy thử trên bản sao, replay lại mọi ván, giữ bản gốc ở `<file>.v<N>.bak`, rồi mới nâng file thật trong một transaction. Quay lại: đóng Host và đặt file `.bak` về tên cũ. Host cũ từ chối file của Host mới hơn.
+
+### Tải ván ra file và nạp lại
+`save(actor)` trả về mọi ván và study mà người đó tạo, thành một file văn bản: dòng đầu ghi loại file, version và số lượng, rồi mỗi ván một dòng JSON với đủ lịch sử, kể cả ván chưa xong, đồng hồ và sức máy. Nạp vào Host khác thì ván đi tiếp như ở chỗ cũ, điểm luyện tập cũng vậy. `load(actor, text)` ghi các ván đó cho người đang nạp, dù file do ai tải ra.
+
+- **Chỉ thêm, không bao giờ đè hay xóa.** Mỗi ván trong file rơi vào đúng một loại:
+
+| Loại | Ở đây đang có | Việc làm |
+|---|---|---|
+| `added` | Chưa có ván này | Thêm |
+| `continued` | Có, và file đi tiếp từ đúng chỗ đó | Nối phần còn thiếu |
+| `known` | Có, bằng hoặc nhiều hơn file | Không làm gì |
+| `different` | Có, nhưng đã đi hướng khác, hoặc thuộc người khác | Giữ ván đang có, không lấy của file |
+
+- Nạp cả file trong một transaction: lỗi ghi đĩa thì không có gì thay đổi. Nạp lại cùng một file là vô hại.
+- File đã ra ngoài tầm tay của Host, nên mỗi dòng được đọc nghiêm ngặt như wire, rồi **chơi lại từng sự kiện từ đầu** bằng đúng đoạn code mà Host dùng khi chơi thật, kể cả nước đã undo. Kết quả phải giống hệt file: nước đi, undo, claim, đề nghị hòa, pause, kết quả, đồng hồ, và nội dung từng request. Vì vậy ván đã nạp thì gửi lại request cũ nào cũng nhận đúng receipt cũ.
+- Dòng hỏng hay thiếu chỉ mất đúng ván đó và được đếm trong `unreadable`.
+- `save` tự đọc lại từng dòng trước khi trả. Ván không nạp lại được thì không đưa vào file mà đếm trong `left_out`: ván hỏng, hoặc ván có người khác cùng đi. Ván online sau này cần quy ước riêng.
+- File không được ký. Ai sửa file thành một ván khác hợp lệ từ đầu tới cuối thì nạp được, kể cả sức máy. Với ván local và ván với máy thì chỉ người đó tự dối mình; không dùng file này để tính hạng online.
+- Nạp 1.000 ván 80 ply mất chừng hai giây, lúc đó Host không làm việc khác. Mỗi ván như vậy chừng 14 KB.
+- Wire v1 không có lệnh cho hai việc này, nên đây là hàm Rust.
 
 ## Nghiệm thu A1
 Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Máy thật" là `tests/machine.rs` và `tests/process.rs`, chạy với `tk-engine`. Cột "Luồng máy" là `tests/engine_seam.rs`: test tự tay trả nước thay engine, chỉ kiểm cách Host xử lý search, **không** tính là nghiệm thu.
@@ -102,7 +123,7 @@ Chọn bản có giấy phép cho phép phân phối đóng, khóa trong `Cargo.
 Chỉ khi build: `cc`, `find-msvc-tools`, `shlex`, `pkg-config`, `vcpkg` (MIT hoặc Apache-2.0). `Cargo.lock` còn ghi `serde`, `serde_derive`, `syn`, `quote`, `proc-macro2`, `unicode-ident` nhưng không gói nào được build. Khi phát hành cần kèm các thông báo giấy phép MIT.
 
 ## Kiểm
-`tests/pump.rs` chạy Host không luồng, test tự đóng vai trình duyệt và engine; có một test so từng câu trả lời với Host có luồng.
+`tests/pump.rs` chạy Host không luồng, test tự đóng vai trình duyệt và engine; có một test so từng câu trả lời với Host có luồng. `tests/saved.rs` tải ván ra, nạp vào Host khác, rồi sửa hỏng từng giá trị trong file: hoặc bị từ chối, hoặc ván nạp vào phải dùng được trọn vẹn.
 
 ```sh
 cargo test --locked -p tk-host

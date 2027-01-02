@@ -3,6 +3,11 @@
 // client, are the session's; open it through that one.
 /// No answer within this time: nobody knows what became of the request.
 const TIMEOUT = 10_000;
+/// The same for all matches at once. Thousands of them take seconds.
+const TIMEOUT_MATCHES = 300_000;
+/// Nobody plays that much; a file of this size is something else, and reading it
+/// could take all the memory there is.
+const MAX_FILE = 256 * 1024 * 1024;
 /// The download may take as long as it needs on a slow line, but not stand still
 /// for this long.
 const STALLED = 15_000;
@@ -15,7 +20,8 @@ const STALLED = 15_000;
 /// `storage_blocked`: the browser keeps no files for this site;
 /// `storage_full`: there is no room for the first file;
 /// `too_new`: a newer version of the site has written the matches, so reload;
-/// `database`: the stored matches cannot be read.
+/// `database`: the stored matches cannot be read;
+/// `lost`: only without storage: the Host has stopped, and its matches are gone.
 export class HostRefused extends Error {
   constructor(why, notes = []) {
     super(`the Host cannot run here: ${[why, ...notes].join('; ')}`);
@@ -24,18 +30,36 @@ export class HostRefused extends Error {
   }
 }
 
+/// Saving or loading did not happen, and nothing has changed. `why` is one of
+/// `not_saved`: the file is no file of saved matches;
+/// `too_new`: a newer version of the site has saved it, so reload;
+/// `too_large`: no file of saved matches is that large;
+/// `storage_full`: there is no room for what is in it;
+/// `busy`: too much is waiting, so try again;
+/// `database`: the stored matches cannot be read or written.
+export class MatchesRefused extends Error {
+  constructor(why) {
+    super(`the matches cannot be saved or loaded: ${why}`);
+    this.name = 'MatchesRefused';
+    this.why = why;
+  }
+}
+
 /// The `openHost` of a session. `wasm` is the address of tk_host_web.wasm or a
 /// WebAssembly.Module. `onnote` gets what the Host has to say to developers.
+/// With `stored: false` all matches are only in memory: they are gone when the
+/// page is left or reloaded, or when the Host stops. Do that only if the person
+/// has chosen it, and say so for as long as it lasts.
 export const browserHost = (wasm, options = {}) => (actorKey) => BrowserHost.open(wasm, actorKey, options);
 
 class BrowserHost {
-  #module; #actor; #onnote; #worker = null; #ready = null;
-  #waiting = new Map(); #calls = 0; #notes = []; #closing = null; #giveUp = null; #running = false;
+  #module; #actor; #onnote; #stored; #worker = null; #ready = null;
+  #waiting = new Map(); #calls = 0; #notes = []; #closing = null; #giveUp = null; #running = false; #ran = false;
 
-  static async open(wasm, actor, {onnote = (text) => console.warn('tk-host:', text)}) {
-    if (!navigator.storage?.getDirectory) throw new HostRefused('storage_blocked');
+  static async open(wasm, actor, {stored = true, onnote = (text) => console.warn('tk-host:', text)}) {
+    if (stored && !navigator.storage?.getDirectory) throw new HostRefused('storage_blocked');
     const self = new BrowserHost();
-    self.#actor = actor; self.#onnote = onnote;
+    self.#actor = actor; self.#onnote = onnote; self.#stored = stored;
     // The session can close the Host only once it has it.
     const stop = new AbortController(), leave = () => { stop.abort(new HostRefused('left')); self.close(); };
     addEventListener('pagehide', leave);
@@ -53,19 +77,43 @@ class BrowserHost {
   /// One wire v1 request, one answer. Rejects if nobody can know what became of
   /// it: send the very same request again. After a crash that starts the Host
   /// anew, from what it had stored.
-  exchange = async (request) => {
-    const text = JSON.stringify(request);
+  exchange = (request) => this.#ask('message', JSON.stringify(request), TIMEOUT);
+
+  /// `false` if the matches are only in memory.
+  get stored() { return this.#stored; }
+
+  /// Everything this player has created, as a File to keep somewhere else: all
+  /// matches with their whole history, also unfinished ones, and the studies.
+  /// Nothing changes here. `leftOut` counts what nobody could load back.
+  async saveMatches() {
+    const {text, matches, studies, left_out} = checked(await this.#ask('save_matches', '', TIMEOUT_MATCHES));
+    const name = `thien-ky-${new Date().toISOString().slice(0, 10)}.jsonl`;
+    return {file: new File([text], name, {type: 'application/octet-stream'}), matches, studies, leftOut: left_out};
+  }
+
+  /// Takes up what such a file (or Blob) holds. This only ever adds; nothing that
+  /// is here gets replaced or deleted. Returns the IDs in the file by what became
+  /// of them: `{matches, studies, unreadable}`, the first two with `added`,
+  /// `continued` (the file knew how a match here went on), `known` (is here
+  /// already) and `different` (went on otherwise here, which stayed). The snapshot
+  /// of a match that is `continued` is out of date, so ask for it again.
+  async loadMatches(file) {
+    if (file.size > MAX_FILE) throw new MatchesRefused('too_large');
+    return checked(await this.#ask('load_matches', await file.text(), TIMEOUT_MATCHES));
+  }
+
+  async #ask(type, text, patience) {
     if (this.#closing) throw Error('the Host is closed');
     await (this.#ready ?? this.#start());
     if (!this.#worker || this.#closing) throw Error('the Host stopped');
     return new Promise((resolve, reject) => {
       const call = this.#calls = (this.#calls + 1) >>> 0;
-      const timer = setTimeout(() => settle(reject)(Error('no answer in time')), TIMEOUT);
+      const timer = setTimeout(() => settle(reject)(Error('no answer in time')), patience);
       const settle = (how) => (value) => { clearTimeout(timer); this.#waiting.delete(call); how(value); };
       this.#waiting.set(call, {resolve: settle(resolve), reject: settle(reject)});
-      this.#worker.postMessage({type: 'message', call, text});
+      this.#worker.postMessage({type, call, text});
     });
-  };
+  }
 
   /// Ends in good order: what has been sent is done and the clocks are written
   /// up to now. The session calls it when the page is left, too. Takes a second
@@ -90,6 +138,8 @@ class BrowserHost {
   #save = () => this.#worker?.postMessage({type: 'save'});
 
   #start() {
+    // A new Host would know none of the matches and say that they never were.
+    if (!this.#stored && this.#ran) throw new HostRefused('lost');
     this.#notes = [];
     let loaded = false;
     return this.#ready = new Promise((resolve, reject) => {
@@ -105,14 +155,14 @@ class BrowserHost {
       worker.onmessage = ({data}) => {
         const {type, call, text, why} = data;
         if (type === 'loaded') loaded = true;
-        if (type === 'ready') { clearTimeout(timer); this.#running = true; resolve(); }
+        if (type === 'ready') { clearTimeout(timer); this.#running = this.#ran = true; resolve(); }
         if (type === 'answer') this.#waiting.get(call)?.resolve(JSON.parse(text));
         if (type === 'rejected') this.#waiting.get(call)?.reject(TypeError('not a wire v1 request'));
         if (type === 'note') { this.#notes.push(text); this.#onnote(text); }
         if (type === 'refused') gone(new HostRefused(why, this.#notes));
         if (type === 'dead') gone(Error('the Host stopped'));
       };
-      worker.postMessage({type: 'open', module: this.#module, actor: this.#actor});
+      worker.postMessage({type: 'open', module: this.#module, actor: this.#actor, stored: this.#stored});
     });
   }
 
@@ -126,6 +176,11 @@ class BrowserHost {
 
   /// Only for tests: as if the Host had panicked.
   crash() { this.#worker.postMessage({type: 'crash'}); }
+}
+
+function checked(answer) {
+  if (answer.error) throw new MatchesRefused(answer.error);
+  return answer;
 }
 
 /// Gets the program, unless it stands still, the page is left, or what comes is
