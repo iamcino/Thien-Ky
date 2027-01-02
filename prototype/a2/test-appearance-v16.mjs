@@ -10,7 +10,9 @@ const out=path.resolve(process.env.TK_BROWSER_EVIDENCE||"evidence-v16");await fs
 const errors=[];
 const setup=async(w,h,touch=false)=>{const p=await browser.newPage({viewport:{width:w,height:h},hasTouch:touch,isMobile:touch,reducedMotion:"reduce"});p.on("pageerror",e=>errors.push(String(e)));await p.goto(url,{waitUntil:"load"});return p;};
 const visible=(p,s)=>p.locator(s).isVisible(), click=(p,s)=>p.locator(s).click();
-const open=p=>click(p,"#materialsJump"),close=p=>click(p,"#closeAppearance");
+const open=p=>click(p,"#materialsJump");
+const waitRestored=p=>p.waitForFunction(()=>!document.querySelector("#appearanceDialog").open&&(location.hash==="#menu"?document.activeElement.dataset.kind==="settings":document.activeElement.id==="materialsJump"),{},{timeout:5000});
+const close=async p=>{await click(p,"#closeAppearance");await waitRestored(p)};
 const state=p=>p.evaluate(()=>({board:document.querySelector("#boardWrap").dataset.board,piece:document.querySelector("#boardWrap").dataset.piece,contrast:document.querySelector("#boardWrap").dataset.contrast,theme:document.documentElement.dataset.theme,lang:document.documentElement.lang,tilt:document.querySelector("#tilt").value,scene:document.querySelector("#scene").value,clocks:[document.querySelector("#topTime").textContent,document.querySelector("#bottomTime").textContent],history:document.querySelector("#gamePanel .section-header .badge").textContent,selected:document.querySelector(".square[aria-selected=true]")?.dataset.square,targets:document.querySelectorAll(".target").length,orientation:document.querySelector("#fileLabels").textContent}));
 const focus=p=>p.evaluate(()=>document.activeElement.id||document.activeElement.dataset.kind);
 async function screen(p,name){await p.screenshot({path:path.join(out,name+".png"),fullPage:false});}
@@ -35,7 +37,7 @@ try {
    }
    // Tab remains in actual modal; native Escape closes and restores opener.
    for(let n=0;n<19;n++){await p.keyboard.press("Tab");assert(await p.evaluate(()=>document.activeElement.closest("#appearanceDialog")!==null||document.activeElement===document.body));}
-   await p.keyboard.press("Escape");assert(!await visible(p,"#appearanceDialog"));assert.equal(await focus(p),"materialsJump");
+   await p.keyboard.press("Escape");await waitRestored(p);assert(!await visible(p,"#appearanceDialog"));assert.equal(await focus(p),"materialsJump");
    if(lang==="vi"){await open(p);await click(p,"#language");assert.equal(await p.locator("html").getAttribute("lang"),"en");await close(p);}
   }
   console.log("PASS settings dialog VI/EN, viewport",w,h,"board",Math.round((await p.locator("#board").boundingBox()).width));
@@ -53,7 +55,7 @@ try {
  await p.locator("#tilt").selectOption("40");await click(p,"#pieceContrast");await click(p,"#theme");await click(p,"#language");const changed=await state(p);assert.equal(changed.tilt,"40");assert.equal(changed.contrast,"true");assert.equal(changed.theme,"light");assert.equal(changed.lang,"en");
  await close(p);assert.equal(await focus(p),"materialsJump");assert((await state(p)).selected==="e2");await p.reload();
  const reloaded=await state(p);for(const key of ["board","piece","tilt","contrast","theme","lang"])assert.equal(reloaded[key],changed[key]);
- await click(p,'.top-actions a');await p.locator("#menu").waitFor({state:"visible"});assert(!await visible(p,"#materialsJump"));await click(p,'.menu-card[data-kind="settings"]');assert(await visible(p,"#appearanceDialog"));assert(await visible(p,"#menu"));await click(p,"#language");await p.keyboard.press("Escape");assert.equal(await focus(p),"settings");assert(await visible(p,"#menu"));await click(p,'.menu-card[data-kind="settings"]');await click(p,"#resetAppearance");await close(p);const reset=await state(p);assert.equal(reset.board,"artisan");assert.equal(reset.piece,"artisan");assert.equal(reset.tilt,"30");assert.equal(reset.lang,"vi");assert.equal(reset.theme,"dark");
+ await click(p,'.top-actions a');await p.locator("#menu").waitFor({state:"visible"});assert(!await visible(p,"#materialsJump"));await click(p,'.menu-card[data-kind="settings"]');assert(await visible(p,"#appearanceDialog"));assert(await visible(p,"#menu"));await click(p,"#language");await p.keyboard.press("Escape");await waitRestored(p);assert.equal(await focus(p),"settings");assert(await visible(p,"#menu"));await click(p,'.menu-card[data-kind="settings"]');await click(p,"#resetAppearance");await close(p);const reset=await state(p);assert.equal(reset.board,"artisan");assert.equal(reset.piece,"artisan");assert.equal(reset.tilt,"30");assert.equal(reset.lang,"vi");assert.equal(reset.theme,"dark");
  await click(p,'.menu-card[data-kind="quick"]');await p.locator("#match").waitFor({state:"visible"});
  await click(p,"#flipQuick");assert.equal((await state(p)).orientation,"hgfedcba");await click(p,"#flipQuick");
  await p.locator("#scene").selectOption("promotion");await p.locator('.square[data-square="a7"]').focus();await p.keyboard.press("Enter");await p.keyboard.press("ArrowUp");await p.keyboard.press("Enter");assert(await visible(p,"#promotion"));assert.equal(await p.locator("#promotionChoices button").count(),4);await click(p,"#cancelPromotion");
