@@ -13,7 +13,7 @@ V16 / renderer sau này
   ↕ input + immutable presentation snapshot
 MatchClient (match-client.mjs)
   ↕ exchange(request) → Promise<validated response>
- local browser Host adapter của B (chưa có) / native test via tk-host stdio
+ local browser Host adapter của B / native test via tk-host stdio
   ↕ wire v1
  Host → rules, engine, persistence, clock, seats (authoritative)
 ```
@@ -185,3 +185,34 @@ complete callback (a durable commit whose outcome is unknown to the page).
 Both operations must settle, close/reopen must succeed, and the committed
 request must be recovered and sent exactly once. Native Safari BFCache navigation and the real OPFS Host are a separate
 integration gate. Test-only fixture; no gameplay.
+
+## Chơi không lưu / Ephemeral local session
+Sau khi Host hỗ trợ `stored: false`, trang phải để người chơi chọn rõ chế
+độ không lưu (không tự đổi khi IndexedDB/OPFS lỗi), và hiện nhãn **Không lưu**
+suốt ván. Cả factory và session phải dùng cùng mode:
+
+```js
+const session = await openLocalBrowserSession(
+  actorKey, browserHost(wasm, {stored: false}), {stored: false}
+);
+```
+
+Journal RAM riêng, không đọc IndexedDB, localStorage hay Web Locks; Host
+RAM không dùng OPFS. Cùng Host đang sống thì exact retry vẫn phải dùng đúng
+request ID và payload. Không có khôi phục sau reload/crash/đóng trang; session
+cũ bị invalidated khi pagehide kể cả BFCache. Không pair journal RAM với
+Host lưu đĩa, không gọi factory thật lưu đĩa khi chọn RAM. Có thể tải ván
+ra file trước khi rời trang khi adapter có hỗ trợ. Trang thật phải giữ lựa
+chọn mode, không tự mở lại Host RAM khi Host cũ đã mất ván (HostRefused lost).
+
+After import, add the union of `added`, `continued`, and readable `known`
+match IDs to the local game list, deduplicated; never overwrite a divergent
+match. A committed import can lose its reply before the UI writes the list.
+On retry the same IDs become `known`; if the currently open match is in
+that union, re-read its authoritative snapshot before re-enabling input.
+Do not assume the list is the database. Disable mutations during import and
+reconcile/refresh after a lost reply, rather than fabricating a new state.
+
+Node: `node --test clients/web/*.test.mjs`. Memory tests deny access to
+browser storage, check exact retry, mode mismatch and pagehide; no claim of
+actual browser acceptance until Host's nonpersistent adapter lands.
