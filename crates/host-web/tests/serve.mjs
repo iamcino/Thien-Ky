@@ -20,6 +20,7 @@ export const serve = (onreport, isTurn) => new Promise((ready) => {
       let text = ''; for await (const part of request) text += part;
       out.end(); return onreport(JSON.parse(text));
     }
+    if (path.startsWith('/silent/')) return out.end(first({hint: 1, machines: 3}[path.slice(8)], path) ? 'yes' : 'no');
     if (path.startsWith('/turn/')) return out.end(isTurn(path.slice(6)) ? 'yes' : 'no');
     try {
       const kind = kinds[extname(path)];
@@ -34,7 +35,15 @@ export const serve = (onreport, isTurn) => new Promise((ready) => {
 /// was all there is to say, and otherwise the file comes as usual.
 const begin = (out) => out.writeHead(200, {'content-type': 'application/wasm', 'cache-control': 'no-store'});
 const script = (out, text) => out.writeHead(200, {'content-type': 'text/javascript', 'cache-control': 'no-store'}).end(text);
-const SILENT = "onmessage = ({data}) => { if (data.type === 'open') postMessage('ready'); }";
+/// An engine that gets ready and then says nothing, or the real one. Each Worker
+/// asks for itself which of them it is: Safari may get a script only once for
+/// several Workers, so how often that was asked for says nothing.
+const silent = (name) => `const early = [];
+onmessage = (e) => early.push(e);
+const quiet = await (await fetch('/silent/${name}', {cache: 'no-store'})).text() === 'yes';
+if (quiet) onmessage = ({data}) => { if (data.type === 'open') postMessage('ready'); };
+else await import('/crates/host-web/web/engine-worker.mjs');
+for (const e of early) onmessage(e);`;
 const seen = {}, first = (many, of) => (seen[of] = (seen[of] ?? 0) + 1) <= many;
 const troubles = {
   no_answer: () => true,
@@ -61,8 +70,8 @@ const troubles = {
   bad_engine: (out, file) => file === 'engine-worker.mjs' && script(out, "throw Error('as it loads')"),
   dying_engine: (out, file) => file === 'engine-worker.mjs' && script(out, "onmessage = ({data}) => { if (data.type === 'open') postMessage('ready'); else throw Error('as it thinks'); }"),
   // The first engines get ready and then say nothing; those after them are fine.
-  silent_hint: (out, file) => file === 'engine-worker.mjs' && first(1, 'hint') && script(out, SILENT),
-  silent_machines: (out, file) => file === 'engine-worker.mjs' && first(3, 'machines') && script(out, SILENT),
+  silent_hint: (out, file) => file === 'engine-worker.mjs' && script(out, silent('hint')),
+  silent_machines: (out, file) => file === 'engine-worker.mjs' && script(out, silent('machines')),
   lost_worker: (out, file) => file === 'host-worker.mjs' && out.writeHead(404).end(),
 };
 export const PAGE = '/crates/host-web/tests/page.html';
