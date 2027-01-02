@@ -33,7 +33,7 @@ test('matches move to another browser', async () => {
   await on(there, async (h) => {
     const own = await play(h, 1);
     assert.deepEqual(await h.loadMatches(saved.text), {
-      matches: {...NONE, added: [a, b]}, studies: {...NONE, added: [study]}, unreadable: 0,
+      matches: {...NONE, added: [a, b]}, studies: {...NONE, added: [study]}, puzzles: NONE, unreadable: 0,
     });
     assert.deepEqual((await h.read(a)).history.map((ply) => ply.uci), [...MOVES, MOVES[0]]);
     assert.equal((await h.play(b, 2, MOVES[2])).snapshot.rev, 3, 'and it goes on');
@@ -57,7 +57,7 @@ test('it says why a file is not loaded', async () => {
   await on(new Disk(), async (h) => {
     const m = await play(h, 3);
     const {text} = await h.saveMatches();
-    for (const [bad, why] of [['', 'not_saved'], ['1. e4 e5 *', 'not_saved'], ['\0\ud800', 'not_saved'], [text.replace('"version":1', '"version":2'), 'too_new']]) {
+    for (const [bad, why] of [['', 'not_saved'], ['1. e4 e5 *', 'not_saved'], ['\0\ud800', 'not_saved'], [text.replace('"version":1', '"version":3'), 'too_new']]) {
       assert.deepEqual(await h.loadMatches(bad), {error: why});
     }
     assert.equal((await h.loadMatches(text.slice(0, -5))).unreadable, 1, 'half a file');

@@ -87,20 +87,22 @@ class BrowserHost {
   get stored() { return this.#stored; }
 
   /// Everything this player has created, as a File to keep somewhere else: all
-  /// matches with their whole history, also unfinished ones, and the studies.
+  /// matches with their whole history, also unfinished ones, the studies, and the
+  /// puzzles that were opened.
   /// Nothing changes here. `leftOut` counts what nobody could load back.
   async saveMatches() {
-    const {text, matches, studies, left_out} = checked(await this.#ask('save_matches', '', TIMEOUT_MATCHES));
+    const {text, matches, studies, puzzles, left_out} = checked(await this.#ask('save_matches', '', TIMEOUT_MATCHES));
     const name = `thien-ky-${new Date().toISOString().slice(0, 10)}.jsonl`;
-    return {file: new File([text], name, {type: 'application/octet-stream'}), matches, studies, leftOut: left_out};
+    return {file: new File([text], name, {type: 'application/octet-stream'}), matches, studies, puzzles, leftOut: left_out};
   }
 
   /// Takes up what such a file (or Blob) holds. This only ever adds; nothing that
   /// is here gets replaced or deleted. Returns the IDs in the file by what became
-  /// of them: `{matches, studies, unreadable}`, the first two with `added`,
+  /// of them: `{matches, studies, puzzles, unreadable}`, the first three with `added`,
   /// `continued` (the file knew how a match here went on), `known` (is here
   /// already) and `different` (went on otherwise here, which stayed). The snapshot
-  /// of a match that is `continued` is out of date, so ask for it again.
+  /// of a match that is `continued` is out of date, so ask for it again. Puzzles are
+  /// there by the IDs of their matches, which begin with `puz-`.
   async loadMatches(file) {
     if (file.size > MAX_FILE) throw new MatchesRefused('too_large');
     return checked(await this.#ask('load_matches', await file.text(), TIMEOUT_MATCHES));

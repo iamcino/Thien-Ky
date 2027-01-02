@@ -1,13 +1,14 @@
 # tk-host: Host của Thiên Kỳ
 
-Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../contracts/v1/README.md), hỏi `tk-rules` mọi câu về luật và ghi từng revision vào SQLite trước khi trả lời. Chơi với máy ở cả năm mức và xin hint chạy bằng [`tk-engine`](../engine/README.md).
+Nơi duy nhất được thay đổi ván đấu. Host nói [wire v1](../../contracts/v1/README.md) và [cờ thế puzzle-v1](../../contracts/puzzle-v1/README.md), hỏi `tk-rules` mọi câu về luật và ghi từng revision vào SQLite trước khi trả lời. Chơi với máy ở cả năm mức và xin hint chạy bằng [`tk-engine`](../engine/README.md).
 
 | Phần | Việc |
 |---|---|
 | `wire` | Đọc request nghiêm ngặt (key trùng, `1.0`, `-0`, thuộc tính lạ đều bị từ chối), ghi response |
 | `game` | Một ván trong bộ nhớ: luật, đồng hồ, pause, undo; dựng lại ván và receipt từ event |
 | `store` | SQLite: event, trạng thái, đồng hồ và receipt trong một transaction; migration |
-| `saved` | Mọi ván của một người thành một file văn bản, và nạp file đó lại |
+| `saved` | Mọi ván và thế đã mở của một người thành một file văn bản, và nạp file đó lại |
+| `puzzle` | Cờ thế: kho và danh sách, luật của một lượt giải, điểm, bảng trong DB |
 | `service` | Một vòng lặp giữ mọi ván, chạy trong luồng riêng hoặc do người dùng gọi (`Pump`); quyền theo ghế, idempotency, hint, lượt máy |
 | `search` | Chỗ chạy search (`Searches`) và chỗ cắm engine (`Engines`) |
 | `engine` | `TkEngines`: cắm `tk-engine` vào chỗ đó, không tự mở luồng, không tự đọc đồng hồ |
@@ -57,7 +58,7 @@ Mã lỗi ở những chỗ giao ước để ngỏ:
 | Hàng đợi của Host đầy, `current_rev` null; hoặc quá số hint cùng lúc | `busy` |
 
 ## Lưu trữ và rollback
-`events` là lịch sử chỉ thêm; `matches` giữ trạng thái hiện tại. WAL, `synchronous = FULL`. Version hiện tại là 2; bản 2 chỉ thêm ba bảng cho cờ thế, bốn bảng cũ không đổi.
+`events` là lịch sử chỉ thêm; `matches` giữ trạng thái hiện tại. WAL, `synchronous = FULL`. Version hiện tại là 2; bản 2 chỉ thêm ba bảng cho cờ thế, bốn bảng cũ không đổi. `puzzle_events` là lịch sử chỉ thêm của mỗi thế; `puzzles` tóm tắt nó cho danh sách.
 
 **Nâng version** chạy khi mở file của Host cũ:
 1. Chạy thử trên bản sao, rồi giữ bản gốc ở `<file>.v<N>.bak`.
@@ -66,7 +67,7 @@ Mã lỗi ở những chỗ giao ước để ngỏ:
 Ván đã hỏng từ trước thì để nguyên và không cản việc nâng; ván nào trước đó còn đọc được mà sau khi nâng lại không thì dừng. Nơi không có hệ thống file, như trình duyệt, thì đưa `Setup::backup`: Host gọi `begins` trước lần ghi đầu tiên, dồn hết WAL vào file chính, rồi gọi `copy` để nơi kia tự giữ bản sao, lỗi thì chưa có gì thay đổi. Quay lại: đóng Host và đặt file `.bak` về tên cũ. Host cũ từ chối file của Host mới hơn.
 
 ### Tải ván ra file và nạp lại
-`save(actor)` trả về mọi ván và study mà người đó tạo, thành một file văn bản: dòng đầu ghi loại file, version và số lượng, rồi mỗi ván một dòng JSON với đủ lịch sử, kể cả ván chưa xong, đồng hồ và sức máy. Nạp vào Host khác thì ván đi tiếp như ở chỗ cũ, điểm luyện tập cũng vậy. `load(actor, text)` ghi các ván đó cho người đang nạp, dù file do ai tải ra.
+`save(actor)` trả về mọi ván và study mà người đó tạo, và mọi thế đã mở, thành một file văn bản: dòng đầu ghi loại file, version và số lượng, rồi mỗi ván một dòng JSON với đủ lịch sử, kể cả ván chưa xong, đồng hồ và sức máy. Nạp vào Host khác thì ván đi tiếp như ở chỗ cũ, điểm luyện tập cũng vậy. `load(actor, text)` ghi các ván đó cho người đang nạp, dù file do ai tải ra.
 
 - **Chỉ thêm, không bao giờ đè hay xóa.** Mỗi ván trong file rơi vào đúng một loại:
 
@@ -84,6 +85,35 @@ Ván đã hỏng từ trước thì để nguyên và không cản việc nâng;
 - File không được ký. Ai sửa file thành một ván khác hợp lệ từ đầu tới cuối thì nạp được, kể cả sức máy. Với ván local và ván với máy thì chỉ người đó tự dối mình; không dùng file này để tính hạng online.
 - Nạp 1.000 ván 80 ply mất chừng hai giây, lúc đó Host không làm việc khác. Mỗi ván như vậy chừng 14 KB.
 - Wire v1 không có lệnh cho hai việc này, nên đây là hàm Rust.
+
+**Cờ thế trong file.** Mỗi thế đã mở là một dòng: thế nào, mở lúc nào, và mọi lệnh đã được nhận kèm điều Host đã trả, kể cả của các lượt đã bỏ. File có cờ thế mang version 2 và ghi version của kho; không có thì vẫn là version 1 để Host cũ đọc được.
+- Trong file không có điểm. Khi nạp, mỗi lệnh được xét lại từ đầu theo lời giải trong kho, rồi điểm mới tính ra từ đó. Nước, gợi ý hay lời giải không đúng thì cả dòng vào `unreadable`.
+- Bốn loại `added`, `continued`, `known`, `different` như với ván, theo ID `puz-`. Cùng một thế mà mở riêng ở hai nơi là hai lịch sử khác nhau: giữ bản ở đây, không cộng điểm hai lần.
+- Thế không còn trong kho thì không kiểm được, nên khi tải ra nó vào `left_out`, khi nạp thì vào `unreadable`.
+
+## Cờ thế
+Lệnh, điểm và bảng trạng thái theo [giao ước](../../contracts/puzzle-v1/README.md). Kho và lời giải nằm trong [`tk-engine`](../engine/README.md#cờ-thế), nên Host trả lời ngay, không mở search và không cần engine đang chạy. `Setup::puzzles` chọn kho, mặc định là kho kèm engine.
+
+- **Đúng hay sai** là do lời giải trong kho quyết định, nhưng `tk-rules` phải đồng ý: nước phải đúng luật, nước máy đỡ phải đúng luật, và chỉ thế chiếu hết thật mới tính là giải xong. Hai bên không khớp, bản ghi không khớp lời giải, hay lời giải trong kho không đọc được thì trả `unavailable`: không báo sai, không mất lượt, không trừ điểm.
+- **Ghi trước, trả lời sau.** Nước đi, gợi ý, lời giải và lượt mới đều ghi xuống đĩa cùng receipt trong một transaction. Không ghi được thì không đưa gợi ý.
+- **Receipt** dựng lại từ lịch sử, nên phát lại đúng như cũ kể cả khi kho đã đổi. Mỗi lần mở một thế ghi thêm một dòng nhỏ để phát lại receipt `selected`.
+- **Gợi ý** là nước mà lời giải mẫu đi từ thế đó, nên mức `piece` rồi `move` luôn chỉ cùng một quân.
+- **Lời giải đã xem** được giữ nguyên: xin lại thì nhận đúng đường đó, kể cả ở lượt sau.
+- **Danh sách** đọc kho trong bộ nhớ và tiến độ trong một lần đọc DB. Con trỏ trang mang version của kho, thế cuối cùng đã hiện và dấu của bộ lọc cùng người hỏi. `progress_rev` là tổng (`rev` + 1) của mọi thế đã mở, nên không bao giờ giảm.
+- **Thế đã rút khỏi kho**, hoặc cùng ID mà khác thế cờ, số nước hay độ khó: vẫn đọc được, điểm vẫn tính, receipt vẫn phát lại; đi tiếp, gợi ý và lượt mới trả `unavailable`. Mở lại thế mình đã mở thì được, mở lần đầu thì `not_found`.
+- Lệnh của ván thường với ID `puz-` trả `not_applicable`, sau khi đã xét người hỏi, `rev` và ghế. ID đó dành riêng cho cờ thế: file có ván thường mang ID như vậy không nạp được.
+- Điểm cờ thế không dính tới điểm luyện tập, Auto hay hạng online.
+
+| Mục nghiệm thu | Ở đâu | Còn thiếu |
+|---|---|---|
+| P02, P03, P04, P06, P08 | `tests/puzzle.rs`, cả 700 thế | |
+| P05 | `tests/puzzle.rs`, và mọi câu trả lời trong test được so với schema | |
+| P07 | `tests/puzzle.rs`, `puzzle/desk.rs`, `puzzles.test.mjs` | |
+| P09 | `store.rs`, `upgrade.test.mjs`, `chrome.mjs` | Mất điện thật |
+| P10 | `tests/puzzle.rs`, `tests/saved.rs` | |
+| P12 | Toàn bộ test cũ | |
+| P01 | `tk-engine` | |
+| P11 | | UI của Đội A |
 
 ## Nghiệm thu A1
 Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Máy thật" là `tests/machine.rs` và `tests/process.rs`, chạy với `tk-engine`. Cột "Luồng máy" là `tests/engine_seam.rs`: test tự tay trả nước thay engine, chỉ kiểm cách Host xử lý search, **không** tính là nghiệm thu.
@@ -109,7 +139,6 @@ Cột "Host thật" là `tests/acceptance.rs` và `tests/process.rs`. Cột "Má
 | A1-17 | `tk-host` local trên Windows/Linux trong CI | 2 màu × 5 mức qua `tk-host`, đồng hồ thật, trong CI | | Chạy qua UI trên thiết bị thật (Đội A) |
 
 ## Chưa có
-- **Cờ thế** theo [`puzzle-v1`](../../contracts/puzzle-v1/README.md): mới có bảng trong DB, chưa có lệnh.
 - **Đo với người thật:** tỉ lệ người chơi được ở mỗi mức mới đo bằng máy giả lập người, xem README của engine.
 - **Máy hỏng:** wire v1 chưa có trường báo máy không tìm được nước sau ba lần thử; ván khi đó đứng ở lượt máy. Nước máy đến không kèm báo hiệu, UI phải đọc lại trạng thái.
 - **Thử thật:** ngủ/thức máy (đồng hồ hệ thống có thể tính hoặc không tính lúc ngủ tùy hệ điều hành), mất điện, đĩa đầy trên phần cứng thật.
@@ -128,7 +157,7 @@ Chọn bản có giấy phép cho phép phân phối đóng, khóa trong `Cargo.
 Chỉ khi build: `cc`, `find-msvc-tools`, `shlex`, `pkg-config`, `vcpkg` (MIT hoặc Apache-2.0). `Cargo.lock` còn ghi `serde`, `serde_derive`, `syn`, `quote`, `proc-macro2`, `unicode-ident` nhưng không gói nào được build. Khi phát hành cần kèm các thông báo giấy phép MIT.
 
 ## Kiểm
-`tests/pump.rs` chạy Host không luồng, test tự đóng vai trình duyệt và engine; có một test so từng câu trả lời với Host có luồng. `tests/saved.rs` tải ván ra, nạp vào Host khác, rồi sửa hỏng từng giá trị trong file: hoặc bị từ chối, hoặc ván nạp vào phải dùng được trọn vẹn.
+`tests/pump.rs` chạy Host không luồng, test tự đóng vai trình duyệt và engine; có một test so từng câu trả lời với Host có luồng. `tests/saved.rs` tải ván ra, nạp vào Host khác, rồi sửa hỏng từng giá trị trong file: hoặc bị từ chối, hoặc ván nạp vào phải dùng được trọn vẹn. `tests/puzzle.rs` chơi cờ thế qua Host thật với kho thật, và làm điều tương tự với dòng cờ thế trong file.
 
 ```sh
 cargo test --locked -p tk-host

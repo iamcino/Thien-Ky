@@ -26,6 +26,10 @@ use tk_rules::{pgn, Position};
 
 use crate::{
     game::{self, Cause, Change, Match},
+    puzzle::{
+        desk::{self, Desk},
+        Puzzles,
+    },
     saved::{Loaded, Saving},
     search::{Cancel, Done, Engines, Found, Need, Purpose, Searches, Threads},
     store::{Backup, Seats, Store, StoreError, StudyRow},
@@ -102,6 +106,7 @@ pub struct Setup {
     /// older version. With `None` the Host puts a copy beside it, which takes a
     /// file system.
     pub backup: Option<Backup>,
+    pub puzzles: Puzzles,
 }
 
 impl Setup {
@@ -117,6 +122,7 @@ impl Setup {
             searches: engines.map(|e| Arc::new(Threads(e)) as Arc<dyn Searches>),
             log: Box::new(complain),
             backup: None,
+            puzzles: Puzzles::bundled(),
         }
     }
 }
@@ -478,8 +484,9 @@ impl Host {
     }
 
     /// Everything that `actor` has created, as a text to keep somewhere else:
-    /// matches with their whole history, also unfinished ones, and studies.
-    /// Hints, and matches that somebody else created, are not in it.
+    /// matches with their whole history, also unfinished ones, studies, and the
+    /// puzzles that they have opened. Hints in ordinary matches, and matches that
+    /// somebody else created, are not in it.
     pub fn save(&self, actor: &str) -> Result<Saving, StoreError> {
         wait_for(|reply| self.submit_save(actor, reply))
     }
@@ -539,10 +546,17 @@ impl Drop for Host {
 }
 
 pub(crate) struct Refusal {
-    code: ErrorCode,
+    pub(crate) code: ErrorCode,
     rev: Option<u64>,
     /// The wire says only `unavailable`; the operator needs to know why.
     cause: Option<StoreError>,
+}
+
+impl Refusal {
+    /// The same, for a match that stands there.
+    pub(crate) fn at(self, rev: Option<u64>) -> Self {
+        Self { rev, ..self }
+    }
 }
 
 impl From<StoreError> for Refusal {
@@ -554,7 +568,7 @@ impl From<StoreError> for Refusal {
     }
 }
 
-fn refuse(code: ErrorCode, rev: Option<u64>) -> Refusal {
+pub(crate) fn refuse(code: ErrorCode, rev: Option<u64>) -> Refusal {
     Refusal {
         code,
         rev,
@@ -681,6 +695,7 @@ enum Stage<'a> {
 
 struct Worker {
     store: Store,
+    puzzles: Puzzles,
     searches: Option<Arc<dyn Searches>>,
     log: Log,
     inbox: Inbox,
@@ -712,12 +727,14 @@ impl Worker {
         let store = Store::open(path, setup.backup.as_ref())?;
         let (sender, jobs) = mpsc::channel();
         let inbox = Inbox::new(sender, setup.time);
-        let worker = Self::new(store, setup.searches, setup.log, inbox.clone(), jobs);
+        let (searches, log) = (setup.searches, setup.log);
+        let worker = Self::new(store, setup.puzzles, searches, log, inbox.clone(), jobs);
         Ok((inbox, worker))
     }
 
     fn new(
         store: Store,
+        puzzles: Puzzles,
         searches: Option<Arc<dyn Searches>>,
         log: Log,
         inbox: Inbox,
@@ -725,6 +742,7 @@ impl Worker {
     ) -> Self {
         Self {
             store,
+            puzzles,
             searches,
             log,
             inbox,
@@ -966,7 +984,7 @@ impl Worker {
                 // The clocks in the database may be seconds old.
                 let now = self.catch_up();
                 self.checkpoint(now, |_| true);
-                answer(reply, self.store.save(&actor));
+                answer(reply, self.store.save(&actor, &self.puzzles));
             }
             Job::Load { actor, text, reply } => {
                 let result = self.load(&actor, &text);
@@ -1359,7 +1377,7 @@ impl Worker {
     }
 
     fn load(&mut self, actor: &str, text: &str) -> Result<Loaded, StoreError> {
-        let loaded = self.store.load_saved(actor, text)?;
+        let loaded = self.store.load_saved(actor, text, &self.puzzles)?;
         // These are not as this Host remembers them any more.
         for id in &loaded.matches.continued {
             self.drop_turn(id);
@@ -1375,6 +1393,17 @@ impl Worker {
 
     fn call(&mut self, actor: &str, call: Call, reply: Reply, now: Duration) {
         let request_id = call.request_id;
+        if desk::is_for(&call.request) {
+            let mut desk = Desk {
+                store: &mut self.store,
+                puzzles: &self.puzzles,
+                actor,
+                request_id: &request_id,
+            };
+            let result = desk.answer(&call.request);
+            let response = result.unwrap_or_else(|refusal| self.refused(refusal));
+            return answer(reply, response);
+        }
         let mut touched = None;
         let result = match call.request {
             Request::CreateMatch { settings } => self
@@ -1422,6 +1451,12 @@ impl Worker {
             } => self.export(actor, &match_id, expected_rev, now),
             Request::ImportPgn { pgn } => self.import(actor, &request_id, pgn),
             Request::GetStudy { study_id } => self.study(actor, &study_id),
+            // All of these are for puzzles.
+            Request::ListPuzzles { .. }
+            | Request::SelectPuzzle { .. }
+            | Request::PuzzleHint { .. }
+            | Request::PuzzleSolution { .. }
+            | Request::PuzzleRetry { .. } => Err(refuse(ErrorCode::InvalidRequest, None)),
         };
         let response = result.unwrap_or_else(|refusal| self.refused(refusal));
         answer(reply, response);
@@ -1601,10 +1636,8 @@ impl Worker {
             body,
             seats,
         };
-        self.commit(next, cause, change).map_err(|e| Refusal {
-            rev: Some(rev),
-            ..e.into()
-        })
+        let result = self.commit(next, cause, change);
+        result.map_err(|e| Refusal::from(e).at(Some(rev)))
     }
 
     fn snapshot(&mut self, actor: &str, id: &str, now: Duration) -> Result<Response, Refusal> {
@@ -1929,7 +1962,14 @@ mod tests {
             let engines = Arc::new(Silence::default());
             let searches = Setup::new(Some(engines.clone())).searches;
             Self {
-                worker: Worker::new(store, searches, Box::new(complain), inbox, jobs),
+                worker: Worker::new(
+                    store,
+                    Puzzles::bundled(),
+                    searches,
+                    Box::new(complain),
+                    inbox,
+                    jobs,
+                ),
                 engines,
                 time,
                 requests: 0,

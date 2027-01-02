@@ -64,7 +64,7 @@ class Browser {
 const checks = {
   async alone(profile) {
     const b = await Browser.start(profile), p = await b.tab(), results = {};
-    for (const name of ['flow', 'refused', 'whole_match', 'matches', 'upgraded', 'unstored', 'kept', 'flag', 'left']) results[name] = (await p.on(name)) ?? 'ok';
+    for (const name of ['flow', 'refused', 'whole_match', 'matches', 'puzzles', 'upgraded', 'unstored', 'kept', 'flag', 'left']) results[name] = (await p.on(name)) ?? 'ok';
     await b.kill(); return results;
   },
   async machine(profile) { const b = await Browser.start(profile), p = await b.tab(), result = await p.on('machine'); await b.kill(); return result; },

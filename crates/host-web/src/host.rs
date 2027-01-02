@@ -3,7 +3,7 @@ use std::{cell::RefCell, path::Path, sync::Arc, time::Duration};
 
 use rusqlite::{ffi, ErrorCode};
 use serde_json::{json, Value};
-use tk_host::{Backup, Host, Loaded, Pump, Saving, Setup, Sorted, StoreError, Time};
+use tk_host::{Backup, Host, Loaded, Pump, Puzzles, Saving, Setup, Sorted, StoreError, Time};
 
 use crate::{
     files,
@@ -55,6 +55,7 @@ pub extern "C" fn open() -> u32 {
                 })
             }),
         }),
+        puzzles: Puzzles::bundled(),
     };
     match Host::without_thread(Path::new(files::DATABASE), setup) {
         Ok((host, pump)) => {
@@ -131,7 +132,13 @@ fn answer(call: u32, result: Result<Value, StoreError>) {
 }
 
 fn saving(s: Saving) -> Value {
-    json!({"text": s.text, "matches": s.matches, "studies": s.studies, "left_out": s.left_out})
+    json!({
+        "text": s.text,
+        "matches": s.matches,
+        "studies": s.studies,
+        "puzzles": s.puzzles,
+        "left_out": s.left_out,
+    })
 }
 
 fn loaded(l: Loaded) -> Value {
@@ -146,6 +153,7 @@ fn loaded(l: Loaded) -> Value {
     json!({
         "matches": sorted(l.matches),
         "studies": sorted(l.studies),
+        "puzzles": sorted(l.puzzles),
         "unreadable": l.unreadable,
     })
 }

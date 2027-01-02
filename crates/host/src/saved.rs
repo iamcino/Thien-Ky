@@ -1,6 +1,6 @@
-//! Matches and studies as a text that their player can keep somewhere else and
-//! load back. The first line says what the file is and how much it holds; then
-//! comes one line of JSON for each match and each study.
+//! Matches, studies and puzzles as a text that their player can keep somewhere else
+//! and load back. The first line says what the file is and how much it holds; then
+//! comes one line of JSON for each match, each study and each puzzle.
 //!
 //! Such a file has been out of the Host's hands. So every line is read strictly
 //! and played through, and nothing in it can change or remove what is stored.
@@ -13,13 +13,19 @@ use tk_protocol::{Clock, Move, Outcome, Side};
 
 use crate::{
     game::{self, Cause, Change, Match},
+    puzzle::{
+        file::{self, SavedPuzzle},
+        Puzzles,
+    },
     service::{first_seats, judge, machine_declines, machine_plays, study_row},
     store::{self, int, Event, MatchRow, Seats, Store, StoreError, StudyRow},
     wire::{self, ClaimResult, ClockSample, Fields, Settings, MAX_SAFE},
 };
 
 const FORMAT: &str = "thien-ky-saved";
-const VERSION: u64 = 1;
+/// Since the second version there can be puzzles. A file without any is still written
+/// as the first, which older Hosts can read.
+const VERSION: u64 = 2;
 /// Far more than any clock shows, and far from where adding to it could go wrong.
 const MAX_COUNT: u64 = 1 << 40;
 /// No game is this long, and it fits a `usize` everywhere.
@@ -33,8 +39,11 @@ pub struct Saving {
     pub text: String,
     pub matches: usize,
     pub studies: usize,
+    /// Puzzles that were opened, solved or not.
+    pub puzzles: usize,
     /// How many are not in it: nobody could load them back, because they are
-    /// damaged or somebody else has acted in them too.
+    /// damaged, somebody else has acted in them too, or the catalogue has the
+    /// puzzle no more.
     pub left_out: usize,
 }
 
@@ -44,6 +53,8 @@ pub struct Loaded {
     pub matches: Sorted,
     /// A study never changes, so none is ever `continued`.
     pub studies: Sorted,
+    /// By the IDs of their matches, not of the puzzles.
+    pub puzzles: Sorted,
     /// How many were damaged or missing. The others are loaded all the same.
     pub unreadable: u64,
 }
@@ -61,7 +72,7 @@ pub struct Sorted {
     pub different: Vec<String>,
 }
 
-enum Fate {
+pub(crate) enum Fate {
     Added,
     Continued,
     Known,
@@ -95,17 +106,18 @@ struct SavedStudy {
 enum Saved {
     Match(SavedMatch),
     Study(SavedStudy),
+    Puzzle(Box<SavedPuzzle>),
 }
 
 impl Store {
     /// Everything that `actor` has created, as last written.
-    pub fn save(&self, actor: &str) -> Result<Saving, StoreError> {
+    pub fn save(&self, actor: &str, puzzles: &Puzzles) -> Result<Saving, StoreError> {
         let mut lines = String::new();
-        let mut counts = [0, 0, 0];
+        let mut counts = [0, 0, 0, 0];
         // What does not come back from its line as it was would be lost in the file.
         let mut put = |kind: usize, line: Option<String>| {
-            let good = line.filter(|line| read(line, actor).is_some());
-            counts[if good.is_some() { kind } else { 2 }] += 1;
+            let good = line.filter(|line| read(line, actor, Some(puzzles)).is_some());
+            counts[if good.is_some() { kind } else { 3 }] += 1;
             if let Some(line) = good {
                 lines.push_str(&line);
                 lines.push('\n');
@@ -138,28 +150,47 @@ impl Store {
         for study in studies {
             put(1, Some(study?.to_string()));
         }
-        let [matches, studies, left_out] = counts;
-        let first = json!({
-            "format": FORMAT, "version": VERSION, "matches": matches, "studies": studies,
+        let mut query = self
+            .0
+            .prepare("SELECT id FROM puzzles WHERE actor = ?1 ORDER BY rowid")?;
+        let ids = query.query_map([actor], |r| r.get::<_, String>(0))?;
+        for id in ids {
+            put(2, file::write(&self.0, &id?).ok().flatten());
+        }
+        let [matches, studies, opened, left_out] = counts;
+        let mut first = json!({
+            "format": FORMAT, "version": 1, "matches": matches, "studies": studies,
         });
+        if opened > 0 {
+            first["version"] = json!(VERSION);
+            first["puzzles"] = json!(opened);
+            first["catalog"] = json!(puzzles.version());
+        }
         Ok(Saving {
             text: format!("{first}\n{lines}"),
             matches,
             studies,
+            puzzles: opened,
             left_out,
         })
     }
 
     /// Adds what is missing here, for `actor`, in one transaction.
-    pub fn load_saved(&mut self, actor: &str, text: &str) -> Result<Loaded, StoreError> {
+    pub fn load_saved(
+        &mut self,
+        actor: &str,
+        text: &str,
+        puzzles: &Puzzles,
+    ) -> Result<Loaded, StoreError> {
         let mut lines = text.lines();
-        let promised = read_first(lines.next().unwrap_or_default())?;
+        let (promised, version) = read_first(lines.next().unwrap_or_default())?;
+        let puzzles = (version >= 2).then_some(puzzles);
         let tx = self.0.transaction()?;
         let mut loaded = Loaded::default();
         let mut seen = 0;
         for line in lines.filter(|line| !line.trim().is_empty()) {
             seen += 1;
-            match read(line, actor) {
+            match read(line, actor, puzzles) {
                 Some(Saved::Match(m)) => {
                     let fate = load_match(&tx, actor, &m)?;
                     loaded.matches.put(m.id, fate);
@@ -167,6 +198,10 @@ impl Store {
                 Some(Saved::Study(s)) => {
                     let fate = load_study(&tx, actor, &s)?;
                     loaded.studies.put(s.row.id, fate);
+                }
+                Some(Saved::Puzzle(p)) => {
+                    let fate = file::load(&tx, actor, &p)?;
+                    loaded.puzzles.put(p.id().to_owned(), fate);
                 }
                 None => loaded.unreadable += 1,
             }
@@ -328,33 +363,43 @@ fn write_event(e: &Event) -> Value {
     Value::Object(out)
 }
 
-/// How many lines should follow.
-fn read_first(line: &str) -> Result<u64, StoreError> {
+/// How many lines should follow, and the version.
+fn read_first(line: &str) -> Result<(u64, u64), StoreError> {
     let first = wire::strict::parse(line.as_bytes()).and_then(Fields::of);
     let mut f = first.ok_or(StoreError::NotSaved)?;
     if f.text("format").as_deref() != Some(FORMAT) {
         return Err(StoreError::NotSaved);
     }
     // Whatever a newer version says besides, it has to say that it is newer.
-    match f.uint("version", MAX_SAFE) {
-        Some(VERSION) => {}
+    let version = match f.uint("version", MAX_SAFE) {
+        Some(version @ 1..=VERSION) => version,
         Some(version) if version > VERSION => return Err(StoreError::SavedByNewer),
         _ => return Err(StoreError::NotSaved),
-    }
+    };
     let count = f
         .uint("matches", MAX_COUNT)
         .zip(f.uint("studies", MAX_COUNT));
     let (matches, studies) = count.ok_or(StoreError::NotSaved)?;
+    let mut puzzles = 0;
+    if version >= 2 {
+        let count = f.uint("puzzles", MAX_COUNT).zip(f.id("catalog"));
+        puzzles = count.ok_or(StoreError::NotSaved)?.0;
+    }
     f.end().ok_or(StoreError::NotSaved)?;
-    Ok(matches + studies)
+    Ok((matches + studies + puzzles, version))
 }
 
-fn read(line: &str, actor: &str) -> Option<Saved> {
+/// Without `puzzles` there cannot be any.
+fn read(line: &str, actor: &str, puzzles: Option<&Puzzles>) -> Option<Saved> {
     let mut line = Fields::of(wire::strict::parse(line.as_bytes())?)?;
     let saved = if let Some(mut f) = line.object("match") {
         let m = read_match(&mut f, actor)?;
         f.end()?;
         Saved::Match(m)
+    } else if let Some(mut f) = line.object("puzzle") {
+        let p = file::read(&mut f, puzzles?)?;
+        f.end()?;
+        Saved::Puzzle(Box::new(p))
     } else {
         let mut f = line.object("study")?;
         let id = f.id("id")?;
@@ -368,7 +413,7 @@ fn read(line: &str, actor: &str) -> Option<Saved> {
 }
 
 fn read_match(f: &mut Fields, actor: &str) -> Option<SavedMatch> {
-    let id = f.id("id")?;
+    let id = f.id("id").filter(|id| !id.starts_with(wire::ATTEMPT))?;
     let request_id = f.id("request_id")?;
     let settings = wire::settings_from(f.take("settings")?)?;
     let left = match f.take("left")? {
