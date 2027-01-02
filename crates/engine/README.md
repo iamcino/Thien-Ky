@@ -1,6 +1,6 @@
 # tk-engine: engine cờ vua của Thiên Kỳ
 
-Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy hoàn toàn từ `tk-rules`. Đánh giá viết tay, tìm kiếm alpha-beta, năm mức chơi và phong cách riêng khi đánh với người. Có kho khai cuộc tự dựng. Chưa có NNUE. [`tk-host`](../host/README.md) dùng engine này để chơi với người và cho hint.
+Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy hoàn toàn từ `tk-rules`. Đánh giá viết tay, tìm kiếm alpha-beta, năm mức chơi và phong cách riêng khi đánh với người. Có kho khai cuộc tự dựng và kho cờ thế. Chưa có NNUE. [`tk-host`](../host/README.md) dùng engine này để chơi với người và cho hint.
 
 | Phần | Việc |
 |---|---|
@@ -10,6 +10,7 @@ Rust thuần, chạy CPU, không mạng, không tệp trọng số. Luật lấy
 | `Level`, `Rating`, `Strength` | Năm mức, điểm luyện tập của người chơi, sức của máy |
 | `Style` | Chọn nước khó đáp trong các nước gần ngang nhau |
 | `Book` | Kho khai cuộc tự dựng, chỉ `Machine` dùng |
+| `puzzle` | Cờ thế: kho thế chiếu hết, bộ giải, phép kiểm. Chưa có Host nào gọi |
 | `Judge` | Đọc mỗi nước của người chơi mất bao nhiêu điểm |
 | `review` | Chấm từng nước của một ván đã xong: mất bao nhiêu, xếp loại, chỗ lỡ chiếu hết, bước ngoặt, chất lượng theo giai đoạn |
 | `Clock::share` | Chia đồng hồ cho một nước |
@@ -121,6 +122,34 @@ Thang sức: 400 điểm là chừng mười ván thắng một ván thua khi m�
 - **Hủy** thì trả `Cancelled`, không trả nửa bản chấm. Hạn theo giờ mà không có đồng hồ thì trả `Unavailable`.
 - Ván đưa vào phải là ván đã được Host xác nhận là xong. Điểm ở đây không phải kết quả ván.
 
+## Cờ thế
+Bên đến lượt chiếu hết trong N nước của mình, N từ 2 tới 5, và không nhanh hơn được. Theo giao ước [`puzzle-v1`](../../contracts/puzzle-v1/README.md). Nguồn, cách chọn và số thế ở [`puzzles/README.md`](puzzles/README.md).
+
+Mỗi thế mang sẵn cả lời giải: mọi cách đỡ, và ở mọi chỗ máy có thể đưa người giải tới thì có **mọi** nước còn kịp chiếu hết. Vì vậy biết ngay nước vừa đi đúng hay sai, máy đỡ nước nào và gợi ý nước nào, không phải tìm.
+
+```rust
+let puzzle = &Puzzle::bundled()[0];              // fen, moves, difficulty, source, id()
+let solution = puzzle.solution().unwrap();       // đọc khi cần
+solution.stand(&played);                         // Some(Solve { moves }, Reply, Solved, Missed) hay None
+solution.reply(&played);                         // nước máy đỡ
+solution.answers(&played);                       // mọi nước đúng, để gợi ý
+solution.line();                                 // một lời giải mẫu, đủ 2N−1 ply
+```
+
+- `played` là các nước của cả hai bên từ thế gốc. Nước đúng luật mà không kịp chiếu hết thì `stand` trả `Missed`. Nước trái luật cũng ra `Missed`, nên Host phải hỏi `tk-rules` trước.
+- **`stand` trả `None`** khi `played` không khớp với lời giải: có nước sau khi bài đã xong, hay nước đỡ không phải nước của `reply`. Đó là lỗi dữ liệu, không phải người giải đi sai. Host trả `unavailable`, không ghi lượt sai và không trừ điểm. `puzzle.solution()` trả `None` thì cũng vậy.
+- **Gợi ý chỉ đưa ra một thứ:** ô của một quân, hoặc một nước, lấy từ nước đầu trong `answers`. Không gửi cả danh sách `answers` ra ngoài Host.
+- Máy luôn chọn cách đỡ kéo dài nhất; nhiều cách bằng nhau thì lấy nước đứng trước theo thứ tự chữ của UCI.
+- `answers`, `line` và `source.lichess` là đáp án. Chỉ đưa ra khi người chơi xin.
+- `id()` tính từ quân trên bàn, bên đi, quyền nhập thành và ô en passant bắt được thật. Không lộ nguồn, và không đổi khi kho thêm bớt thế.
+
+**Chứng minh thế nào**
+- `Forcer` thử mọi nước của bên giải và mọi cách đỡ, không dùng điểm, không cắt nhánh. Thế đã gặp được so trọn vẹn chứ không chỉ so mã băm, nên "không có đường nhanh hơn" là chắc chắn. Hết ngân sách thì nói là hết, và thế đó bị bỏ.
+- `check` đi lại toàn bộ lời giải chỉ bằng `tk-rules`, không biết gì về bộ giải: nước nào cũng đúng luật, đủ mọi cách đỡ, không có chỗ nào hòa hay claim hòa được, và nhánh nào cũng kết thúc bằng chiếu hết trong N nước.
+- `check` không thấy được đường nhanh hơn hay nước đúng bị sót. Cái đó do `examples/puzzles.rs check` giải lại từ đầu, và test so thế hai nước với một bộ giải viết riêng.
+
+**Độ khó** là engine cần bao nhiêu nút để ra đúng đáp án. `rate` cho engine tìm riêng với 1.000 nút, rồi với 10.000 nút: ra trong 1.000 nút và thế không quá 3 nước là Dễ, ra trong 10.000 nút là Vừa, còn lại là Khó. Ra đúng đáp án nghĩa là nước đầu nằm trong lời giải **và** chiếu hết không dài hơn số nước của bài; thấy chiếu hết bằng nước khác hay dài hơn thì không tính. Vòng tìm còn dở khi hết nút được tính như nhau ở cả hai mốc. Chưa đo với người thật. Độ khó ghi trong tệp; thế đã phát hành thì không đo lại, vì người chơi đã có điểm theo nó. [`puzzles/released.txt`](puzzles/released.txt) giữ mã, số nước, độ khó và bộ đếm của từng thế đã phát hành, và có test so với kho.
+
 ## Chạy trên Web
 Cho `wasm32-unknown-unknown` trong trình duyệt, nơi không có đồng hồ hệ thống và không có luồng. Cách tìm không đổi: cùng số nút thì phải ra cùng nước và cùng điểm như bản native, và bài kiểm ở dưới so đúng điều đó.
 
@@ -153,8 +182,9 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 | `trap.rs`, `weave.rs` | `style.rs`, `sight.rs` | Mang cách làm và các con số ban đầu; phần nhìn bàn cờ viết mới. Hai kỹ năng ngồi sang ghế đối phương bên đó đang tắt nên chưa mang |
 | `path.rs` | chưa có | Bên đó đang tắt; để sau |
 | `gentle.rs`, `level.rs` | `strength.rs`, `level.rs`, `judge.rs` | Mang cách làm; thang sức đo lại, nước nhìn vội bị giới hạn chặt hơn, Auto trong ván viết mới |
-| `review.rs`, `scoring.rs` | `review.rs`, `scoring.rs` | Mang cách chấm; mốc điểm đặt lại cho cờ vua. Chưa có giao ước để UI gọi, và phần điểm Giải thế chờ cờ thế |
-| `puzzle/`, `known.rs`, `tactics.rs`, `bin/puzzle.rs` | chưa có | Sau; cờ thế chờ giao ước riêng. Kho thế cờ tướng không dùng được |
+| `review.rs`, `scoring.rs` | `review.rs`, `scoring.rs` | Mang cách chấm; mốc điểm đặt lại cho cờ vua. Chưa có giao ước để UI gọi, và phần điểm Giải thế là việc của Host theo giao ước cờ thế |
+| `puzzle/`, `bin/puzzle.rs` | `puzzle/`, `examples/puzzles.rs` | Mang cách dựng, cách chứng minh và dạng tệp gọn; bộ giải, phép kiểm viết lại cho cờ vua. Khác: mục tiêu có số nước, có mọi nước đúng chứ không chỉ một. Không mang thế nào của cờ tướng. Thế hòa để sau |
+| `known.rs`, `tactics.rs` | chưa có | Sau |
 | `plan.rs`, `tools/teach/src/plan.rs` | `book.rs`, `examples/book.rs` | Mang cách dựng và cách bốc nước. Kho dựng mới hoàn toàn cho cờ vua. Khác: giữ bằng nước đi chứ không bằng mã thế, dựng lại ra đúng từng byte, có lượt kiểm cuối, máy yếu chỉ nhớ một phần |
 | `shapes.rs` | chưa có | Sau, cần ván tự đấu để học |
 | `net.rs`, `learn/`, `bin/trainer.rs` | chưa có | Sau, cần dữ liệu cờ vua có quyền dùng |
@@ -166,6 +196,7 @@ Theo ý Cino, cách tìm mang từ engine Dịch Trận (cùng chủ) ở commit
 cargo test --locked -p tk-engine -p tk-uci
 cargo test --locked --release -p tk-engine -- --ignored
 cargo run --locked --release -p tk-engine --example bench
+cargo run --locked --release -p tk-engine --example puzzles -- check crates/engine/puzzles/puzzles.txt
 cargo run --locked --release -p tk-uci --example arena -- BẢN_A BẢN_B pairs=200 nodes=20000
 ```
 Tìm kiếm tắt hết cắt tỉa được so với minimax viết riêng trong test. Chiếu hết ngắn được so với bộ giải thử mọi nước.
