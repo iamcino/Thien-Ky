@@ -70,5 +70,29 @@
       768,
       768
     ]
+  },
+  "artisan-light.jpg": {
+    "bytes": 34408,
+    "sha256": "d58b86bf6c8d740d909ed869a805ff0ed27fa515ed9851664ee021b202ca8016",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "artisan-dark.jpg": {
+    "bytes": 29233,
+    "sha256": "4c7581438ecfdb7c5d36693028b358d0bb04d0623e1fce5b02accab753a1f2af",
+    "size": [
+      768,
+      768
+    ]
+  },
+  "artisan-frame.jpg": {
+    "bytes": 42488,
+    "sha256": "0a031e6cc8fb09f7c81a14d99a3cdcf6319fd92b74108c52d4b577bb242f5098",
+    "size": [
+      768,
+      768
+    ]
   }
 }

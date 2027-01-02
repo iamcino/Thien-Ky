@@ -46,14 +46,14 @@ try {
  await p.locator('.square[data-square="e2"]').focus();await p.keyboard.press("Enter");
  assert.equal((await state(p)).selected,"e2");await open(p);
  const initial=await state(p);
- for(const b of ["wood","marble","slate"])for(const piece of ["boxwood","porcelain","metal","stone"]){
+ for(const b of ["artisan","wood","marble","slate"])for(const piece of ["artisan","boxwood","porcelain","metal","stone"]){
    await click(p,'#boards [data-value="'+b+'"]');await click(p,'#pieces [data-value="'+piece+'"]');
    const s=await state(p);assert.equal(s.board,b);assert.equal(s.piece,piece);assert.equal(s.selected,"e2");assert.equal(s.targets,2);assert.deepEqual(s.clocks,initial.clocks);assert.equal(s.history,"0");
  }
  await p.locator("#tilt").selectOption("40");await click(p,"#pieceContrast");await click(p,"#theme");await click(p,"#language");const changed=await state(p);assert.equal(changed.tilt,"40");assert.equal(changed.contrast,"true");assert.equal(changed.theme,"light");assert.equal(changed.lang,"en");
  await close(p);assert.equal(await focus(p),"materialsJump");assert((await state(p)).selected==="e2");await p.reload();
  const reloaded=await state(p);for(const key of ["board","piece","tilt","contrast","theme","lang"])assert.equal(reloaded[key],changed[key]);
- await click(p,'.top-actions a');await p.locator("#menu").waitFor({state:"visible"});assert(!await visible(p,"#materialsJump"));await click(p,'.menu-card[data-kind="settings"]');assert(await visible(p,"#appearanceDialog"));assert(await visible(p,"#menu"));await click(p,"#language");await p.keyboard.press("Escape");assert.equal(await focus(p),"settings");assert(await visible(p,"#menu"));await click(p,'.menu-card[data-kind="settings"]');await click(p,"#resetAppearance");await close(p);const reset=await state(p);assert.equal(reset.board,"wood");assert.equal(reset.piece,"boxwood");assert.equal(reset.tilt,"30");assert.equal(reset.lang,"vi");assert.equal(reset.theme,"dark");
+ await click(p,'.top-actions a');await p.locator("#menu").waitFor({state:"visible"});assert(!await visible(p,"#materialsJump"));await click(p,'.menu-card[data-kind="settings"]');assert(await visible(p,"#appearanceDialog"));assert(await visible(p,"#menu"));await click(p,"#language");await p.keyboard.press("Escape");assert.equal(await focus(p),"settings");assert(await visible(p,"#menu"));await click(p,'.menu-card[data-kind="settings"]');await click(p,"#resetAppearance");await close(p);const reset=await state(p);assert.equal(reset.board,"artisan");assert.equal(reset.piece,"artisan");assert.equal(reset.tilt,"30");assert.equal(reset.lang,"vi");assert.equal(reset.theme,"dark");
  await click(p,'.menu-card[data-kind="quick"]');await p.locator("#match").waitFor({state:"visible"});
  await click(p,"#flipQuick");assert.equal((await state(p)).orientation,"hgfedcba");await click(p,"#flipQuick");
  await p.locator("#scene").selectOption("promotion");await p.locator('.square[data-square="a7"]').focus();await p.keyboard.press("Enter");await p.keyboard.press("ArrowUp");await p.keyboard.press("Enter");assert(await visible(p,"#promotion"));assert.equal(await p.locator("#promotionChoices button").count(),4);await click(p,"#cancelPromotion");
@@ -61,7 +61,7 @@ try {
  const center=s=>p.evaluate(s=>{const e=document.querySelector('[data-square="'+s+'"]'),r=e.getBoundingClientRect();return{x:r.left+r.width*parseFloat(e.style.getPropertyValue("--center-x"))/100,y:r.top+r.height*parseFloat(e.style.getPropertyValue("--center-y"))/100}},s);
  const a=await center("e2"),z=await center("e4");await p.mouse.move(a.x,a.y);await p.mouse.down();await p.mouse.move(a.x,a.y-10,{steps:2});await p.mouse.move(z.x,z.y,{steps:10});await p.mouse.move(z.x+1,z.y);await p.mouse.up();assert.match(await p.locator("#selection").textContent(),/e2e4/);
  assert.equal((await state(p)).history,"0");
- console.log("PASS material 12 combos, applied tilt/contrast/theme/language, persistence/reset, selection retained, menu route and rebuilt opener, flip, promotion and native drag");
+ console.log("PASS material 20 combos, applied tilt/contrast/theme/language, persistence/reset, selection retained, menu route and rebuilt opener, flip, promotion and native drag");
  await p.close();
  const mobile=await setup(390,844,true);await mobile.locator("#gamePanelToggle").tap();assert(await visible(mobile,"#gamePanel"));await mobile.locator("#scene").selectOption("castle");await mobile.locator("#closeGamePanel").tap();assert.equal(await focus(mobile),"gamePanelToggle");await mobile.evaluate(()=>scrollTo(0,0));await mobile.locator("#materialsJump").tap();await mobile.locator("#pieceContrast").tap();await mobile.locator("#closeAppearance").tap();
  const tapCoord=async s=>{const c=await mobile.evaluate(s=>{const e=document.querySelector('[data-square="'+s+'"]'),r=e.getBoundingClientRect();return{x:r.left+r.width*parseFloat(e.style.getPropertyValue("--center-x"))/100,y:r.top+r.height*parseFloat(e.style.getPropertyValue("--center-y"))/100}},s);await mobile.touchscreen.tap(c.x,c.y)};

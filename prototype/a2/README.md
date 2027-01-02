@@ -1,8 +1,16 @@
-# A2 · Thiên Kỳ / Celestial Chess · V16 (appearance menu correction)
+# A2 · Thiên Kỳ / Celestial Chess · V17 (Artisan / Bob)
 
 Xem [REVISION-FINE.md](REVISION-FINE.md) cho mesh mịn mới. [REVISION-25D.md](REVISION-25D.md) là bối cảnh của bản trước; renderer hiện dùng render-fine.py.
 
 **Mẫu duyệt hình, chưa phải app/renderer native.** Mở `index.html` tại máy, không cần server, mạng, build, npm hay game engine. Tất cả ô, gợi ý, trạng thái, thời gian và dấu kết quả chỉ là fixture A2 (5 cảnh). Xem HANDOFF-A2-A3.vi-en.md và CHECKS-v16.md cho tình trạng mới nhất. Không có Host, DB, tự đi máy, kiểm luật, điểm, nhạc, gửi lệnh hoặc phát hành. Logo mở menu; trạng thái mẫu vẫn giữ.
+
+## V17 — Artisan / Bob (Cino duyệt ngày 02/01/2027)
+
+- Cino chốt mẫu HD ngà–đen nhám, đế đồng, bàn da/walnut; sau đó duyệt Mã đã bỏ các mặt vát thừa. Bộ mới mặc định cho cài đặt mới/reset, giữ tất cả lựa chọn V16 và tùy chọn đã lưu trước đó. 4 vật liệu bàn × 5 vật liệu quân = 20 phối độc lập trong menu Giao diện riêng.
+- Bob v2.0 (MIT) dựng model gốc, offline. 6 loại quân × 2 màu × 2 góc = 24 WebP lossless mới. Mã dùng loft đường cong, tiết diện bo tròn và mắt/mũi khía, không ghép miếng chêm. Bàn da ngà–than có viền walnut/đồng; 3 atlas gốc mới. Không dùng model, logo hoặc ảnh của Maztermind; chỉ tham khảo tinh thần vật liệu từ [Luxury và Tournament](https://www.maztermind.vn/collections/bo-co-nghe-thuat-artisan-chess-sets).
+- Gốc mesh (0,0,0) được đo bằng marker Bob trên mặt bàn, đưa vào điểm 140/280, 328/406 của mọi sprite. 30° giữ đường kính đế ≈ 0,679 ô; 40° thu toàn bộ bộ quân đồng đều còn 73% để đầu Vua/Hậu không che tâm ô hàng kế. Không đổi hình học từng quân, hitbox, projector hay wire. 24 silhouette masks mới; bóng và chuyển động tách rời như V16.
+- `python artisan/generate.py --bob /path/to/bob` (Bob v2.0, verified Linux no-AVX SHA-256 `6e789c5bfa39ce35ead693ddeea95f5c0b38cc1b4e41e593732522cfd21db385`); `python generate-board-textures.py`; `python test-runtime-assets.py`. Bob executable không đóng gói, không thêm dependency runtime. Xem `artisan/models.pipe`, `artisan/manifest.json`, `artisan-assets.js` và `artisan/BOB-LICENSE.txt`.
+- EN: V17 adds the approved Artisan look as the fresh/reset appearance, preserving all previous V16 palettes and valid saved selections. A rounded, recessed-detail knight replaces the rough beveled extrusion. Bob is a build-time tool only; the production Web path remains local sprites + projected cells. A3 can reuse these same assets; this branch is still the interaction fixture, not a connected playable match or release.
 
 ## V16 — giao diện riêng / separate Appearance menu
 

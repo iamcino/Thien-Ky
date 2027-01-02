@@ -63,6 +63,11 @@ seams=np.exp(-np.abs(np.sin(cleavage))*19)*np.maximum(0,field(rng,8,8))
 mineral=(np.maximum(crumb-1.25,0)*4 -np.maximum(-crumb-1.15,0)*3)
 slate=cloud+2*layers+mineral-5*seams
 paths += [paint("slate-light","#bdc0b6",slate*.8,(.87,1,.91)),paint("slate-dark","#48534f",slate,(.78,1,.89)),paint("slate-frame","#4d5753",slate*.88,(.83,1,.94))]
+# Artisan: understated mineral-coloured microfiber and walnut frame.
+# Original procedural maps; tile noise is deliberately low-contrast.
+rng=np.random.default_rng(721)
+leather=1.5*field(rng,180,180)+.6*field(rng,350,350)+.4*field(rng,28,28)
+paths += [paint("artisan-light","#c9c0ae",leather,(1,.98,.92)),paint("artisan-dark","#494746",leather*.8,(1,.98,.95)),paint("artisan-frame","#6c4830",wood*1.1,(1,.84,.65))]
 manifest={p.name:{"bytes":p.stat().st_size,"sha256":sha256(p.read_bytes()).hexdigest(),"size":[N,N]} for p in paths}
 (out/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
 print("Rendered",len(paths),"original maps,",sum(p.stat().st_size for p in paths),"bytes")

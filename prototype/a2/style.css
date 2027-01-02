@@ -611,3 +611,10 @@ fieldset p{grid-column:1/-1;margin:0!important}dialog #resultSelect{width:100%;m
  .appearance-grid{grid-template-columns:1fr;gap:8px}
  .appearance-grid .panel{padding:8px}
 }
+
+/* Artisan: the approved matte mineral + satin-brass set. Keep the V16
+   projection, coordinate labels and independent board/piece preferences. */
+.board-wrap[data-board="artisan"] .board{box-shadow:none;}
+.board-wrap[data-board="artisan"] .board::before{content:"";position:absolute;inset:-2px;clip-path:polygon(3.5% 0,96.5% 0,100% 100%,0 100%);background:linear-gradient(135deg,#e4c788,#96703a 50%,#d3ae67);pointer-events:none;z-index:0;}
+.board-wrap[data-board="artisan"] .ranks,.board-wrap[data-board="artisan"] .files{color:#fff3dc;}
+.swatch.artisan{background:linear-gradient(90deg,#c9c0ae 0 49%,#b89050 49% 52%,#494746 52%);}

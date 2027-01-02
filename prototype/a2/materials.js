@@ -3,11 +3,13 @@
    shell tokens; it does not supply these chess shapes or textures. */
 (function(root){
 const boards={
+ artisan:{light:"#c9c0ae",dark:"#494746",frame:"#6c4830",edge:"#2c1b12",highlight:"#b68b48"},
  wood:{light:"#d9b785",dark:"#8c684d",frame:"#4e3122",edge:"#25170f",highlight:"#b38758"},
  marble:{light:"#dfddd1",dark:"#647e72",frame:"#949e92",edge:"#40554e",highlight:"#e8eadf"},
  slate:{light:"#bdc0b6",dark:"#48534f",frame:"#4d5753",edge:"#202927",highlight:"#909b94"}
 };
 const pieces={
+ artisan:{white:["#e4d9c2","#d4c8b2","#b1a48f","#55472f"],black:["#757170","#302e2d","#171617","#e4d9c2"],lift:3,decay:200},
  boxwood:{white:["#f6e1ba","#d0aa71","#8e603a","#493020"],black:["#a4805d","#5b3f2d","#241b17","#e5c8a5"],lift:4,decay:160},
  porcelain:{white:["#fffdf2","#e0e4dc","#8f9c99","#374743"],black:["#7d8e89","#263531","#0d1718","#dce1d9"],lift:4,decay:160},
  metal:{white:["#ffffff","#afb7bb","#4f595d","#30383d"],black:["#ffd991","#b1743d","#573b25","#fff0c9"],lift:3,decay:200},
@@ -53,7 +55,7 @@ function fixturePlan(scene,uci){
  return {moves,capture:captured?{square:captured,piece:p[captured]}:null};
 }
 function noise(seed){let n=seed>>>0;return ()=>{n=(1664525*n+1013904223)>>>0;return n/4294967296}}
-function texture(kind,tone){const b=boards[kind],color=b[tone],rnd=noise({wood:31,marble:89,slate:71}[kind]+(tone==="light"?1:5));let lines="";
+function texture(kind,tone){const b=boards[kind],color=b[tone],rnd=noise({artisan:661,wood:31,marble:89,slate:71}[kind]+(tone==="light"?1:5));let lines="";
  if(kind==="wood"){
    for(let j=0;j<64;j++){const y=j*2.2-8,amp=1.7+rnd()*4,offset=rnd()*26;const d=`M-16 ${y} C 12 ${y+Math.sin(offset)*amp}, 21 ${y-amp}, 46 ${y+amp} S 90 ${y-amp*1.8}, 144 ${y+amp}`;lines+=`<path d="${d}" fill="none" stroke="${j%3===0?"#fff5d8":"#36201a"}" opacity="${(0.03+rnd()*.15).toFixed(2)}" stroke-width="${(.25+rnd()*.7).toFixed(2)}"/>`}
  }else if(kind==="marble"){
