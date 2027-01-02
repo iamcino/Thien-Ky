@@ -22,3 +22,11 @@ Cross-platform fmt/clippy/test/build, ngăn illegal/stale/duplicate, restart/mig
 Đội A đề xuất schema duy nhất ở [v1](v1/README.md), kèm JSON fixtures và
 tiêu chí Host. Rust seam v0 ở trên vẫn nguyên; không gọi v1/Host đã khóa
 trước sign-off và nghiệm thu.
+
+## Giao ước cờ thế puzzle-v1 (02/01/2027)
+
+[Đề xuất riêng puzzle-v1](puzzle-v1/README.md), strict schema + fixtures
+và gate thực tế. Cino chốt mate 2–5, kho tự tìm + Lichess CC0 qua proof
+và checker Thiên Kỳ, ưu tiên khó/mate 4–5; phân trang, nguồn, báo sai
+ngay và retry. Giữ nguyên wire v1 chơi ván (reuse command/play payload),
+điểm practice riêng. Chờ B review, chưa có implementation.
