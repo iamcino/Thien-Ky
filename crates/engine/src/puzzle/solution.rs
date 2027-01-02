@@ -80,7 +80,7 @@ impl Solution {
     /// How things stand after `played`, which goes on from the start of the puzzle
     /// and holds the moves of both sides. `None` when they cannot come from this
     /// puzzle: something was played after the end, or the machine played another
-    /// move than [`Self::reply`].
+    /// move than [`Self::reply`]. Then the record is at fault and not the solver.
     pub fn stand(&self, played: &[Move]) -> Option<Stand> {
         let mut answers = self.keys.as_slice();
         let mut played = played.iter();

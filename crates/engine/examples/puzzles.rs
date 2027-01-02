@@ -5,6 +5,7 @@
 //! cargo run --release -p tk-engine --example puzzles -- lichess most=2000 < puzzles.csv > found.txt
 //! cargo run --release -p tk-engine --example puzzles -- pick 100,100,100 found.txt ... > puzzles.txt
 //! cargo run --release -p tk-engine --example puzzles -- check puzzles.txt
+//! cargo run --release -p tk-engine --example puzzles -- names puzzles.txt > released.txt
 //! ```
 //! Every limit counts nodes and nothing is left to chance but the seeds, so the same
 //! command gives the same puzzles on every computer, however many cores it has.
@@ -13,11 +14,13 @@
 //! - `lichess` reads rows of the Lichess open database, unpacked, and tries the best
 //!   liked ones of each length. Only positions are taken from there; this program
 //!   solves them itself.
-//! - `pick` takes so many easy, medium and hard ones, no two of them alike. A puzzle
-//!   found in two places is one puzzle with two sources.
+//! - `pick` measures how hard each one is and takes so many easy, medium and hard
+//!   ones, no two of them alike. A puzzle found in two places is one puzzle with two
+//!   sources.
 //! - `check` proves a file again from nothing: that every line mates, that there is
 //!   no faster mate, and that no move that mates in time is left out. It says nothing
 //!   about the difficulty, which stays as it is once a puzzle is out.
+//! - `names` prints what must stay as it is once a puzzle is out, for `released.txt`.
 use std::{
     collections::{BTreeMap, HashSet},
     error::Error,
@@ -76,14 +79,24 @@ fn main() -> Result<()> {
         ["lichess", ..] => return lichess(number("most", 1_000)? as usize),
         ["pick", numbers, ref files @ ..] => return pick(numbers, files),
         ["check", file] => return check_file(file),
-        _ => return Err("mine | lichess | pick EASY,MEDIUM,HARD FILE ... | check FILE".into()),
+        ["names", file] => {
+            let text = fs::read_to_string(file)?;
+            for puzzle in Puzzle::read(&text).ok_or("a malformed line")? {
+                println!("{}", puzzle.pledge());
+            }
+        }
+        _ => {
+            return Err(
+                "mine | lichess | pick EASY,MEDIUM,HARD FILE ... | check FILE | names FILE".into(),
+            )
+        }
     }
     Ok(())
 }
 
-/// Does `job` for every number below `count` on all cores and prints what it gives,
+/// Does `job` for every number below `count` on all cores and returns what it gives,
 /// in order.
-fn each(count: usize, job: impl Fn(usize) -> Option<String> + Sync) -> Vec<String> {
+fn each<T: Send>(count: usize, job: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new(BTreeMap::new());
     thread::scope(|scope| {
@@ -93,8 +106,8 @@ fn each(count: usize, job: impl Fn(usize) -> Option<String> + Sync) -> Vec<Strin
                 if i >= count {
                     return;
                 }
-                if let Some(text) = job(i) {
-                    done.lock().expect("no job panics").insert(i, text);
+                if let Some(given) = job(i) {
+                    done.lock().expect("no job panics").insert(i, given);
                 }
             };
             let thread = thread::Builder::new().stack_size(STACK);
@@ -216,7 +229,7 @@ fn solve(start: &Position, limit: u32) -> std::result::Result<Option<Solution>, 
 fn puzzle(start: &Position, limit: u32, source: Source) -> Option<(u32, String)> {
     let solution = solve(start, limit).ok()??;
     let moves = solution.moves();
-    let line = line(start, &solution, rate(start, moves), source);
+    let line = line(start, &solution, rate(start, &solution), source);
     (line.len() <= TEXT).then_some((moves, line))
 }
 
@@ -307,12 +320,23 @@ fn pick(numbers: &str, files: &[&str]) -> Result<()> {
         }
     }
     let puzzles: Vec<Puzzle> = by_id.into_values().collect();
-    let efforts = each(puzzles.len(), |i| {
-        let nodes = effort(&puzzles[i].start(), EFFORT).unwrap_or(EFFORT);
-        Some(nodes.to_string())
+    // Measured here, so that files found before the levels changed are still good.
+    let measured = each(puzzles.len(), |i| {
+        let (start, solution) = (puzzles[i].start(), puzzles[i].solution()?);
+        let nodes = effort(&start, &solution, EFFORT).unwrap_or(EFFORT);
+        Some((nodes, rate(&start, &solution)))
     });
-    let efforts = efforts.iter().map(|nodes| nodes.parse().unwrap_or(0));
-    let mut puzzles: Vec<(u64, Puzzle)> = efforts.zip(puzzles).collect();
+    if measured.len() != puzzles.len() {
+        return Err("a malformed solution".into());
+    }
+    let mut puzzles: Vec<(u64, Puzzle)> = measured
+        .into_iter()
+        .zip(puzzles)
+        .map(|((nodes, difficulty), mut puzzle)| {
+            puzzle.difficulty = difficulty;
+            (nodes, puzzle)
+        })
+        .collect();
     // Of two that are alike the harder one stays, and the longest come first.
     puzzles.sort_by_key(|(nodes, puzzle)| (u32::MAX - puzzle.moves, u64::MAX - nodes, puzzle.id()));
     let mut seen = HashSet::new();

@@ -36,6 +36,16 @@ pub enum Difficulty {
     Hard,
 }
 
+impl Difficulty {
+    fn letter(self) -> char {
+        match self {
+            Self::Easy => 'e',
+            Self::Medium => 'm',
+            Self::Hard => 'h',
+        }
+    }
+}
+
 /// Who found a puzzle. It may be both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source<'a> {
@@ -148,6 +158,14 @@ impl<'a> Puzzle<'a> {
         format!("pz-{hash:016x}")
     }
 
+    /// What must stay as it is once the puzzle is out, in one line: its name, its
+    /// length, its difficulty, and the two counters, which its name leaves out.
+    pub fn pledge(&self) -> String {
+        let counters: Vec<&str> = self.fen.split(' ').skip(4).collect();
+        let (moves, difficulty) = (self.moves, self.difficulty.letter());
+        format!("{} {moves} {difficulty} {}", self.id(), counters.join(" "))
+    }
+
     /// `None` when it is malformed, which [`Self::read`] does not notice.
     pub fn solution(&self) -> Option<Solution> {
         pack::read(self.solution)
@@ -157,12 +175,8 @@ impl<'a> Puzzle<'a> {
 /// As [`Puzzle::read`] reads it.
 impl fmt::Display for Puzzle<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let difficulty = match self.difficulty {
-            Difficulty::Easy => 'e',
-            Difficulty::Medium => 'm',
-            Difficulty::Hard => 'h',
-        };
         let (moves, source) = (self.moves, self.source);
+        let difficulty = self.difficulty.letter();
         let (fen, solution) = (self.fen, self.solution);
         write!(f, "{moves}\t{difficulty}\t{fen}\t{source}\t{solution}")
     }

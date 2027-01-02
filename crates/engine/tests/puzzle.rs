@@ -1,7 +1,9 @@
 //! The puzzles that come with the engine, and what a Host asks of them.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
-use tk_engine::puzzle::{check, line, Difficulty, Flaw, Forcer, Puzzle, Solution, Source, Stand};
+use tk_engine::puzzle::{
+    check, effort, line, rate, Difficulty, Flaw, Forcer, Puzzle, Solution, Source, Stand,
+};
 use tk_protocol::Move;
 use tk_rules::Position;
 
@@ -230,4 +232,89 @@ fn a_draw_in_between_is_found() {
     let late = puzzle(&text);
     let flaw = check(&late.start(), &late.solution().unwrap(), 2).unwrap_err();
     assert!(matches!(flaw, Flaw::Draw { .. }), "{flaw}");
+}
+
+/// People have points for the puzzles that are out.
+#[test]
+fn what_is_out_stays_as_it_is() {
+    let lines = include_str!("../puzzles/released.txt").lines();
+    let mut out = BTreeMap::new();
+    for line in lines.filter(|line| !line.starts_with('#')) {
+        let (pledge, retired) = match line.strip_suffix(" retired") {
+            Some(pledge) => (pledge, true),
+            None => (line, false),
+        };
+        let name = pledge.split(' ').next().unwrap();
+        let twice = out.insert(name.to_string(), (pledge, retired));
+        assert!(twice.is_none(), "{name} is there twice");
+    }
+    for puzzle in Puzzle::bundled() {
+        let (id, now) = (puzzle.id(), puzzle.pledge());
+        let pledged = out.remove(&id);
+        assert_eq!(pledged, Some((now.as_str(), false)), "{id}");
+    }
+    let lost: Vec<&String> = out
+        .iter()
+        .filter(|(_, (_, retired))| !retired)
+        .map(|(id, _)| id)
+        .collect();
+    assert!(lost.is_empty(), "gone, but not retired: {lost:?}");
+}
+
+/// Solved here, so that it does not matter whether the puzzle is in the list.
+fn solved(id: &str, fen: &str) -> (Position, Solution) {
+    let start = Position::from_fen(fen).unwrap();
+    let mut forcer = Forcer::new(20_000_000);
+    let moves = forcer.shortest(&start, 5).unwrap().unwrap();
+    let solution = Solution::of(&mut forcer, &start, moves, 1_000);
+    let solution = solution.unwrap().unwrap();
+    let line = line(&start, &solution, Difficulty::Easy, Source::OWN);
+    assert_eq!(puzzle(&line).id(), id);
+    (start, solution)
+}
+
+#[test]
+fn only_the_answer_makes_a_puzzle_easier() {
+    // At 4,971 nodes the engine sees a mate in five, by another move.
+    let fen = "r3r1k1/7p/4p1p1/3p1p1n/1pqn3P/5PN1/1P4BP/1K1QR1R1 b - - 1 32";
+    let (start, solution) = solved("pz-1f9d04556c12f648", fen);
+    assert_eq!(solution.answers(&[]), moves("e8c8"));
+    assert_eq!(effort(&start, &solution, 10_000), None);
+    assert_eq!(rate(&start, &solution), Difficulty::Hard);
+
+    // The right move, but at first with a mate in four instead of three.
+    let fen = "7k/1p1b3r/p2R4/5p2/6n1/1Pq3P1/P2p2K1/R3Q3 b - - 0 40";
+    let (start, solution) = solved("pz-8f263031129c88da", fen);
+    assert_eq!(effort(&start, &solution, 1_000), None);
+    assert_eq!(rate(&start, &solution), Difficulty::Hard);
+
+    // A wrong one within 1,000 nodes, the right one within 10,000.
+    let fen = "1rb1Q3/3n1R2/p6k/Pp2p3/1P1PP3/2PB2q1/2KN4/8 w - - 11 37";
+    let (start, solution) = solved("pz-87dbd2099cbe16b3", fen);
+    assert_eq!(effort(&start, &solution, 1_000), None);
+    assert_eq!(rate(&start, &solution), Difficulty::Medium);
+}
+
+#[test]
+fn a_mate_by_a_move_that_is_not_in_the_solution_does_not_count() {
+    // Three moves mate in two. Whichever the engine finds, it is not both of these.
+    let whole = puzzle(ROOKS);
+    let start = whole.start();
+    assert!(effort(&start, &whole.solution().unwrap(), 10_000).is_some());
+    let only = ["a2a7(h8g8:b1b8)", "b1b7(h8g8:a2a8)", "b1g1(h8h7:a2h2)"];
+    let found = only.map(|one| {
+        let line = format!("2\te\t{}\ttk\t{one}", whole.fen);
+        effort(&start, &puzzle(&line).solution().unwrap(), 10_000).is_some()
+    });
+    assert_ne!(found, [true; 3]);
+}
+
+#[test]
+fn what_is_found_when_the_nodes_run_out_counts_for_every_level() {
+    // With more nodes it is seen a little later, at the end of a round.
+    let fen = "6k1/1p3r1p/p5pB/3q2P1/8/5P2/P1r5/K2RR3 w - - 0 34";
+    let (start, solution) = solved("pz-5cca27c2df7f1dcf", fen);
+    assert_eq!(effort(&start, &solution, 1_000), Some(1_000));
+    assert!(effort(&start, &solution, 10_000) > Some(1_000));
+    assert_eq!(rate(&start, &solution), Difficulty::Easy);
 }

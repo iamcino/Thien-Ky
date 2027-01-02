@@ -4,18 +4,18 @@
 
 | Nước | Dễ | Vừa | Khó | Tự tìm | Lichess | Tổng |
 |---|---|---|---|---|---|---|
-| 2 | 74 | 42 | 34 | 62 | 88 | 150 |
-| 3 | 76 | 52 | 90 | 82 | 136 | 218 |
-| 4 | | 52 | 113 | 67 | 98 | 165 |
-| 5 | | 54 | 113 | 67 | 100 | 167 |
-| Tổng | 150 | 200 | 350 | 278 | 422 | 700 |
+| 2 | 74 | 40 | 34 | 61 | 87 | 148 |
+| 3 | 76 | 52 | 87 | 93 | 122 | 215 |
+| 4 | | 54 | 112 | 81 | 85 | 166 |
+| 5 | | 54 | 117 | 86 | 85 | 171 |
+| Tổng | 150 | 200 | 350 | 321 | 379 | 700 |
 
-Tệp 202 KB, nén gzip 68 KB. Khi Host gọi tới thì cộng thẳng vào bản WASM.
+Tệp 217 KB, nén gzip 72 KB. Khi Host gọi tới thì cộng thẳng vào bản WASM.
 
 ## Nguồn
-**Tự tìm (`tk`, 278 thế).** Engine này tự đấu 6.000 ván, mỗi ván tám ply đầu đi ngẫu nhiên. Không có ván, sách hay engine ngoài.
+**Tự tìm (`tk`, 321 thế).** Engine này tự đấu 6.000 ván, mỗi ván tám ply đầu đi ngẫu nhiên. Không có ván, sách hay engine ngoài.
 
-**Lichess (`lichess:PuzzleId`, 422 thế).**
+**Lichess (`lichess:PuzzleId`, 379 thế).**
 
 | | |
 |---|---|
@@ -37,7 +37,7 @@ Một thế được nhận khi:
 - `halfmove + 2N−1 < 100`, nên không chạm mốc 50 nước. Bộ đếm giữ như ở thế nguồn;
 - cả dòng không quá 1.500 byte.
 
-Mỗi ván tự đấu góp nhiều nhất một thế. Từ Lichess, mỗi độ dài thử 3.000 thế được thích nhất: 11.307 trên 12.000 thế qua được. Các thế cùng độ dài, cùng quân đi cùng nước đầu và cùng chỗ Vua bị chiếu thì chỉ giữ một, kể cả khi đổi màu hay soi gương. Sau đó lấy luân phiên giữa các độ dài và hai nguồn, thế tốn công hơn trước.
+Mỗi ván tự đấu góp nhiều nhất một thế. Từ Lichess, mỗi độ dài thử 3.000 thế được thích nhất: 11.307 trên 12.000 thế qua được. Các thế cùng độ dài, cùng quân đi cùng nước đầu và cùng chỗ Vua bị chiếu thì chỉ giữ một, kể cả khi đổi màu hay soi gương. `pick` đo lại độ khó của từng thế, rồi lấy luân phiên giữa các độ dài và hai nguồn, thế tốn công hơn trước.
 
 ## Dựng lại
 Mọi giới hạn tính bằng số nút, nên máy nào cũng ra như nhau.
@@ -49,6 +49,7 @@ $P mine seed=1 games=6000 > own.txt                  # chừng 18 phút trên b�
 zcat lichess-mate.csv.gz | $P lichess most=3000 > lichess.txt    # chừng 11 phút
 $P pick 150,200,350 own.txt lichess.txt > puzzles.txt
 $P check puzzles.txt                                 # giải lại và kiểm cả 700 thế
+$P names puzzles.txt                                 # các dòng của released.txt
 ```
 
-Thế đã phát hành thì không đổi vị trí, số nước hay độ khó, và không cấp lại ID kể cả khi đã rút, vì người chơi đã có điểm theo nó. Muốn thêm thì nối thêm dòng vào tệp, đừng chạy lại `pick` rồi ghi đè.
+Thế đã phát hành thì không đổi vị trí, số nước hay độ khó, và không cấp lại ID kể cả khi đã rút, vì người chơi đã có điểm theo nó. `released.txt` ghi lại những điều đó cho từng thế, và test sẽ đỏ nếu kho lệch với nó. Muốn thêm thế thì nối thêm dòng vào cả hai tệp, đừng chạy lại `pick` rồi ghi đè. Muốn rút thế thì bỏ dòng trong `puzzles.txt` và thêm ` retired` vào cuối dòng trong `released.txt`.

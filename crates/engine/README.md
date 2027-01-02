@@ -130,13 +130,15 @@ Mỗi thế mang sẵn cả lời giải: mọi cách đỡ, và ở mọi chỗ
 ```rust
 let puzzle = &Puzzle::bundled()[0];              // fen, moves, difficulty, source, id()
 let solution = puzzle.solution().unwrap();       // đọc khi cần
-solution.stand(&played);                         // Solve { moves }, Reply, Solved hay Missed
+solution.stand(&played);                         // Some(Solve { moves }, Reply, Solved, Missed) hay None
 solution.reply(&played);                         // nước máy đỡ
 solution.answers(&played);                       // mọi nước đúng, để gợi ý
 solution.line();                                 // một lời giải mẫu, đủ 2N−1 ply
 ```
 
 - `played` là các nước của cả hai bên từ thế gốc. Nước đúng luật mà không kịp chiếu hết thì `stand` trả `Missed`. Nước trái luật cũng ra `Missed`, nên Host phải hỏi `tk-rules` trước.
+- **`stand` trả `None`** khi `played` không khớp với lời giải: có nước sau khi bài đã xong, hay nước đỡ không phải nước của `reply`. Đó là lỗi dữ liệu, không phải người giải đi sai. Host trả `unavailable`, không ghi lượt sai và không trừ điểm. `puzzle.solution()` trả `None` thì cũng vậy.
+- **Gợi ý chỉ đưa ra một thứ:** ô của một quân, hoặc một nước, lấy từ nước đầu trong `answers`. Không gửi cả danh sách `answers` ra ngoài Host.
 - Máy luôn chọn cách đỡ kéo dài nhất; nhiều cách bằng nhau thì lấy nước đứng trước theo thứ tự chữ của UCI.
 - `answers`, `line` và `source.lichess` là đáp án. Chỉ đưa ra khi người chơi xin.
 - `id()` tính từ quân trên bàn, bên đi, quyền nhập thành và ô en passant bắt được thật. Không lộ nguồn, và không đổi khi kho thêm bớt thế.
@@ -146,7 +148,7 @@ solution.line();                                 // một lời giải mẫu, đ
 - `check` đi lại toàn bộ lời giải chỉ bằng `tk-rules`, không biết gì về bộ giải: nước nào cũng đúng luật, đủ mọi cách đỡ, không có chỗ nào hòa hay claim hòa được, và nhánh nào cũng kết thúc bằng chiếu hết trong N nước.
 - `check` không thấy được đường nhanh hơn hay nước đúng bị sót. Cái đó do `examples/puzzles.rs check` giải lại từ đầu, và test so thế hai nước với một bộ giải viết riêng.
 
-**Độ khó** đo bằng số nút engine cần để thấy chiếu hết: Dễ khi không quá 1.000 nút và không quá 3 nước, Vừa khi không quá 10.000 nút, còn lại là Khó. Chưa đo với người thật. Độ khó ghi trong tệp; thế đã phát hành thì không đo lại, vì người chơi đã có điểm theo nó.
+**Độ khó** là engine cần bao nhiêu nút để ra đúng đáp án. `rate` cho engine tìm riêng với 1.000 nút, rồi với 10.000 nút: ra trong 1.000 nút và thế không quá 3 nước là Dễ, ra trong 10.000 nút là Vừa, còn lại là Khó. Ra đúng đáp án nghĩa là nước đầu nằm trong lời giải **và** chiếu hết không dài hơn số nước của bài; thấy chiếu hết bằng nước khác hay dài hơn thì không tính. Vòng tìm còn dở khi hết nút được tính như nhau ở cả hai mốc. Chưa đo với người thật. Độ khó ghi trong tệp; thế đã phát hành thì không đo lại, vì người chơi đã có điểm theo nó. [`puzzles/released.txt`](puzzles/released.txt) giữ mã, số nước, độ khó và bộ đếm của từng thế đã phát hành, và có test so với kho.
 
 ## Chạy trên Web
 Cho `wasm32-unknown-unknown` trong trình duyệt, nơi không có đồng hồ hệ thống và không có luồng. Cách tìm không đổi: cùng số nút thì phải ra cùng nước và cùng điểm như bản native, và bài kiểm ở dưới so đúng điều đó.
