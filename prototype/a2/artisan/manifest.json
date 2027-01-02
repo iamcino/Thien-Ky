@@ -6,11 +6,6 @@
   ],
   "widthPercent": 147.36842105263156,
   "baseFraction": 0.46053285714285713,
-  "viewScale": {
-    "30": 1,
-    "40": 0.73
-  },
-  "mobileBaseFraction": 0.4997271428571428,
   "calibration": {
     "30": [
       320.000927994859,
@@ -18,11 +13,6 @@
       219.5758817299755
     ],
     "40": [
-      319.9693826165777,
-      463.9156511229731,
-      219.5813274247155
-    ],
-    "mobile40": [
       319.9693826165777,
       463.9156511229731,
       219.5813274247155
@@ -292,139 +282,10 @@
         205,
         375
       ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-white-P.webp",
-      "bytes": 18096,
-      "sha256": "0a5d09702617997864d5f85cedf761834bed26664e806b73528c2d0db73f50ce",
-      "bbox": [
-        70,
-        230,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-white-R.webp",
-      "bytes": 22330,
-      "sha256": "cba252298a4f2cee75897edf4cbbb3c7ee865fb95edcc8bbb2c0533784d23e35",
-      "bbox": [
-        70,
-        207,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-white-N.webp",
-      "bytes": 20892,
-      "sha256": "1efb7e073ab07c4fa8cfa192b8aed99c17ae1417589a29d6013c2e8ba402f3b4",
-      "bbox": [
-        70,
-        215,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-white-B.webp",
-      "bytes": 20040,
-      "sha256": "6bd861458fee8a4031694cc98596085475fb853dbe222bc76c0ec9727b237bcc",
-      "bbox": [
-        70,
-        218,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-white-Q.webp",
-      "bytes": 25538,
-      "sha256": "7478a96fd1a5ac00dd153f38be4d7edbbc7669ba15004c5630b114e59296f198",
-      "bbox": [
-        70,
-        187,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-white-K.webp",
-      "bytes": 23952,
-      "sha256": "703ff5b63208c2ad42d00aa02c98783ebd661f63596a163414d1d08c8ebcd7c3",
-      "bbox": [
-        70,
-        192,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-black-P.webp",
-      "bytes": 19470,
-      "sha256": "8ecfb69559be72f6174d797374b58f1071baab69098a1956932fe025d11562ce",
-      "bbox": [
-        70,
-        230,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-black-R.webp",
-      "bytes": 23182,
-      "sha256": "5786ef8231c7393e9969179d32b1ddc9e292012636a6f70e5c0138d795ae28b9",
-      "bbox": [
-        70,
-        207,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-black-N.webp",
-      "bytes": 21944,
-      "sha256": "f4b215cad97b4b5607914d348e1870a3e207df01ce51401adf65bfc55b866362",
-      "bbox": [
-        70,
-        215,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-black-B.webp",
-      "bytes": 21362,
-      "sha256": "05117840bf0271f5237384ded73b6dbac4e37322f145726391eee3c0b03aba5f",
-      "bbox": [
-        70,
-        218,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-black-Q.webp",
-      "bytes": 26668,
-      "sha256": "78b3a01b297e26bef34520c3d18444340086a5dc791b5db2863000d8a812c918",
-      "bbox": [
-        70,
-        187,
-        211,
-        380
-      ]
-    },
-    {
-      "path": "artisan/sprites/mobile40/artisan-black-K.webp",
-      "bytes": 24918,
-      "sha256": "31723aed1552a076e44ae5b7bb485b6acb5c681291abbea961b9e90f17b79c34",
-      "bbox": [
-        70,
-        192,
-        211,
-        380
-      ]
     }
   ],
-  "mobileViewScale": 0.98
+  "viewScale": {
+    "30": 1,
+    "40": 0.73
+  }
 }

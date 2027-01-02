@@ -4,7 +4,7 @@ import numpy as np
 from PIL import Image
 root=Path(__file__).parent
 data=json.loads((root/'RUNTIME-SHA256.json').read_text())
-assert len(data)==154
+assert len(data)==142
 for name,digest in data.items():
     raw=(root/name).read_bytes()
     assert len(raw)==digest["bytes"] and hashlib.sha256(raw).hexdigest()==digest["sha256"], name
@@ -16,7 +16,7 @@ for row in assets['assets']:
     assert a.shape==b.shape==(406,280,4), p
     assert np.array_equal(a[:,:,3],b[:,:,3]) and np.array_equal(a[a[:,:,3]>0],b[b[:,:,3]>0]), p
     assert hashlib.sha256(p.read_bytes()).hexdigest()==row['sha256'], p
-print('PASS 154 runtime hashes and 96 lossless WebP visible RGBA+alpha')
+print('PASS 142 runtime hashes and 96 lossless WebP visible RGBA+alpha')
 
 # Artisan assets are lossless WebP runtime-only masters, from an original
 # Bob mesh scene with independent material and orientation calibrations.
@@ -25,9 +25,8 @@ from math import cos, radians
 m=json.loads((root/'artisan/manifest.json').read_text())
 assert m['cellPixels']==190 and m['origin']==[140,328]
 assert m['viewScale']=={'30':1,'40':.73}
-assert len(m['assets'])==36
+assert len(m['assets'])==24
 expected={f'artisan/sprites/tilt{t}/artisan-{s}-{k}.webp' for t in (30,40) for s in ('white','black') for k in 'KQRBNP'}
-expected|={f"artisan/sprites/mobile40/artisan-{s}-{k}.webp" for s in ("white","black") for k in "KQRBNP"}
 assert {a['path'] for a in m['assets']}==expected
 assert expected<=set(data)
 for row in m['assets']:
@@ -58,8 +57,8 @@ for row in m['assets']:
     # The 40-degree set scales uniformly, never changing relative body sizes.
     tilt=30 if 'tilt30' in row['path'] else 40
     distance=190*cos(radians(tilt))*.969
-    view_scale=m["mobileViewScale"] if "/mobile40/" in row["path"] else m["viewScale"][str(tilt)]
+    view_scale=m["viewScale"][str(tilt)]
     assert (328-row['bbox'][1])*view_scale<distance,(p,distance)
     assert a[328,140]>=128
 assert all(abs(c[0]-320)<1 and abs(c[1]-464)<1 and 219<c[2]<221 for c in m['calibration'].values())
-print('PASS 36 Artisan WebP hashes, connected opaque silhouettes, calibrated ground pivot, 30/40 head clearance')
+print('PASS 24 Artisan WebP hashes, connected opaque silhouettes, calibrated ground pivot, 30/40 head clearance')

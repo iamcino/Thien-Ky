@@ -638,3 +638,9 @@ fieldset p{grid-column:1/-1;margin:0!important}dialog #resultSelect{width:100%;m
 @media(forced-colors:active){
  .board-wrap .ranks,.board-wrap .files{color:CanvasText;text-shadow:none}
 }
+
+/* Deep mobile: full-proportion pieces may overhang the neighboring square.
+   The exact projected cell center has pointer/touch precedence, the rest of
+   the click/tap area remains the original grid + opaque piece silhouette. */
+.square-center-hits{position:absolute;inset:0;pointer-events:none;z-index:14}
+.square-center-hit{position:absolute;transform:translate(-50%,-50%);border-radius:50%;pointer-events:auto;touch-action:manipulation;background:transparent;cursor:pointer;}

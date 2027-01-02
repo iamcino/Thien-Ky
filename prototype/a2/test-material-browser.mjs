@@ -18,11 +18,10 @@ try{
  const spriteAssets=await page.evaluate(async()=>{
   const paths=[];
   for(const tilt of [30,40])for(const mat of ["artisan","boxwood","porcelain","metal","stone"])for(const side of ["white","black"])for(const k of "KQRBNP")paths.push((mat==="artisan"?"artisan/":"")+"sprites/tilt"+tilt+"/"+mat+"-"+side+"-"+k+".webp");
-  for(const side of ["white","black"])for(const k of "KQRBNP")paths.push("artisan/sprites/mobile40/artisan-"+side+"-"+k+".webp");
   return Promise.all(paths.map(async src=>{const img=new Image();img.src=src;try{await img.decode();return {src,w:img.naturalWidth,h:img.naturalHeight}}catch(e){return {src,error:String(e)}}}));
  });
- assert.equal(spriteAssets.length,132);assert(spriteAssets.every(a=>a.w===280&&a.h===406),JSON.stringify(spriteAssets.filter(a=>a.w!==280||a.h!==406)));
- console.log("PASS all 132 local lossless WebP assets decoded at both angles");
+ assert.equal(spriteAssets.length,120);assert(spriteAssets.every(a=>a.w===280&&a.h===406),JSON.stringify(spriteAssets.filter(a=>a.w!==280||a.h!==406)));
+ console.log("PASS all 120 local lossless WebP assets decoded at both angles");
 
  await fs.mkdir("material-browser-evidence",{recursive:true});
  for(const board of ["artisan","wood","marble","slate"])for(const material of ["artisan","boxwood","porcelain","metal","stone"]){
